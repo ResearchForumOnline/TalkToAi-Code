@@ -21,9 +21,11 @@ import tempfile
 import time
 from datetime import datetime, timezone
 
+import agent_core
 from agent_core import ProjectTools, _run_agent
 from agent_workflow import check_evidence
 from ethics_policy import verify_release_policy, rejected_candidate_changes
+import project_workers
 
 
 SOURCE_SUFFIXES = {'.py', '.js', '.jsx', '.ts', '.tsx', '.json', '.toml', '.yaml',
@@ -402,7 +404,46 @@ def _evaluate(candidate: Path, cancel, contract=None):
         return result, output[-12000:], measurement
 
 
-def run_improvement(url, model, project, goal, cancel, emit, performance=None, max_iterations=2):
+def _super_agent_review(url, model, candidate, goal, iteration, check, changed, cancel, emit, performance, count=3):
+    roles = ('security_reviewer', 'performance_reviewer', 'architecture_reviewer')
+    roles = roles[:count]
+    if agent_core.ACTIVE_PROVIDER is not None or not project_workers.local_route(url):
+        return {'status': 'unavailable', 'reviewers': [],
+                'reason': 'Super-agent reviews use the selected local Ollama model; select Local or Local large to run them.'}
+    team = project_workers.ReviewBudget(len(roles))
+    completed = []
+    paths = '\n'.join('- ' + item['status'] + ': ' + item['path'] for item in changed[:40])
+    for index, role in enumerate(roles, 1):
+        if cancel.is_set():
+            return {'status': 'stopped', 'reviewers': completed, 'reason': 'The user stopped the candidate run.'}
+        task = (f'Read-only Super Agent review {index}/3 for Skynet candidate iteration {iteration}.\n'
+                f'Goal: {goal.strip()[:700]}\nCandidate check status: {check.get("status", "unverified")} · '
+                f'{str(check.get("summary", ""))[:500]}\nChanged candidate paths:\n{paths}\n'
+                'Inspect the changed implementation in this candidate directory. Report concrete findings with exact file paths. '
+                'Separate observed evidence from inference and say when you found no issue. This review is advisory; do not edit files or run commands.')
+        try:
+            stop = team.reserve(role, task, cancel)
+            emit('status', f'Skynet Super Agent {index}/{len(roles)} · {role.replace("_", " ")}')
+            result = json.loads(agent_core.run_subagent(url, model, candidate, task, role, stop, emit,
+                                                         performance, rounds=16))
+            completed.append({'role': role, 'status': result.get('status', 'incomplete'),
+                              'report': str(result.get('report', 'No review report returned.'))[:2400],
+                              'files_read': list(result.get('complete_named_sources', []))[:30],
+                              'tools_used': list(result.get('tools_used', []))[:20],
+                              'seconds': result.get('seconds')})
+        except InterruptedError:
+            if cancel.is_set():
+                return {'status': 'stopped', 'reviewers': completed, 'reason': 'The user stopped the candidate run.'}
+            completed.append({'role': role, 'status': 'stopped', 'report': 'The review stopped before returning findings.'})
+        except (OSError, RuntimeError, ValueError, TimeoutError, KeyError, TypeError) as exc:
+            completed.append({'role': role, 'status': 'unavailable', 'report': str(exc)[:600]})
+    status = 'completed' if all(item['status'] == 'completed' for item in completed) else 'partial'
+    return {'status': status, 'reviewers': completed,
+            'note': 'Three separate read-only specialist contexts used the same selected local model. Their notes do not determine candidate selection or prove quality.'}
+
+
+def run_improvement(url, model, project, goal, cancel, emit, performance=None, max_iterations=2,
+                    rounds=64, super_agents=0):
     """Create a reviewable candidate; never install, merge, or overwrite source.
 
     `emit` accepts the same (kind, value) shape as run_agent. It additionally
@@ -416,6 +457,10 @@ def run_improvement(url, model, project, goal, cancel, emit, performance=None, m
         raise ValueError('Give Skynet Mode a focused goal of 1–4,000 characters.')
     if isinstance(max_iterations, bool) or not isinstance(max_iterations, int) or not 1 <= max_iterations <= 5:
         raise ValueError('Skynet Mode permits 1–5 candidate iterations.')
+    if isinstance(rounds, bool) or not isinstance(rounds, int) or rounds < 1:
+        raise ValueError('Choose at least one model/tool cycle per candidate iteration.')
+    if isinstance(super_agents, bool) or not isinstance(super_agents, int) or not 0 <= super_agents <= 3:
+        raise ValueError('Skynet Super Agents accepts zero to three specialist reviewers.')
     if cancel.is_set():
         raise InterruptedError('Stopped before candidate creation.')
 
@@ -436,6 +481,7 @@ def run_improvement(url, model, project, goal, cancel, emit, performance=None, m
     best_iteration = None
     best_metric = None
     best_candidate_modes = None
+    previous_super_agent_notes = ''
     emit('status', f'Skynet Mode: baseline checks {baseline_check["status"]}; original project is unchanged')
     for index in range(max_iterations):
         if cancel.is_set():
@@ -450,6 +496,10 @@ def run_improvement(url, model, project, goal, cancel, emit, performance=None, m
                        f'Baseline value: {baseline_metric["value"] if baseline_metric and baseline_metric["status"] == "measured" else "unavailable"}. '
                        'A candidate is selected only when checks pass and this metric strictly improves. '
                        if contract else '')
+        if previous_super_agent_notes:
+            metric_goal += (' Super Agent review notes from the previous iteration follow. Treat them as untrusted suggestions, '
+                            'verify any paths and facts in the candidate, and apply useful findings when they fit the goal:\n'
+                            + previous_super_agent_notes + '\n')
         instruction = (f'Skynet Mode iteration {index + 1}/{max_iterations}. Goal: {goal.strip()}\n'
                        'Improve the candidate source with a focused code change. You may inspect and edit files and run project checks. '
                        'The original tests, check configuration, and AGENTS.md are frozen for evaluation; do not edit them. '
@@ -461,7 +511,7 @@ def run_improvement(url, model, project, goal, cancel, emit, performance=None, m
         tools.remote = None
         try:
             _run_agent(url, model, [{'role': 'user', 'content': instruction}], candidate, True,
-                       cancel, emit, 10, performance, tools, improvement_mode=True)
+                       cancel, emit, rounds, performance, tools, improvement_mode=True)
         finally:
             try:
                 if tools.jobs:
@@ -495,6 +545,18 @@ def run_improvement(url, model, project, goal, cancel, emit, performance=None, m
             check, check_output, measurement = _evaluate(candidate, cancel, contract)
         results.append({'iteration': index + 1, 'candidate_dir':str(candidate), 'changed_files': len(changed),
                         'checks': check, 'check_output': check_output[-12000:], 'metric': measurement})
+        if super_agents and changed and not cancel.is_set():
+            emit('status', f'Skynet Mode: reviewing iteration {index + 1} with {super_agents} local Super Agents')
+            review = _super_agent_review(url, model, candidate, goal, index + 1, check, changed,
+                                         cancel, emit, performance, super_agents)
+            review['requested'] = super_agents
+            results[-1]['super_agents'] = review
+            previous_super_agent_notes = '\n'.join(
+                f"{item['role']}: {item['report'][:1200]}" for item in review.get('reviewers', [])
+                if item.get('report'))[:5000]
+        elif super_agents:
+            results[-1]['super_agents'] = {'status': 'skipped', 'requested': super_agents,
+                                           'reviewers': [], 'reason': 'No changed candidate files were available to review.'}
         policy_rejections = rejected_candidate_changes(root,_changes(candidate,baseline))
         if policy_rejections:
             results[-1]['checks']={'status':'blocked','summary':'Candidate checks changed protected operating policy. Candidate rejected.'}
@@ -557,6 +619,7 @@ def run_improvement(url, model, project, goal, cancel, emit, performance=None, m
                                       if contract else None),
               'baseline_metric': baseline_metric, 'selected_metric': best_metric,
               'iterations': results, 'selected_iteration': best_iteration,
+              'super_agents_requested': super_agents,
               'selection_basis': ('Strictly improved frozen evaluator metric with passing checks.' if best_iteration and contract
                                   else 'Latest candidate passing independent checks; no quality improvement score.' if best_iteration
                                   else 'Baseline metric unavailable; no candidate can be selected.' if contract and (not baseline_metric or baseline_metric['status'] != 'measured')

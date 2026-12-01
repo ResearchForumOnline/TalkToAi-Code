@@ -438,7 +438,7 @@ class Studio(QMainWindow):
         self.button('Private API vault',self.providers_dialog,shortcuts)
         self.button('Model downloads',self.models_dialog,shortcuts)
         self.skynet_button=self.button('⚡ Skynet Mode',self.start_skynet,shortcuts)
-        self.skynet_button.setToolTip('Create and check a bounded improvement candidate in a separate copy. Review the diff before applying it.')
+        self.skynet_button.setToolTip('Automatically inspect the project, improve a separate copy in 64-cycle passes, then use three local Super Agents to review security, performance and architecture. Review the report and diff before applying the candidate.')
         chat.addWidget(self.code_actions)
         self.model_setup=QFrame()
         model_setup_row=QHBoxLayout(self.model_setup)
@@ -493,6 +493,8 @@ class Studio(QMainWindow):
         attachment_row=QHBoxLayout()
         self.attach_button=self.button('＋ Attach files',self.choose_attachments,attachment_row)
         self.attach_button.setToolTip('Attach up to five documents, 32 MB each. Text is indexed on this device. The selected model receives cited passages, or every batch when you ask for a full review.')
+        self.search_web_button=self.button('Search web',self.prepare_web_search,attachment_row)
+        self.search_web_button.setToolTip('Search public web sources before the Chat model replies. Works with Local models and needs no TalkToAi account or API key. Attached files stay local; remove them before searching.')
         self.voice_record_button=self.button('Record',self.toggle_voice_recording,attachment_row)
         self.voice_record_button.setToolTip('Dictate up to 90 seconds into your message draft using the default microphone.')
         self.voice_cancel_button=self.button('Cancel recording',self.cancel_voice,attachment_row)
@@ -1147,6 +1149,16 @@ class Studio(QMainWindow):
     def fill_chat_draft(self,text):
         if not self.prompt.toPlainText().strip():
             self.prompt.setPlainText(text);self.prompt.moveCursor(QTextCursor.End)
+        self.prompt.setFocus()
+
+    def prepare_web_search(self):
+        draft=self.prompt.toPlainText().strip()
+        if draft and chat_web_query(draft, document_history=False) is None:
+            draft='Search the web for '+draft
+        elif not draft:
+            draft='Search the web for '
+        self.prompt.setPlainText(draft)
+        self.prompt.moveCursor(QTextCursor.End)
         self.prompt.setFocus()
 
     def _chat_voice(self):
@@ -1859,6 +1871,12 @@ class Studio(QMainWindow):
             widget.setVisible(bool(count) or self.workspace=='code')
         self.remove_attachment_button.setEnabled(bool(count))
         self.clear_attachments_button.setEnabled(bool(count))
+        if hasattr(self,'search_web_button'):
+            private_chat_search = bool(count and (getattr(self,'task',{}) or {}).get('kind') == 'chat')
+            self.search_web_button.setEnabled(not private_chat_search)
+            self.search_web_button.setToolTip(
+                'Remove attached files before searching in Chat. Their contents stay local.' if private_chat_search else
+                'Search public web sources before the Chat model replies. Works with Local models and needs no TalkToAi account or API key.')
 
     def remove_attachment(self):
         index=self.attachment_list.currentRow()
@@ -1990,7 +2008,13 @@ class Studio(QMainWindow):
         followup=previous.get('chat_mode')=='tools' or bool(is_chat and scene_creation_brief(text, messages))
         doc_history = any(m.get('typed_content') or m.get('document_refs') for m in messages if m.get('role') == 'user')
         answering_task = bool(self.task.get('pending_question')) and not retry
-        web_query = chat_web_query(text, attached=bool(self.attachments or (original and original.get('typed_content'))),
+        has_current_attachments=bool(self.attachments or (original and original.get('typed_content')))
+        requested_search=chat_web_query(text, document_history=doc_history) if is_chat and not answering_task else None
+        if has_current_attachments and requested_search:
+            self.status.setText('Remove the attached files before searching the web. Their contents stay on this device, and the search has not been sent.')
+            self.prompt.setFocus()
+            return
+        web_query = chat_web_query(text, attached=has_current_attachments,
                                    document_history=doc_history) if is_chat and not answering_task else None
         conversation=is_chat and not answering_task and (retry or bool(web_query) or not chat_requests_tools(text,attached=bool(self.attachments),followup=followup,focus=resolved_focus))
         from scene_outputs import local_design, requests_local_generator
@@ -2351,7 +2375,7 @@ class Studio(QMainWindow):
         self.prompt.clear();self.task['draft']='';self.partial='';self.render();self.persist()
         self.cancel=threading.Event();self.set_busy(True);self.skynet_button.setEnabled(False)
         self.started_at=time.monotonic();self.route_description='Selecting Skynet Mode runtime'
-        self.status.setText('Skynet Mode: preparing a separate candidate…')
+        self.status.setText('Skynet Mode: preparing a project copy, baseline checks and three Super Agents…')
         project=self.task['project'];preference=MODEL_ROUTES[self.route.currentIndex()]
         performance=self.model_performance()
         def work():
@@ -2370,7 +2394,8 @@ class Studio(QMainWindow):
                         if not ready and preference=='server':raise ConnectionError(detail)
                     selected=choose_route(self.config,preference,{})
                 self.bus.event.emit('route',selected)
-                run_improvement(selected['url'],selected['model'],project,goal,self.cancel,self.bus.event.emit,performance=performance,max_iterations=iterations)
+                run_improvement(selected['url'],selected['model'],project,goal,self.cancel,self.bus.event.emit,
+                                performance=performance,max_iterations=iterations,rounds=64,super_agents=3)
             except DownloadCancelled:
                 self.bus.event.emit('status','Model download stopped')
             except Exception as exc:self.bus.event.emit('error',str(exc))
@@ -2720,6 +2745,21 @@ class Studio(QMainWindow):
                 metric_summary=('Metric: '+str(contract.get('metric','unknown'))+' ('+str(contract.get('direction',''))+')\n'
                     +'Baseline: '+str(baseline.get('value') if baseline.get('status')=='measured' else 'unavailable')+'\n'
                     +'Selected: '+str(selected.get('value') if selected.get('status')=='measured' else 'none')+'\n')
+            selected_review=next((item.get('super_agents') for item in data.get('iterations',[])
+                                  if item.get('iteration')==data.get('selected_iteration') and item.get('super_agents')),
+                                 next((item.get('super_agents') for item in reversed(data.get('iterations',[]))
+                                       if item.get('super_agents')),None))
+            review_summary=''
+            if selected_review:
+                review_summary='\nSuper Agent reviews · '+str(selected_review.get('status','unavailable'))+'\n'
+                if selected_review.get('reason'):
+                    review_summary+=str(selected_review['reason'])+'\n'
+                for reviewer in selected_review.get('reviewers',[]):
+                    role=str(reviewer.get('role','reviewer')).replace('_',' ').title()
+                    report=str(reviewer.get('report','')).strip()
+                    review_summary+=f"\n- {role} · {reviewer.get('status','unknown')}: {report}\n" if report else f"\n- {role} · {reviewer.get('status','unknown')}\n"
+                if selected_review.get('note'):
+                    review_summary+='\n'+str(selected_review['note'])+'\n'
             selected=bool(data.get('selected_iteration'))
             summary=(('Skynet Mode checked candidate ready: ' if selected else 'Skynet Mode report ready; no candidate selected: ')
                      +str(len(data.get('changed_files',[])))+' changed files.\n\n'
@@ -2727,6 +2767,7 @@ class Studio(QMainWindow):
                      +'Selected iteration: '+str(data.get('selected_iteration') or 'none')+'\n'
                      +metric_summary
                      +str(data.get('selection_basis','Inspect recorded checks before applying.'))+'\n\n'
+                      +review_summary+'\n'
                      'Candidate: '+data['candidate_dir']+'\nDiff: '+data['diff_path']+'\nReport: '+data['report_path']+
                      +('\n\nReview the diff and checks, then use Apply checked Skynet candidate in Evidence to promote this selected copy with conflict checks and a backup.'
                        if selected else '\n\nReview the checks and report. No candidate can be applied from this run; revise the goal or evaluator and run Skynet Mode again.'))

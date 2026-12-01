@@ -1,13 +1,15 @@
 """User-initiated GitHub release updates; no model inference or API billing."""
 import hashlib
 import json
+import os
 import re
+import tempfile
 import urllib.request
 import ctypes
 import sys
 from pathlib import Path
 
-VERSION = '9.1.2'
+VERSION = '9.1.3'
 REPO = 'https://github.com/ResearchForumOnline/TalkToAi-Code'
 API = 'https://api.github.com/repos/ResearchForumOnline/TalkToAi-Code/releases?per_page=100'
 
@@ -71,10 +73,11 @@ def download_release(release, folder):
     select_release({'tag_name':tag,'assets':[dict(name=release['name'], browser_download_url=release['url'])]})
     folder = Path(folder); folder.mkdir(parents=True, exist_ok=True)
     destination = folder / release['name']
-    partial = destination.with_suffix('.part')
+    descriptor, temporary = tempfile.mkstemp(dir=folder, prefix=destination.name + '.', suffix='.part')
+    partial = Path(temporary)
     checksum = hashlib.sha256()
     try:
-        with urllib.request.urlopen(release['url'], timeout=30) as response, partial.open('wb') as output:
+        with os.fdopen(descriptor, 'wb') as output, urllib.request.urlopen(release['url'], timeout=30) as response:
             while chunk := response.read(1024*1024):
                 checksum.update(chunk); output.write(chunk)
         if checksum.hexdigest() != digest.split(':',1)[1].lower():

@@ -1,11 +1,12 @@
 [CmdletBinding()]
 param(
-    [string]$Version = '1.10.2.0',
+    [string]$Version = '1.10.3.0',
     [string]$IdentityName = 'talktoai.TalkToAiCode-AICodingStudio',
     [string]$Publisher = 'CN=9B704446-6F62-4D52-954E-775436315422',
     [string]$PublisherDisplayName = 'talktoai',
     [string]$BuildLabel = '',
-    [string]$PayloadDirectory = ''
+    [string]$PayloadDirectory = '',
+    [string]$MakeAppx = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\makeappx.exe'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -15,7 +16,6 @@ $payload = if ($PayloadDirectory) { [IO.Path]::GetFullPath($PayloadDirectory) } 
 $stage = Join-Path $root ("store-staging-" + $Version + $BuildLabel)
 $outDir = Join-Path $root 'dist-store'
 $output = Join-Path $outDir ("TalkToAi-Code-" + $Version + "-x64" + $BuildLabel + ".msix")
-$makeappx = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\makeappx.exe'
 
 if ($IdentityName -ne 'talktoai.TalkToAiCode-AICodingStudio' -or
     $Publisher -ne 'CN=9B704446-6F62-4D52-954E-775436315422' -or

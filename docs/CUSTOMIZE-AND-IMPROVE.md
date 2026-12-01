@@ -55,6 +55,13 @@ remain available. The report records baseline checks, every iteration's
 check status and candidate folder, and which iteration was selected. The code
 API accepts 1–5 finite iterations; the desktop button lets you choose one to five.
 
+Each candidate iteration gets 64 model/tool cycles. Three additional local
+Super Agents then inspect the changed candidate in separate security,
+performance and architecture review contexts. They use the same selected local
+model, run automatically, and can give the next iteration concrete findings to
+address. Their notes are advisory and appear with the selected candidate report;
+they are not a substitute for checks or a claim that quality was proven.
+
 Without a project evaluator, selection means **latest candidate that passed
 the available checks**. It is not an independently measured gain in coding
 ability. If no check is available, the candidate is marked unverified and

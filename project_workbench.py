@@ -11,17 +11,17 @@ from research_journal import read_experiments, compare_experiments
 
 
 def choose_improvement(parent, goal='', iterations=2):
-    dialog = QDialog(parent); dialog.setWindowTitle('Skynet Mode · checked candidate improvement'); dialog.resize(690, 480)
+    dialog = QDialog(parent); dialog.setWindowTitle('Skynet Mode · improve and review a copy'); dialog.resize(720, 500)
     layout = QVBoxLayout(dialog)
-    label = QLabel('Create a separate code candidate, measure baseline checks, and retain a passing candidate when a later attempt fails. Review the resulting diff before applying it.'); label.setWordWrap(True); layout.addWidget(label)
-    editor = QPlainTextEdit(); editor.setObjectName('improvement_goal'); editor.setPlaceholderText('Describe a concrete improvement and how you will judge it.'); editor.setPlainText(goal); layout.addWidget(editor, 1)
+    label = QLabel('Skynet works on a separate copy, checks the original baseline, and improves the candidate in full 64-cycle passes. On an Ollama route, three specialist Super Agents review each pass for security, performance and architecture; their findings can guide the next pass.'); label.setWordWrap(True); layout.addWidget(label)
+    editor = QPlainTextEdit(); editor.setObjectName('improvement_goal'); editor.setPlaceholderText('Describe the improvement you want. Skynet will inspect the project and choose the relevant files and checks.'); editor.setPlainText(goal); layout.addWidget(editor, 1)
     row = QHBoxLayout(); row.addWidget(QLabel('Candidate iterations'))
     count = QComboBox(); count.setObjectName('improvement_iterations')
     for value in range(1, 6): count.addItem(str(value), value)
     count.setCurrentIndex(max(0, min(4, int(iterations) - 1))); row.addWidget(count); layout.addLayout(row)
-    note = QLabel('Each iteration uses model inference and project commands. Existing tests and check configuration are frozen for comparison. A SKYNET-EVALUATOR.json contract also requires a better recorded score; without one, selection uses passing checks.'); note.setWordWrap(True); layout.addWidget(note)
+    note = QLabel('The three Super Agents use separate read-only reviews on the same selected local model. Their notes do not replace checks or determine selection. A SKYNET-EVALUATOR.json contract requires a better recorded score; without one, Skynet selects the latest candidate that passes available checks. Review the final diff and report before applying it.'); note.setWordWrap(True); layout.addWidget(note)
     row = QHBoxLayout(); cancel = QPushButton('Cancel'); cancel.clicked.connect(dialog.reject); row.addWidget(cancel)
-    start = QPushButton('Start candidate run'); start.setObjectName('accent'); start.clicked.connect(dialog.accept); row.addWidget(start); layout.addLayout(row)
+    start = QPushButton('Start Skynet improvement'); start.setObjectName('accent'); start.clicked.connect(dialog.accept); row.addWidget(start); layout.addLayout(row)
     if dialog.exec() != QDialog.Accepted: return None
     return editor.toPlainText().strip(), count.currentData()
 

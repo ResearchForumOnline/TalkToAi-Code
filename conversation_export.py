@@ -3,6 +3,8 @@
 from pathlib import Path
 import re
 
+from session_store import atomic_write
+
 
 def _visible_assistant_content(content):
     """Match Studio's rendered prose boundary without importing its Qt UI."""
@@ -39,5 +41,5 @@ def format_conversation(task):
 def save_conversation(task, path):
     """Save a transcript to the path chosen by the user and return that path."""
     destination = Path(path)
-    destination.write_text(format_conversation(task), encoding="utf-8")
+    atomic_write(destination, format_conversation(task).encode("utf-8"))
     return destination

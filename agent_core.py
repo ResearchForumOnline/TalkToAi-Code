@@ -1426,7 +1426,7 @@ class _WorkerTools(ProjectTools):
         return result
 
 
-def run_subagent(url, model, project, task, role, cancel, emit, performance=None):
+def run_subagent(url, model, project, task, role, cancel, emit, performance=None, *, rounds=None):
     """Isolated, sequential reviewer context; no writes, shell or recursive delegation."""
     if role not in project_workers.ROLE_FOCUS:
         raise ValueError('Choose reviewer, investigator, test_planner or documenter.')
@@ -1473,8 +1473,9 @@ def run_subagent(url, model, project, task, role, cancel, emit, performance=None
         if (isinstance(cancel, project_workers.WorkerStop) and not worker._files_truncated
                 and project_workers.complete_named_files(inventory, files, task)):
             worker.named_sources = [f['path'] for f in files]
+    review_rounds = rounds if type(rounds) is int and rounds > 0 else (1 if worker.named_sources else 5)
     _run_agent(url,model,[{'role':'user','content':instruction}],project,False,stop,collect,
-               1 if worker.named_sources else 5,performance,worker,worker_mode=True)
+               review_rounds,performance,worker,worker_mode=True)
     if stop.is_set():
         parent_cancel = cancel.parent if isinstance(cancel, project_workers.WorkerStop) else cancel
         state[0] = 'stopped' if parent_cancel.is_set() else 'timed_out'

@@ -27,6 +27,8 @@ OPENZERO_REPO = 'shafire/OpenZero-Qwen3-1.7B-Agentic-GGUF'
 OPENZERO_REVISION = '0ea0a8bd0e83d84f506818a18c08a15f590ae04e'
 QWEN_REPO = 'unsloth/Qwen3.6-35B-A3B-GGUF'
 QWEN_REVISION = 'a483e9e6cbd595906af30beda3187c2663a1118c'
+TERNARY_BONSAI_REPO = 'prism-ml/Ternary-Bonsai-2.5-27B-GGUF'
+TERNARY_BONSAI_REVISION = '28a7093cc25bc151cc2b284c5570f12ce343fdcf'
 QWEN_OLLAMA_ESTIMATE = 23_000_000_000
 _CHUNK = 1024 * 1024
 _LIMIT = 12 * 1024 * 1024
@@ -53,6 +55,14 @@ OPENZERO_FILE = ModelFile(
 QWEN_FILE = ModelFile(
     'Qwen3.6-35B-A3B-UD-Q4_K_M.gguf', 22_134_528_992,
     'ac0e2c1189e055faa36eff361580e79c5bd6f8e76bffb4ce547f167d53e31a61',
+)
+TERNARY_BONSAI_Q2_FILE = ModelFile(
+    'Ternary-Bonsai-2.5-27B-Q2_0.gguf', 7_673_194_848,
+    '84496171ca79d4d33fb45612a2afd8303ec494baf916281023b7dc9cb3b3b9fa',
+)
+TERNARY_BONSAI_PQ2_FILE = ModelFile(
+    'Ternary-Bonsai-2.5-27B-PQ2_0.gguf', 7_253_354_848,
+    '103a11c94324029d8bae3f8152f30bba414730064cfb77438f8589db72e1aa85',
 )
 
 
@@ -608,6 +618,8 @@ class _BlobReader:
 def import_gguf(paths, cancel, notify):
     """Register one downloaded GGUF or one complete split quant with local Ollama."""
     paths = sorted((native_path(path) for path in paths), key=lambda path: path.name.casefold())
+    if any(path.name.casefold() == TERNARY_BONSAI_PQ2_FILE.name.casefold() for path in paths):
+        raise ValueError('Ternary Bonsai PQ2_0 needs PrismML’s llama.cpp fork and cannot be imported into Ollama. Use the Q2_0 install option for TalkToAi Chat, or save PQ2_0 for PrismML’s runtime.')
     if not gguf_selection([ModelFile(path.name, path.stat().st_size) for path in paths]):
         raise ValueError('Select one GGUF model or one complete group of split GGUF files.')
     entries = {}

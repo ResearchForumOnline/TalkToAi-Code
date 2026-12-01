@@ -1,8 +1,12 @@
 # TalkToAi Code
 
-**Local AI for everyday work and projects.** Chat or dictate a message, ask Agent Zero to compare products or check sources, and use specialist help for code, games, writing, or local creative work. Local Ollama chat needs no subscription or API key.
+**Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/tag/v9.1.2) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/tag/v9.1.2) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+
+The **9.1.3 source** adds Chat web search, new model choices, and Skynet specialist reviews. The corresponding Microsoft Store package version is **1.10.3.0**. Use the published release links above for installers.
+
+[9.1.3 changes](docs/DESKTOP-9.1.3.md)
 
 ![Agent Zero in the TalkToAi Code conversation header on Windows](assets/screens/studio-zero-912.png)
 
@@ -18,11 +22,15 @@
 
 The macOS and Linux kits install for your account and require Python 3.10 or later. First setup downloads the app dependencies. For local answers, install [Ollama](https://ollama.com/download) if you do not have it. TalkToAi reuses installed models and can set up Ollama on Windows. Choose **Models → Recommended → Install OpenZero 1.7B** to get started with about 1.1 GB of weights. If Qwen3.6 35B A3B already appears under **Installed Ollama**, select it without downloading again.
 
+The small-model default remains OpenZero 1.7B, and Qwen3.6 35B remains the default for Local large. **Models → Recommended** also offers a one-click Ternary Bonsai 2.5 27B Q2_0 install for Ollama. The exact [PQ2_0 GGUF](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/blob/main/Ternary-Bonsai-2.5-27B-PQ2_0.gguf) can be saved for PrismML’s llama.cpp fork; PQ2_0 is not an Ollama import format.
+
 ## Start with an example
 
 | What you want | Try in TalkToAi |
 | --- | --- |
 | **Review a long filing** | Attach a 10-K PDF and ask “Who signed the final certification?” Ask “Review the entire filing” for a page-by-page reading in batches. |
+| **Search live public information** | In Chat, click **Search web** or ask “Search the web for …”. TalkToAi retrieves public sources before the selected model answers, so this works with local models too. |
+| **Improve a project with Skynet** | In Code, choose **Skynet Mode**. It works in a separate copy, uses 64 model/tool cycles per pass, and adds three automatic local specialist reviews for security, performance and architecture. Review its report and diff before applying the candidate. |
 | **Write or learn** | In Chat, ask “Explain this PDF in plain English.” Attach the PDF, then continue with a follow-up. |
 | **Compare options** | Ask “Find a 2 TB SSD under £100 and compare delivery and returns.” Auto selects Shopping to check public seller pages and bring back links. |
 | **Talk and listen** | In Chat, use **Record** to dictate and review your message before sending. Use **Read aloud** to listen to a reply. [Voice setup by platform](docs/DESKTOP-9.0.2.md#voice-in-chat) |

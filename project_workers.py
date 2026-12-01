@@ -12,7 +12,7 @@ from agent_focus import normalize_focus
 MAX_WORKERS = 3
 WORKER_SECONDS = 180
 COLD_LOAD_SECONDS = 120
-TEAM_SECONDS = 360
+TEAM_SECONDS = 720
 READ_TOOLS = frozenset(('list_files', 'read_file', 'read_project_files', 'file_fingerprint',
                         'search_code', 'project_map', 'triage_failures'))
 ROLE_FOCUS = {
@@ -28,6 +28,9 @@ ROLE_FOCUS = {
     'fact_checker': 'Verify key claims using the available project evidence. Cite specific sources and flag statements that still need support.',
     'draft_reviewer': 'Review the local draft for audience, structure and clarity. Quote the relevant passage and explain a concrete improvement.',
     'consistency_reviewer': 'Check wording, terminology and examples across the relevant project documents. Point to specific inconsistencies.',
+    'security_reviewer': 'Review the candidate for concrete security, privacy, input-validation and permission-boundary defects. Cite exact paths and explain practical impact; do not invent threats.',
+    'performance_reviewer': 'Review the candidate for measurable runtime, memory and scaling problems. Cite relevant paths and suggest focused improvements.',
+    'architecture_reviewer': 'Review the candidate interfaces, error paths and compatibility across modules. Cite exact paths and explain concrete integration risks.',
 }
 _GENERAL_ROLES = ('reviewer', 'investigator', 'test_planner', 'documenter')
 _WORKER = r'(?:local\s+|read-only\s+)?(?:sub[- ]?agents?|agents?|workers?|reviewers?)\b'

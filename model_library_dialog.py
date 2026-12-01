@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 from model_library import (
     DEFAULT_LOCAL_MODEL, OPENZERO_FILE, OPENZERO_REPO, OPENZERO_REVISION,
     QWEN_LOCAL_MODEL, QWEN_FILE, QWEN_REPO, QWEN_REVISION, DownloadCancelled, ModelFile,
+    TERNARY_BONSAI_REPO, TERNARY_BONSAI_REVISION, TERNARY_BONSAI_Q2_FILE, TERNARY_BONSAI_PQ2_FILE,
     download_files, format_size, gguf_selection, import_gguf, resolve_hf_selection, selected_files,
 )
 from inkling_models import INKLING_PRESETS, INKLING_REPO, prepare_inkling, prepared_path, preset_for_hub, preset_for_path
@@ -89,6 +90,25 @@ class ModelLibraryDialog(QDialog):
                      DEFAULT_LOCAL_MODEL, 'local')
         self._preset(recommended, 'Install Qwen3.6 35B A3B', 'About 23 GB Q4 for Local large. 3B active per token.',
                      QWEN_LOCAL_MODEL, 'local_large')
+        self.ternary_buttons = []
+        ternary_install_row = QHBoxLayout()
+        self.ternary_install = QPushButton('Install Ternary Bonsai Q2_0')
+        self.ternary_install.setObjectName('accent')
+        self.ternary_install.setToolTip('Download and verify the Ollama-compatible Q2_0 file, import it into Ollama, and select it for Local large. Qwen remains the default until you choose this.')
+        self.ternary_install.clicked.connect(lambda: self._install_saved_gguf(
+            TERNARY_BONSAI_Q2_FILE, 'local_large', 'Ternary Bonsai 2.5 27B Q2_0'))
+        ternary_install_row.addWidget(self.ternary_install)
+        ternary_install_row.addWidget(self._text('About 7.7 GB. Installs into Ollama for Chat; selecting it changes Local large only after you click. Qwen 35B remains the initial default.'), 1)
+        recommended.addLayout(ternary_install_row)
+        ternary_pq2_row = QHBoxLayout()
+        self.ternary_pq2_file = QPushButton('Save Ternary Bonsai PQ2_0 GGUF')
+        self.ternary_pq2_file.setToolTip('Download and verify the exact requested 7.3 GB PQ2_0 file. It needs PrismML’s llama.cpp fork and cannot be imported into Ollama.')
+        self.ternary_pq2_file.clicked.connect(lambda: self._save_preset(
+            TERNARY_BONSAI_REPO, TERNARY_BONSAI_REVISION, TERNARY_BONSAI_PQ2_FILE))
+        ternary_pq2_row.addWidget(self.ternary_pq2_file)
+        ternary_pq2_row.addWidget(self._text('Exact PQ2_0 file, saved for PrismML’s llama.cpp runtime. Ollama Chat uses the Q2_0 option above.'), 1)
+        recommended.addLayout(ternary_pq2_row)
+        self.ternary_buttons.extend((self.ternary_install, self.ternary_pq2_file))
         from auto_tune import GIB, LOCAL_MODELS
         for item in LOCAL_MODELS:
             large = item['bytes'] > 12 * GIB
@@ -304,7 +324,7 @@ class ModelLibraryDialog(QDialog):
         callback()
 
     def _set_running(self, running):
-        for widget in [*self.presets, *self.inkling_buttons, *self.local_actions, self.openzero_file, self.qwen_file,
+        for widget in [*self.presets, *self.ternary_buttons, *self.inkling_buttons, *self.local_actions, self.openzero_file, self.qwen_file,
                        self.repo, self.revision, self.token, self.files, self.check_connection, self.api,
                        self.refresh_installed, self.installed, self.refresh_exports, self.exports, self.local_gguf]:
             widget.setEnabled(not running)
@@ -468,13 +488,13 @@ class ModelLibraryDialog(QDialog):
             self._set_status('File selected from your link. Choose Download to save it.' if selected
                              else 'Select files to download. Split GGUF models include all required shards.')
         elif action == 'installed':
-            model, route = data
+            model, route, *label = data
             try:
                 self.select_model(model, route)
                 self.configured_models['Local large' if route == 'local_large' else 'Local'] = model
                 if model in self.model_records:
                     self._show_installed(list(self.model_records))
-                self._set_status(f'Selected {model} for {"Local large" if route == "local_large" else "Local"}.')
+                self._set_status(f'Selected {label[0] if label and label[0] else model} for {"Local large" if route == "local_large" else "Local"}.')
                 self.progress.setValue(100)
             except OSError as exc:
                 self._set_status(f'Ollama registered the model. Saving the route failed. {exc}', error=True)
@@ -498,8 +518,8 @@ class ModelLibraryDialog(QDialog):
             self.destination, message = data
             self._set_status(message, error=True)
         elif action == 'saved_install':
-            self.destination, model = data
-            self._finished(('installed', model, 'local'))
+            self.destination, model, route, name = data
+            self._finished(('installed', model, route, name))
             return
         elif action == 'inventory':
             records, running = data
@@ -586,6 +606,10 @@ class ModelLibraryDialog(QDialog):
     def _save_preset(self, repo, commit, file):
         self._save_files(repo, commit, [file], '', False)
 
+    def _install_saved_gguf(self, file, route, name):
+        self._save_files(TERNARY_BONSAI_REPO, TERNARY_BONSAI_REVISION, [file], '', True,
+                         install_route=route, model_name=name)
+
     def _inkling_setup(self, key, source=None):
         if self.inkling is None:
             self._set_status('Guided Inkling setup is available on Windows x64. Use a compatible runtime for this file.', error=True)
@@ -630,7 +654,7 @@ class ModelLibraryDialog(QDialog):
         if files:
             self._save_files(repo, commit, files, self._token(), self.install.isChecked())
 
-    def _save_files(self, repo, commit, files, token, install):
+    def _save_files(self, repo, commit, files, token, install, *, install_route='local', model_name=''):
         if install and repo.casefold() == INKLING_REPO.casefold():
             key = preset_for_hub(repo, files)
             if key:
@@ -651,7 +675,7 @@ class ModelLibraryDialog(QDialog):
                     return 'saved', folder, f'Download saved to {display_path(folder)}. Ollama import stopped.'
                 except Exception as exc:
                     return 'saved_error', folder, f'Ollama import failed. Files were saved to {display_path(folder)}. {str(exc)[:900]}'
-                return 'saved_install', folder, model
+                return 'saved_install', folder, model, install_route, model_name
             return 'saved', folder, f'Saved {len(paths)} file(s) to {display_path(folder)}'
 
         self._start('Preparing download…', work)

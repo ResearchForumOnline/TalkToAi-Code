@@ -1,12 +1,33 @@
 """Read-only public evidence for conversational models without native function calls."""
 import ipaddress
 import json
+import re
 from urllib.parse import quote_plus, urlsplit
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
 from browser_tools import BrowserTools
 from task_navigation import canonical_source, public_current_query
+
+
+_GENERIC_SEARCH_TERMS = frozenset((
+    'a', 'an', 'and', 'are', 'about', 'can', 'current', 'do', 'does', 'for', 'from', 'find', 'how',
+    'is', 'latest', 'look', 'me', 'new', 'newest', 'of', 'on', 'online', 'please', 'recent', 'search',
+    'site', 'source', 'sources', 'stable', 'the', 'this', 'today', 'up', 'version', 'versions', 'was',
+    'web', 'week', 'what', 'when', 'where', 'which', 'who', 'why', 'with', 'release', 'releases',
+    'notes', 'changelog', 'changelogs', 'update', 'updates', 'internet', 'official', 'about',
+    'public', 'topic', 'question', 'information', 'info',
+))
+
+
+def _matches_query(query, title, url, snippet):
+    terms = [term for term in re.findall(r'[^\W_]+', query.casefold(), flags=re.UNICODE)
+             if len(term) > 1 and not term.isdigit() and term not in _GENERIC_SEARCH_TERMS]
+    if not terms:
+        return True
+    evidence = ' '.join((title, url, snippet)).casefold()
+    return any(re.search(r'(?<!\w)' + re.escape(term) + r'(?!\w)', evidence, re.UNICODE)
+               for term in terms)
 
 
 def _source_url(value):
@@ -99,9 +120,9 @@ def lookup_chat_web(query, cancel, project, *, browser_name='auto', search_engin
             if not title or 'https://' in title or title.casefold() == 'read more':
                 continue
             url = _source_url(link.get('url'))
-            if url and url not in seen:
-                sources.append({'title': title[:140], 'url': url,
-                                'snippet': str(link.get('snippet') or snippets.get(title, ''))[:450]})
+            snippet = str(link.get('snippet') or snippets.get(title, ''))[:450]
+            if url and url not in seen and _matches_query(query, title, url, snippet):
+                sources.append({'title': title[:140], 'url': url, 'snippet': snippet})
                 seen.add(url)
                 if len(sources) == 4:
                     break
