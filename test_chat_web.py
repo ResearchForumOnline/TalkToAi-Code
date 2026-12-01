@@ -5,10 +5,44 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from chat_web import lookup_chat_web, source_footer
+from chat_web import evidence_text, lookup_chat_web, source_footer
 
 
 class ChatWebTests(unittest.TestCase):
+    def test_empty_browser_page_recovers_once_with_relevant_public_evidence(self):
+        with patch('chat_web.BrowserTools') as factory, patch('chat_web._rss_results') as rss:
+            factory.return_value.execute.return_value = json.dumps({
+                'search_engine': 'duckduckgo', 'links': [],
+                'page': 'Visible page text\nConsent screen, not evidence'})
+            factory.return_value.search_snippets.return_value = {}
+            rss.return_value = [{'title': 'Quantum circuit study', 'url': 'https://example.org/study',
+                                 'snippet': 'A reproducible circuit experiment.'}]
+            result = lookup_chat_web('quantum circuit study', threading.Event(), 'unused')
+            rss.assert_called_once_with('quantum circuit study')
+        self.assertEqual(len(result['sources']), 1)
+        self.assertEqual(result['excerpt'], '')
+        self.assertIn('not the publication date', evidence_text(result))
+        self.assertNotIn('Consent screen', evidence_text(result))
+
+    def test_explicit_engine_empty_results_do_not_switch_providers(self):
+        with patch('chat_web.BrowserTools') as factory, patch('chat_web._rss_results') as rss:
+            factory.return_value.execute.return_value = json.dumps({'links': []})
+            result = lookup_chat_web('public question', threading.Event(), 'unused', search_engine='duckduckgo')
+            self.assertEqual(result['sources'], [])
+            rss.assert_not_called()
+
+    def test_stop_during_fallback_discards_the_search_result(self):
+        stop = threading.Event()
+        def feed(query):
+            stop.set()
+            return [{'title': 'Result', 'url': 'https://example.org/study'}]
+        with patch('chat_web.BrowserTools') as factory, patch('chat_web._rss_results', side_effect=feed) as rss:
+            factory.return_value.execute.return_value = json.dumps({'links': []})
+            with self.assertRaises(InterruptedError):
+                lookup_chat_web('public question', stop, 'unused')
+            rss.assert_called_once()
+            factory.return_value.close.assert_called_once()
+
     def test_search_cards_keep_source_snippets_and_skip_breadcrumbs_and_nonpublic_links(self):
         links = [{'title': 'site.examplehttps://site.example', 'url': 'https://site.example/research'},
                  {'title': 'Research results', 'url': 'https://site.example/research'},

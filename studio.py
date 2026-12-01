@@ -2208,6 +2208,8 @@ class Studio(QMainWindow):
                                 'I couldn’t verify a public source for this search. Try again or change Preferred web search in Settings.'})
                             return
                         history[-1] = dict(history[-1], _chat_web=evidence)
+                        self.bus.event.emit('status',
+                            f'Found {len(evidence["sources"])} public source(s). Writing the answer with source links...')
                     if review_refs:
                         from agent_core import stream_chat
                         review_sources, missing = load_documents(STATE / 'document-index', review_refs)

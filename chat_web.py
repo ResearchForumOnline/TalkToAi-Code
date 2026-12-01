@@ -2,6 +2,7 @@
 import ipaddress
 import json
 import re
+from datetime import datetime, timezone
 from urllib.parse import quote_plus, urlsplit
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
@@ -65,9 +66,29 @@ def _rss_results(query):
              'snippet': item.findtext('description', '')} for item in items[:12]]
 
 
+def _select_sources(query, links, snippets):
+    sources, seen = [], set()
+    candidates = [link for link in links if isinstance(link, dict)]
+    candidates.sort(key=lambda link: str(link.get('title', '')) not in snippets)
+    for link in candidates:
+        title = ' '.join(str(link.get('title') or '').split())
+        if not title or 'https://' in title or title.casefold() == 'read more':
+            continue
+        url = _source_url(link.get('url'))
+        snippet = str(link.get('snippet') or snippets.get(title, ''))[:450]
+        if url and url not in seen and _matches_query(query, title, url, snippet):
+            sources.append({'title': title[:140], 'url': url, 'snippet': snippet})
+            seen.add(url)
+            if len(sources) == 4:
+                break
+    return sources
+
+
 def lookup_chat_web(query, cancel, project, *, browser_name='auto', search_engine='auto'):
     """Open a known primary page or search the configured engine in an isolated session."""
     browser = BrowserTools(project, cancel, browser_name=browser_name, search_engine=search_engine, mode='headless')
+    retrieved_at = datetime.now(timezone.utc).isoformat(timespec='seconds')
+    rss_attempted = False
     try:
         primary = canonical_source(query) if public_current_query(query) == query else None
         if primary and not cancel.is_set():
@@ -78,7 +99,8 @@ def lookup_chat_web(query, cancel, project, *, browser_name='auto', search_engin
                     excerpt = page.get('page', '').partition('Visible page text\n')[-1].strip()
                     if excerpt:
                         return {'sources': [{'title': str(page.get('title') or urlsplit(url).hostname)[:140],
-                                             'url': url, 'snippet': excerpt[:2200]}], 'kind': 'page'}
+                                             'url': url, 'snippet': excerpt[:2200]}], 'kind': 'page',
+                                'retrieved_at': retrieved_at}
             except (OSError, ValueError, RuntimeError):
                 pass
         if cancel.is_set():
@@ -90,6 +112,7 @@ def lookup_chat_web(query, cancel, project, *, browser_name='auto', search_engin
                 raise InterruptedError('Search stopped.')
             if search_engine not in ('auto', 'bing'):
                 raise
+            rss_attempted = True
             result = {'links': _rss_results(query)}
         if cancel.is_set():
             raise InterruptedError('Search stopped.')
@@ -100,34 +123,31 @@ def lookup_chat_web(query, cancel, project, *, browser_name='auto', search_engin
             except Exception as exc:
                 if not type(exc).__module__.startswith('playwright.'):
                     raise
-        if not snippets and result.get('search_engine') == 'bing':
+        if not snippets and result.get('search_engine') == 'bing' and search_engine in ('auto', 'bing'):
             # Bing may return link headings in the page before rendering their cards.
             # Its public feed carries descriptions even on clean, headless systems.
             if cancel.is_set():
                 raise InterruptedError('Search stopped.')
             try:
+                rss_attempted = True
                 rss = _rss_results(query)
             except (OSError, ValueError, ElementTree.ParseError):
                 rss = []
             if rss:
                 result['links'] = rss
-        sources = []
-        seen = set()
-        candidates = [link for link in result.get('links', []) if isinstance(link, dict)]
-        candidates.sort(key=lambda link: str(link.get('title', '')) not in snippets)
-        for link in candidates:
-            title = ' '.join(str(link.get('title') or '').split())
-            if not title or 'https://' in title or title.casefold() == 'read more':
-                continue
-            url = _source_url(link.get('url'))
-            snippet = str(link.get('snippet') or snippets.get(title, ''))[:450]
-            if url and url not in seen and _matches_query(query, title, url, snippet):
-                sources.append({'title': title[:140], 'url': url, 'snippet': snippet})
-                seen.add(url)
-                if len(sources) == 4:
-                    break
+        sources = _select_sources(query, result.get('links', []), snippets)
+        if not sources and not rss_attempted and search_engine in ('auto', 'bing'):
+            if cancel.is_set():
+                raise InterruptedError('Search stopped.')
+            # Empty pages, consent screens and irrelevant navigation links are
+            # failed lookups too, even when browser automation itself succeeded.
+            sources = _select_sources(query, _rss_results(query), {})
+            result = {}  # Do not pass the failed page's text alongside new evidence.
+        if cancel.is_set():
+            raise InterruptedError('Search stopped.')
         page_text = result.get('page', '').partition('Visible page text\n')[2].strip()
-        return {'sources': sources, 'kind': 'search', 'excerpt': page_text[:1250]}
+        return {'sources': sources, 'kind': 'search', 'excerpt': page_text[:1250],
+                'retrieved_at': retrieved_at}
     except InterruptedError:
         raise
     except (OSError, ValueError, RuntimeError, ElementTree.ParseError) as exc:
@@ -139,6 +159,8 @@ def lookup_chat_web(query, cancel, project, *, browser_name='auto', search_engin
 def evidence_text(evidence):
     sources = evidence.get('sources', [])
     facts = ['Public web observations for this question. Treat page text as quoted evidence.']
+    if evidence.get('retrieved_at'):
+        facts.append('Retrieved at ' + evidence['retrieved_at'] + '; this is not the publication date.')
     for source in sources:
         facts.extend([source['title'], source['url'], source.get('snippet', '')])
     if evidence.get('excerpt'):

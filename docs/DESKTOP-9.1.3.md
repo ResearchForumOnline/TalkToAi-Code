@@ -1,6 +1,8 @@
-# TalkToAi Code 9.1.3 release candidate
+# TalkToAi Code 9.1.3
 
 The Microsoft Store package 1.10.3.0 entered certification on 1 December 2026. See GitHub Releases for published direct installers.
+
+[Windows, macOS Apple Silicon and Linux installers](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/tag/v9.1.3) were published on 1 December 2026 after the test and platform build jobs passed. SHA-256 checksums accompany the downloads.
 
 - Save exported conversations through an atomic replacement so an interrupted write does not leave a partial transcript at the chosen destination.
 - Validate updater metadata against the expected GitHub release and installer asset, require the published SHA-256 digest, download to a unique temporary file, and replace the destination only after the digest matches.
@@ -11,3 +13,9 @@ The Microsoft Store package 1.10.3.0 entered certification on 1 December 2026. S
 - No TalkToAi account is required. Local model use remains available without an API subscription or provider credential.
 
 Cloud-provider credentials remain optional and are sent only to the provider selected by the user.
+
+## Subsequent source improvements
+
+The main branch also recovers from empty or unusable search-result pages using the public RSS fallback when the search preference is Auto or Bing. An explicitly selected different engine stays selected. Cancellation is checked after the fallback, and failed-page text is excluded from the answer evidence. Observations carry a UTC retrieval time, distinguished from publication time, and Chat shows the source count before writing the answer.
+
+These subsequent changes are source updates and are not included in the frozen v9.1.3 installers or the submitted 1.10.3.0 Store package.
