@@ -1,6 +1,6 @@
 # TalkToAi Code 9.1.3 release candidate
 
-This is a source and Store package candidate. The latest published direct installer remains 9.1.2, and the candidate has not been submitted to Microsoft Store.
+The Microsoft Store package 1.10.3.0 entered certification on 1 December 2026. See GitHub Releases for published direct installers.
 
 - Save exported conversations through an atomic replacement so an interrupted write does not leave a partial transcript at the chosen destination.
 - Validate updater metadata against the expected GitHub release and installer asset, require the published SHA-256 digest, download to a unique temporary file, and replace the destination only after the digest matches.

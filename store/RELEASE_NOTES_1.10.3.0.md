@@ -7,4 +7,4 @@
 - Expand Skynet to 64 model/tool cycles per candidate pass and add three automatic local specialist reviews covering security, performance and architecture.
 - No TalkToAi account is needed. Use local models without a provider subscription; cloud connections remain optional.
 
-This package is prepared locally and is not submitted or live in Microsoft Store.
+This package entered Microsoft Store certification on 1 December 2026 as submission 18.

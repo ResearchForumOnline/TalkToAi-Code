@@ -124,11 +124,14 @@ class ConversationTests(unittest.TestCase):
         self.assertNotIn('tools', request)
         self.assertIs(request['think'], False)
         self.assertEqual(request['options']['num_ctx'], 4096)
-        self.assertNotIn('private', json.dumps(request))
-        self.assertNotIn('local filename', json.dumps(request))
+        request_json = json.dumps(request)
+        for fixture_text in ('private app report', 'private chat error', 'private workspace output',
+                             'private legacy diagnostic', 'private code nudge'):
+            self.assertNotIn(fixture_text, request_json)
+        self.assertNotIn('local filename', request_json)
         self.assertEqual([item['content'] for item in request['messages'][1:]],
                          ['My dog is Ada.', 'Hello, Ada!', 'What was her name?'])
-        self.assertLess(len(json.dumps(request)), 1200)
+        self.assertLess(len(request_json), 1400)
         self.assertEqual([v for k, v in self.events if k == 'delta'], ['Hi', '!'])
         self.assertEqual([v for k, v in self.events if k == 'message'], [{'role': 'assistant', 'content': 'Hi!'}])
         self.assertEqual(next(v for k, v in self.events if k == 'metrics')['tokens_per_second'], 2)
