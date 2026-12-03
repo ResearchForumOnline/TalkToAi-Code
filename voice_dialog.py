@@ -234,6 +234,8 @@ class VoiceController(QObject):
             self.stop(str(exc) or MIC_HELP)
 
     def _tick(self):
+        if self.phase != 'recording':
+            return
         elapsed = int(time.monotonic() - self.started)
         if elapsed >= MAX_RECORDING_SECONDS:
             self.finish()
@@ -249,7 +251,10 @@ class VoiceController(QObject):
             except Exception as exc:
                 self.stop(str(exc) or MIC_HELP)
             else:
-                self._start_job(capture=capture)
+                if capture[0]:
+                    self._start_job(capture=capture)
+                else:
+                    self._set('idle', 'No audio was recorded. Select Record and speak before finishing.')
             finally:
                 mic.deleteLater()
 

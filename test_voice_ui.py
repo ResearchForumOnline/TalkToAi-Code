@@ -54,7 +54,8 @@ class VoiceUITests(unittest.TestCase):
     def wait(self, predicate):
         deadline = time.monotonic() + 4
         while not predicate() and time.monotonic() < deadline:
-            QTest.qWait(10)
+            self.app.processEvents()
+            time.sleep(.01)
         self.assertTrue(predicate())
 
     def microphone(self, data):
