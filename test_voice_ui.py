@@ -1,5 +1,6 @@
 """Exercise the native Chat controls with a simulated microphone and local recognizer."""
 import array
+import sys
 import tempfile
 import threading
 import time
@@ -57,6 +58,37 @@ class VoiceUITests(unittest.TestCase):
             self.app.processEvents()
             time.sleep(.01)
         self.assertTrue(predicate())
+
+    def test_native_wave_completion_releases_controls_and_ignores_a_stopped_reply(self):
+        from voice_engines import PiperSpeaker
+        from PySide6.QtTextToSpeech import QTextToSpeech
+
+        speaker = PiperSpeaker('', '', self.w)
+        if sys.platform != 'win32':
+            speaker.nativeFinished.connect(speaker._native_finished)
+        changes = []
+        speaker.stateChanged.connect(changes.append)
+        playing, release = threading.Event(), threading.Event()
+        def play_sound(data, flags):
+            if data is None:
+                release.set()
+            else:
+                playing.set()
+                release.wait(3)
+        device = SimpleNamespace(PlaySound=play_sound, SND_MEMORY=4, SND_NODEFAULT=2)
+        with patch.dict(sys.modules, {'winsound': device}):
+            speaker.active = True
+            previous = speaker.playback_id
+            speaker._play_windows(b'first recording')
+            self.wait(playing.is_set)
+            speaker.stop()
+            speaker.active = True
+            speaker._native_finished(previous, True)
+            self.assertTrue(speaker.active)
+            speaker._play_windows(b'second recording')
+            self.wait(lambda: bool(changes))
+        self.assertEqual(changes, [QTextToSpeech.State.Ready])
+        self.assertFalse(speaker.active)
 
     def microphone(self, data):
         # A device supporting only its common 48 kHz stereo float format.

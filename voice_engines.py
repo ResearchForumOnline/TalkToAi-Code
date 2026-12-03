@@ -2,9 +2,11 @@
 import json
 import os
 import shutil
+import threading
+import wave
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, QSaveFile, QIODevice, QTemporaryDir, QUrl, Signal
+from PySide6.QtCore import QObject, QProcess, QSaveFile, QIODevice, QTemporaryDir, QTimer, QUrl, Signal
 
 
 def settings_path(state):
@@ -80,16 +82,26 @@ def choose_engines(parent, state):
 class PiperSpeaker(QObject):
     """Give the voice controller the same completion signals as a system speech engine."""
     stateChanged = Signal(object)
+    nativeFinished = Signal(int, bool)
 
     def __init__(self, executable, model, parent):
-        from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
         super().__init__(parent)
         self.executable, self.model = str(executable), str(model)
-        self.player = QMediaPlayer(self)
-        self.audio = QAudioOutput(self)
-        self.player.setAudioOutput(self.audio)
-        self.player.mediaStatusChanged.connect(self._media_status)
-        self.player.errorOccurred.connect(lambda *_: self._finish(False))
+        self.native_playback = None
+        self.playback_id = 0
+        self.player = None
+        if os.name == 'nt':
+            self.nativeFinished.connect(self._native_finished)
+        else:
+            from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+            self.player = QMediaPlayer(self)
+            self.audio = QAudioOutput(self)
+            self.player.setAudioOutput(self.audio)
+            self.player.mediaStatusChanged.connect(self._media_status)
+            self.player.errorOccurred.connect(lambda *_: self._finish(False))
+        self.deadline = QTimer(self)
+        self.deadline.setSingleShot(True)
+        self.deadline.timeout.connect(lambda: self._finish(False))
         self.process = QProcess(self)
         self.process.finished.connect(self._generated)
         self.process.errorOccurred.connect(lambda *_: self._finish(False))
@@ -102,6 +114,7 @@ class PiperSpeaker(QObject):
         if not self.folder.isValid():
             raise OSError('A temporary folder for the spoken reply is unavailable.')
         self.active = True
+        self.deadline.start(max(60000, min(300000, len(text) * 100)))
         self.process.start(self.executable, ['--model', self.model, '--output-file', self.folder.filePath('reply.wav')])
         self.process.write((text + '\n').encode('utf-8'))
         self.process.closeWriteChannel()
@@ -110,11 +123,47 @@ class PiperSpeaker(QObject):
         if not self.active:
             return
         file = Path(self.folder.filePath('reply.wav'))
-        if code or not file.is_file() or file.stat().st_size <= 44:
+        if code or not file.is_file():
             self._finish(False)
             return
-        self.player.setSource(QUrl.fromLocalFile(str(file)))
-        self.player.play()
+        try:
+            with wave.open(str(file)) as recording:
+                duration = recording.getnframes() / recording.getframerate()
+            if duration <= 0:
+                raise ValueError('Empty speech audio.')
+            self.deadline.start(round(1000 * duration) + 15000)
+            if self.player is None:
+                self._play_windows(file.read_bytes())
+            else:
+                self.player.setSource(QUrl.fromLocalFile(str(file)))
+                self.player.play()
+        except (OSError, EOFError, ValueError, wave.Error):
+            self._finish(False)
+
+    def _play_windows(self, recording):
+        # Piper produces PCM. PlaySound reports completion without a media-codec backend.
+        import winsound
+        current = self.playback_id
+        stopped = self.native_playback = threading.Event()
+        def play():
+            if stopped.is_set():
+                return
+            try:
+                winsound.PlaySound(recording, winsound.SND_MEMORY | winsound.SND_NODEFAULT)
+                success = True
+            except (RuntimeError, OSError):
+                success = False
+            if not stopped.is_set():
+                try:
+                    self.nativeFinished.emit(current, success)
+                except RuntimeError:
+                    pass  # The application closed during playback.
+        threading.Thread(target=play, daemon=True).start()
+
+    def _native_finished(self, playback_id, success):
+        if self.active and self.playback_id == playback_id:
+            self.native_playback = None
+            self._finish(success)
 
     def _media_status(self, status):
         if status.name == 'EndOfMedia':
@@ -128,11 +177,22 @@ class PiperSpeaker(QObject):
 
     def stop(self):
         self.active = False
+        self.playback_id += 1
+        self.deadline.stop()
+        if self.native_playback is not None:
+            import winsound
+            self.native_playback.set()
+            self.native_playback = None
+            try:
+                winsound.PlaySound(None, 0)
+            except (RuntimeError, OSError):
+                pass
         if self.process.state() != QProcess.ProcessState.NotRunning:
             self.process.kill()
             self.process.waitForFinished(1000)
-        self.player.stop()
-        self.player.setSource(QUrl())
+        if self.player is not None:
+            self.player.stop()
+            self.player.setSource(QUrl())
         self.folder = None
 
 
