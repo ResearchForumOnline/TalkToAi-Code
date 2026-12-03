@@ -45,7 +45,7 @@ See the [Open Source Definition](https://opensource.org/osd).
 
 ## Research used
 
-Shafaet Brady Hussain's [Probability of Goodness Decision Routing 1.0](https://github.com/ResearchForumOnline/research/blob/main/papers/probability-of-goodness-ethical-routing.md)
+The TalkToAI research paper [Probability of Goodness Decision Routing 1.0](https://github.com/ResearchForumOnline/research/blob/main/papers/probability-of-goodness-ethical-routing.md)
 distinguishes uncalibrated substring telemetry from real authorization and
 decision routing. Its explicit failure cases include negation, substring matches
 and positive-word padding. This implementation adopts its separation of explicit
