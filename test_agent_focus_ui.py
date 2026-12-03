@@ -32,6 +32,7 @@ class AgentFocusUITests(unittest.TestCase):
         for name in ('EscapeCancel', 'ensure_local_runtime', 'ensure_local_model', 'ensure_amd_tunnel'):
             self.stack.enter_context(patch.object(studio, name))
         self.stack.enter_context(patch('runtime_diagnostics.running_probe', return_value={'state':'reachable','models':[]}))
+        self.stack.enter_context(patch('routing.installed_model_records', return_value=[{'name':'small','size':0}]))
         self.stack.enter_context(patch.object(studio.Studio, '_hardware', return_value={}))
         self.route = self.stack.enter_context(patch.object(studio, 'choose_route', return_value={
             'route':'local', 'url':'http://127.0.0.1:11434', 'model':'small', 'reason':'fixture'}))
@@ -58,7 +59,8 @@ class AgentFocusUITests(unittest.TestCase):
     def wait(self, w):
         deadline = time.monotonic() + 4
         while w.busy and time.monotonic() < deadline:
-            QTest.qWait(10)
+            self.app.processEvents()
+            time.sleep(.01)
         self.assertFalse(w.busy, w.status.text())
 
     def send(self, w, text):
