@@ -84,6 +84,39 @@ class Harness:
 
 
 class ScenePipelineTests(Harness, unittest.TestCase):
+    def test_named_blender_addition_after_topic_changes(self):
+        from chat_intent import chat_requests_tools
+        request = 'Please improve the old lighthouse in Blender again and save a separate editable file.'
+        self.assertTrue(chat_requests_tools(request))
+        self.assertFalse(chat_requests_tools('How can I improve my Blender scene?'))
+        earlier = [{'role': 'user', 'content': 'My lighthouse is Harbour.blend. Remember to add one blue beacon on its roof.'}]
+        for n in range(20):
+            earlier.extend([{'role':'user', 'content':f'How does paper weight {n} affect printing?'},
+                            {'role':'assistant', 'content':'It changes opacity.'}])
+        raw = {'title':'Beacon', 'background':'#181820', 'objects':[
+            {'name':'Blue beacon', 'shape':'sphere', 'at':[0,0,7], 'color':'#2868ea','radius':0.4}]}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            base = root / 'Harbour.blend'
+            base.write_bytes(b'BLENDER original fixture')
+            def build(blender, script, *, timeout, base_scene):
+                self.assertEqual(base_scene, base)
+                self.assertIn('additions_only=True', script)
+                target = root / 'beacon-revision.blend'
+                target.write_bytes(b'BLENDER model addition fixture')
+                return target
+            with patch.object(core.ProjectTools, '_engine_command', return_value='Exit 0\nTALKTOAI_BOUNDS=[["Tower",[-2,-2,0],[2,2,6.5]]]'):
+                prompts, events = self.run_sequence(root, [response(json.dumps(raw))], text=request,
+                                                    history=earlier, build=build)
+            self.assertEqual(len(prompts), 1)
+            self.assertEqual(prompts[0]['format']['properties']['objects']['minItems'], 1)
+            context = prompts[0]['messages'][-1]['content']
+            self.assertIn('one blue beacon', context)
+            self.assertIn('6.5', context)
+            self.assertEqual(base.read_bytes(), b'BLENDER original fixture')
+            self.assertEqual(len(self.replies(events)), 1)
+            self.assertIn('beacon-revision.blend', self.replies(events)[0])
+
     def test_silent_scene_stream_retries_once_after_output_and_leaves_cold_load_alone(self):
         seen = []
         def stalled(url, payload, cancel, **kwargs):

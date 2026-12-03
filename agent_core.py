@@ -41,7 +41,7 @@ from agent_focus import focus_guidance
 from chat_intent import (requests_new_blender_scene, requests_project_creation, requests_tool_continuation, scene_creation_brief, wants_browser_lookup,
                          wants_screen_action, wants_shopping_lookup)
 from effort import effort_from, command_seconds
-from chat_intent import scene_location_question, scene_revision_request, scene_max_effort
+from chat_intent import requests_blender_edit, scene_location_question, scene_revision_request, scene_max_effort
 from auto_tune import local_options as checked_local_options
 from file_draft import read_draft, read_json_object, whole_lines, continuation_request, join_continuation
 import scene_lint
@@ -868,7 +868,7 @@ class ProjectTools:
                 raise
         return target
 
-    def build_blender_scene(self, blender, source, *, timeout=180, brief=''):
+    def build_blender_scene(self, blender, source, *, timeout=180, brief='', base_scene=None):
         """Create and reopen a new scene before making it available in the project.
 
         The script runs from a private folder first. It and the scene reach the
@@ -896,18 +896,29 @@ class ProjectTools:
             draft = Path(folder, 'scene.py')
             draft.write_text(source, encoding='utf-8')
             driver = Path(folder, 'build.py')
+            initial = {}
+            save_options = ''
+            revision_check = ''
+            if base_scene is not None:
+                initial['TALKTOAI_SOURCE_BLEND'] = str(self.path(base_scene.name))
+                # The finished file is placed beside its source; keep relative asset links valid there.
+                save_options = ', relative_remap=False'
+                revision_check = ('before, added = built["original_objects"], built["added_objects"]\n'
+                                  'saved = set(bpy.context.scene.objects.keys())\n'
+                                  'if not added or not (before | added) <= saved:\n'
+                                  '    raise RuntimeError("The reopened revision is missing original objects or additions.")\n')
             driver.write_text(
                 'import bpy, runpy\n'
                 'bpy.ops.wm.read_factory_settings(use_empty=True)\n'
-                f'runpy.run_path({str(draft)!r}, run_name="__main__")\n'
+                f'built = runpy.run_path({str(draft)!r}, init_globals={initial!r}, run_name="__main__")\n'
                 'def check_geometry():\n'
                 '    if not any(obj.type in {"MESH", "CURVE", "SURFACE", "FONT", "META", "VOLUME", "CURVES"}\n'
                 '               for obj in bpy.context.scene.objects):\n'
                 '        raise RuntimeError("The scene has no visible geometry.")\n'
                 'check_geometry()\n'
-                f'bpy.ops.wm.save_as_mainfile(filepath={str(candidate)!r}, compress=False)\n'
+                f'bpy.ops.wm.save_as_mainfile(filepath={str(candidate)!r}, compress=False{save_options})\n'
                 f'bpy.ops.wm.open_mainfile(filepath={str(candidate)!r}, use_scripts=False)\n'
-                'check_geometry()\n'
+                'check_geometry()\n' + revision_check
                 + (f'import json\nwith open({str(inventory)!r}, "w", encoding="utf-8") as out:\n'
                    '    json.dump([o.name for o in bpy.context.scene.objects if o.type in '
                    '{"MESH", "CURVE", "SURFACE", "FONT", "META", "VOLUME", "CURVES"}], out)\n' if brief else ''),
@@ -2023,7 +2034,11 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
     scene_notes = []
     draft_stage = 'file'
     scene_ready = None
-    if file_creation and requests_new_blender_scene(file_request):
+    addition = None
+    if act and not worker_mode and not improvement_mode and isinstance(last_user, str) and requests_blender_edit(last_user):
+        from scene_edits import addition_source
+        addition = addition_source(tools, history, last_user)
+    if addition or (file_creation and requests_new_blender_scene(file_request)):
         import scene_kit
         from engine_discovery import find_blender, discover_blender
         scene_request = True
@@ -2051,7 +2066,20 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
             if prior.get('review'):
                 brief_context += '\nPrevious edition, recorded design parts: ' + json.dumps(prior['review'].get('parts', [])[:24], ensure_ascii=False)
         check_script_subject = bool(structured_subject and scene_kit.scene_quality_limit(file_request, 'template'))
-        if blender_scene and (not structured_subject or check_script_subject):
+        if addition:
+            from scene_edits import addition_prompt
+            if not blender_scene:
+                emit('message', {'role':'assistant', 'content':'Blender is needed to open and revise this project file. The original is saved at ' + str(addition[0])})
+                emit('status', 'Blender is unavailable')
+                return
+            emit('status', 'Reading existing geometry in ' + addition[0].name)
+            brief_context = addition_prompt(tools, blender_scene, *addition, last_user)
+            if addition[1]:
+                emit('session_recall', {'pinned': False, 'excerpts': addition[1]})
+            draft_stage = 'spec'
+            request_file_draft = True
+            messages.append({'role':'user','_automation_nudge':True,'content':brief_context})
+        elif blender_scene and (not structured_subject or check_script_subject):
             request_file_draft = True
             messages.append({'role':'user','_automation_nudge':True,'content':
                 'Create the actual requested 3D scene in Blender now. Return only JSON with path set to scene.py '
@@ -2338,12 +2366,13 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                 return False
         from scene_outputs import build_scene_files
         try:
-            made, evidence, blender_problem = build_scene_files(tools, scene, blender_scene, emit)
+            made, evidence, blender_problem = (build_scene_files(tools, scene, blender_scene, emit, base_scene=addition[0])
+                                               if addition else build_scene_files(tools, scene, blender_scene, emit))
         except InterruptedError:
             goal_checkpoint('stopped', step+1)
             emit('status', 'Stopped')
             return False
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             emit('message', {'role':'assistant','content':'The scene was designed but its files could not be saved in this project: ' + str(exc)[:300]})
             finish_blocked(step+1,['The scene files could not be saved'],'Response finished - task unfinished: the scene files could not be saved',
                            'Which writable project folder should I use for the scene files?')
@@ -2364,9 +2393,12 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                              'rather than stop. This is a built-in design, not the model’s own.')
             else:
                 lines.append('Built with the app’s own scene generator (no model call).')
+        elif addition:
+            lines.append(f'Saved a new edition of **{addition[0].name}** with the geometry the model designed.')
         else:
             lines.append('Built from the scene design the model wrote.')
-        lines.append(f"**{scene['title']}** · {counts['objects']} objects · {counts['triangles']} triangles")
+        label = 'added objects' if addition else 'objects'
+        lines.append(f"**{scene['title']}** · {counts['objects']} {label} · {counts['triangles']} triangles")
         if review_result and source == 'model':
             lines.append(review_result['outcome'])
             if review_result['issues']:
@@ -2402,6 +2434,11 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
 
     def build_scene_fallback(step):
         import scene_kit
+        if addition:
+            reason = 'The model did not deliver a valid addition to ' + addition[0].name + '.'
+            emit('message', {'role':'assistant', 'content':reason + ' ' + (draft_failures[-1] if draft_failures else '')})
+            emit('status', 'Scene revision unfinished')
+            return False
         _, design = scene_kit.template_scene(file_request)
         if design is not None:
             return deliver_scene(design, step, 'template')
@@ -2595,6 +2632,9 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                     import scene_kit
                     import scene_review
                     payload['format'] = scene_review.REVISION_FORMAT if review_candidate else scene_kit.SCENE_FORMAT
+                    if addition:
+                        from scene_edits import ADDITION_FORMAT
+                        payload['format'] = ADDITION_FORMAT
                     payload['options']['temperature'] = .6
                     payload['options'].update(scene_review.scene_sampling(model, bool(think)))
                     payload['options'].update(local_options)
@@ -2760,8 +2800,9 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                     if review_candidate:
                         raw = scene_review.revise_scene(review_candidate[0], raw)
                     design = scene_kit.normalize_scene(raw)
-                    scene_kit.check_subject_labels(file_request, (obj['name'] for obj in design['objects']))
-                    if profile.name in ('high', 'max') and (scene_revision or scene_review.wants_detail(file_request + ' ' + last_user)):
+                    if not addition:
+                        scene_kit.check_subject_labels(file_request, (obj['name'] for obj in design['objects']))
+                    if not addition and profile.name in ('high', 'max') and (scene_revision or scene_review.wants_detail(file_request + ' ' + last_user)):
                         report = scene_review.review_scene(design, file_request + ' ' + last_user)
                         if review_candidate:
                             if scene_review.prefer_revision(review_result, report):
@@ -2896,7 +2937,7 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                         messages.append({'role':'user','_automation_nudge':True,'content':
                             ('That scene description could not be used: ' + reason + ' ' if again else
                              'Writing the Blender script did not work. Use this simpler route instead. ')
-                            + scene_kit.SCENE_PROMPT + brief_context})
+                            + ('' if addition else scene_kit.SCENE_PROMPT) + brief_context})
                         request_file_draft = True
                         emit('status','Asking the model to describe the scene as simple shapes instead of code…')
                         continue

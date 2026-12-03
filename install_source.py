@@ -15,7 +15,7 @@ for source in ROOT.glob('*.py'):
         continue
     shutil.copy2(source,target/source.name)
 shutil.copy2(ROOT/'requirements-runtime.txt',target/'requirements-runtime.txt')
-shutil.copy2(ROOT/'assets'/'store'/'icon-150.png',target/'app-icon.png')
+shutil.copy2(ROOT / 'assets/store/talktoai-code-icon-master.png', target / 'app-icon.png')
 avatar_source = ROOT / 'assets' / 'zero-avatar'
 if avatar_source.is_dir():
     shutil.copytree(avatar_source, target / 'assets' / 'zero-avatar', dirs_exist_ok=True)

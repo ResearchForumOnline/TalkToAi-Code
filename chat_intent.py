@@ -97,6 +97,14 @@ def scene_revision_request(text):
     return bool(_SCENE_FOLLOWUP.fullmatch(body) and _REVISION.search(body))
 
 
+def requests_blender_edit(text):
+    """Route a direct request to change a Blender file, including a named scene after a topic change."""
+    body = request_body(text)
+    return bool(re.match(r'(?:improve|refine|revise|enhance|extend|edit|update|add|place|insert)\b', body, re.I)
+                and re.search(r'\bblender\b|\.blend\b|\b3d (?:scene|design|model)\b', body, re.I)
+                and not _EXPLAIN_CREATION.search(body) and not requests_remote_work(body))
+
+
 def _scene_followup(text):
     body = request_body(text)
     return bool(_FINISH.fullmatch(body) or (_SCENE_FOLLOWUP.fullmatch(body)
@@ -284,6 +292,6 @@ def chat_requests_tools(text, *, attached=False, followup=False, focus=None):
         return True
     if attached and _ATTACHED_QUESTION.match(body) and not _ATTACHED_ACTION.search(body):
         return False
-    return bool(requests_project_creation(body) or wants_browser_lookup(body) or _SCREEN_ACTION.match(body)
+    return bool(requests_project_creation(body) or requests_blender_edit(body) or wants_browser_lookup(body) or _SCREEN_ACTION.match(body)
                 or (_ACTION.match(body) and _TARGET.search(body))
                 or (followup and (_FOLLOWUP.match(body) or requests_tool_continuation(body))))

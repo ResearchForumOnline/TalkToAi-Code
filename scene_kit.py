@@ -725,7 +725,7 @@ def _aim(obj, target):
         obj.rotation_euler = direction.to_track_quat('-Z', 'Y').to_euler()
 
 
-def build_in_blender(scene):
+def build_in_blender(scene, additions_only=False):
     import bpy
     target = bpy.context.scene
     materials = []
@@ -752,6 +752,8 @@ def build_in_blender(scene):
         mesh.update()
         mesh.materials.append(materials[item['material']])
         target.collection.objects.link(bpy.data.objects.new(item['name'], mesh))
+    if additions_only:
+        return
     try:
         for number, spec in enumerate(scene['lights']):
             light = bpy.data.lights.new('Light ' + str(number + 1), 'SUN' if spec['kind'] == 'sun' else 'POINT')
@@ -792,18 +794,27 @@ def linear_rgb(colour):
 '''
 
 
-def to_blender_script(scene):
+def to_blender_script(scene, *, base_name=None):
     """A stand-alone bpy script: the geometry code above plus this scene as data."""
     origin = {'template': 'TalkToAi Code built-in design (no model call)',
               'model': 'a scene description written by the selected model'}.get(scene.get('origin'), 'TalkToAi Code')
     data = {key: scene[key] for key in ('title', 'background', 'detail', 'centre', 'reach', 'camera', 'lights',
                                         'materials', 'objects')}
+    build = 'build_in_blender(SCENE)\n'
+    if base_name:
+        build = ('import bpy\nfrom pathlib import Path\n'
+                 'folder = Path(__file__).resolve().parent if globals().get("__file__") else Path(bpy.path.abspath("//"))\n'
+                 f'base = globals().get("TALKTOAI_SOURCE_BLEND") or str(folder / {base_name!r})\n'
+                 'bpy.ops.wm.open_mainfile(filepath=base, use_scripts=False)\n'
+                 'original_objects = set(bpy.context.scene.objects.keys())\n'
+                 'build_in_blender(SCENE, additions_only=True)\n'
+                 'added_objects = set(bpy.context.scene.objects.keys()) - original_objects\n')
     return ('# ' + scene['title'] + '\n'
             '# Built by the TalkToAi Code scene kit from ' + origin + '.\n'
             '# Edit SCENE below and run this file in Blender (Scripting > Run Script) to rebuild it.\n'
             '# It only creates objects, materials, lights and a camera in the open scene.\n'
             'import math\nimport random\n' + KERNEL_SOURCE + _BLENDER_BUILDER
-            + '\n\nSCENE = ' + _literal(data) + '\n\n\nbuild_in_blender(SCENE)\n')
+            + '\n\nSCENE = ' + _literal(data) + '\n\n\n' + build)
 
 
 # ------------------------------------------------------------------- viewer

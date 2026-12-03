@@ -3,7 +3,7 @@
 ; %LOCALAPPDATA%\TalkToAiCode, so upgrades/uninstalls do not erase it.
 
 #define AppName "TalkToAi Code"
-#define AppVersion "9.1.4"
+#define AppVersion "9.1.5"
 #define AppExeName "TalkToAiCode.exe"
 #ifndef PayloadDirectory
   #define PayloadDirectory "dist-studio-store\TalkToAiCode"
@@ -24,6 +24,7 @@ OutputBaseFilename=TalkToAi-Code-{#AppVersion}-Windows-Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=assets\store\agent-zero.ico
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible

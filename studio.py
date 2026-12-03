@@ -12,7 +12,7 @@ import subprocess
 import hashlib
 from shiboken6 import isValid
 from PySide6.QtCore import Qt, Signal, QObject, QTimer, QEvent, QSize, QSignalBlocker
-from PySide6.QtGui import QFont, QTextCharFormat, QTextCursor, QKeySequence, QShortcut, QDesktopServices, QIcon, QPixmap, QPainter, QColor, QImageReader
+from PySide6.QtGui import QFont, QTextCharFormat, QTextCursor, QKeySequence, QShortcut, QDesktopServices, QIcon, QPixmap, QColor, QImageReader
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
@@ -322,13 +322,12 @@ class Studio(QMainWindow):
             self.recovery_label.show()
 
     def install_tray(self):
-        icon=QPixmap(64,64);icon.fill(Qt.transparent)
-        painter=QPainter(icon);painter.setRenderHint(QPainter.Antialiasing)
-        painter.setBrush(QColor('#202c45'));painter.setPen(Qt.NoPen);painter.drawRoundedRect(2,2,60,60,14,14)
-        painter.setPen(QColor('#a4e8cb'));painter.setFont(QFont('Segoe UI',29,QFont.Bold));painter.drawText(icon.rect(),Qt.AlignCenter,'T');painter.end()
-        self.setWindowIcon(QIcon(icon))
+        icon_path = SOURCE / 'assets' / 'store' / 'talktoai-code-icon-master.png'
+        icon = QIcon(str(icon_path if icon_path.is_file() else SOURCE / 'app-icon.png'))
+        QApplication.setWindowIcon(icon)
+        self.setWindowIcon(icon)
         if not QSystemTrayIcon.isSystemTrayAvailable():return
-        self.tray=QSystemTrayIcon(QIcon(icon),self);self.tray.setToolTip('TalkToAi Code — ready')
+        self.tray=QSystemTrayIcon(icon,self);self.tray.setToolTip('TalkToAi Code — ready')
         menu=QMenu(self)
         menu.addAction('Open TalkToAi Code',self.show_from_tray)
         menu.addAction('New task',self.tray_new_task)
@@ -4100,6 +4099,8 @@ if __name__=='__main__':
         from release_checks import smoke
         sys.exit(0 if smoke((STATE if STORE_PACKAGE else HOME)/'packaged-release-check.json') else 1)
     app=QApplication(sys.argv); app.setApplicationName('TalkToAi Code'); app.setStyleSheet(STYLE)
+    if sys.platform.startswith('linux'):
+        app.setDesktopFileName('talktoai-code')
     instance=None
     if '--preview' not in sys.argv:
         # Keep this release independently launchable while an older tray build

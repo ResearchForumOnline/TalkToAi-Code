@@ -55,7 +55,7 @@ def local_design(brief):
     return scene_kit.template_scene(brief)[1]
 
 
-def build_scene_files(tools, design, blender, emit):
+def build_scene_files(tools, design, blender, emit, *, base_scene=None):
     """Return the files, evidence and any Blender failure after checking the actual output."""
     if tools.cancel.is_set():
         raise InterruptedError('Task stopped.')
@@ -65,10 +65,16 @@ def build_scene_files(tools, design, blender, emit):
     if blender:
         emit('status', 'Building the scene in Blender…')
         try:
-            blend = tools.build_blender_scene(blender, scene_kit.to_blender_script(design), timeout=300)
+            if base_scene is None:
+                blend = tools.build_blender_scene(blender, scene_kit.to_blender_script(design), timeout=300)
+            else:
+                source = scene_kit.to_blender_script(design, base_name=base_scene.name)
+                blend = tools.build_blender_scene(blender, source, timeout=300, base_scene=base_scene)
         except InterruptedError:
             raise
         except (ValueError, OSError, RuntimeError) as exc:
+            if base_scene is not None:
+                raise
             blender_problem = str(exc)[:600]
             emit('status', 'Blender could not build the generated scene. Saving it as a GLB instead…')
         else:
@@ -89,10 +95,11 @@ def build_scene_files(tools, design, blender, emit):
     if tools.cancel.is_set():
         raise InterruptedError('Task stopped.')
     try:
-        picture = io.BytesIO()
-        scene_kit.render_preview(design).save(picture, format='PNG', optimize=True)
-        preview = tools.write_generated(stem + '-preview.png', picture.getvalue())
-        files.append((preview.name, 'image', 'Preview picture'))
+        if base_scene is None:
+            picture = io.BytesIO()
+            scene_kit.render_preview(design).save(picture, format='PNG', optimize=True)
+            preview = tools.write_generated(stem + '-preview.png', picture.getvalue())
+            files.append((preview.name, 'image', 'Preview picture'))
     except InterruptedError:
         raise
     except (ImportError, OSError, ValueError) as exc:

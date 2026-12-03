@@ -21,6 +21,7 @@ import argparse
 import os
 from pathlib import Path
 import platform
+import plistlib
 import re
 import runpy
 import shutil
@@ -56,7 +57,7 @@ def pyinstaller(target, work, icon=None):
     separator = os.pathsep
     data = [f'{ROOT / "samples/score-arena" / name}{separator}samples/score-arena' + ('/tests' if name.startswith('tests/') else '')
             for name in SAMPLES]
-    data.append(f'{ROOT / "assets/store/icon-150.png"}{separator}assets/store')
+    data.append(f'{ROOT / "assets/store/talktoai-code-icon-master.png"}{separator}assets/store')
     data.append(f'{ROOT / "assets/zero-avatar"}{separator}assets/zero-avatar')
     command = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--windowed', '--name', NAME,
                '--distpath', target, '--workpath', work / 'build', '--specpath', work,
@@ -96,7 +97,8 @@ def build_macos(destination, work, release):
     if sys.platform != 'darwin':
         raise SystemExit('Build the macOS app on macOS.')
     target = work / 'dist'
-    pyinstaller(target, work, macos_icon(work))
+    icon = macos_icon(work)
+    pyinstaller(target, work, icon)
     app = target / f'{NAME}.app'
     plist = app / 'Contents' / 'Info.plist'
     for key, value in (('CFBundleName', TITLE), ('CFBundleDisplayName', TITLE), ('CFBundleShortVersionString', release),
@@ -106,6 +108,10 @@ def build_macos(destination, work, release):
         subprocess.run(['/usr/libexec/PlistBuddy', '-c', f'Delete :{key}', plist], stderr=subprocess.DEVNULL)
         run(['/usr/libexec/PlistBuddy', '-c', f'Add :{key} {kind} {value}', plist])
     named = target / f'{TITLE}.app'
+    with plist.open('rb') as stream:
+        icon_name = Path(plistlib.load(stream)['CFBundleIconFile']).with_suffix('.icns').name
+    if (app / 'Contents/Resources' / icon_name).read_bytes() != icon.read_bytes():
+        raise SystemExit('The macOS app bundle is missing the Agent Zero icon.')
     app.rename(named)
     if not os.environ.get('MACOS_SIGN_IDENTITY'):
         run(['codesign', '--force', '--deep', '--sign', '-', named])
@@ -114,7 +120,17 @@ def build_macos(destination, work, release):
     staging.mkdir()
     shutil.move(str(named), staging / named.name)
     (staging / 'Applications').symlink_to('/Applications')
-    run(['hdiutil', 'create', '-volname', TITLE, '-srcfolder', staging, '-ov', '-format', 'UDZO', image])
+    shutil.copy(icon, staging / '.VolumeIcon.icns')
+    writable = work / 'installer.dmg'
+    mount = work / 'mounted'
+    mount.mkdir()
+    run(['hdiutil', 'create', '-volname', TITLE, '-srcfolder', staging, '-ov', '-format', 'UDRW', writable])
+    run(['hdiutil', 'attach', '-nobrowse', '-mountpoint', mount, writable])
+    try:
+        run(['xcrun', 'SetFile', '-a', 'C', mount])
+    finally:
+        run(['hdiutil', 'detach', mount])
+    run(['hdiutil', 'convert', writable, '-format', 'UDZO', '-o', image])
     return image
 
 
@@ -147,15 +163,53 @@ echo "TalkToAi Code is installed. Open it from your applications menu or run: ta
 """
 
 
+def bundle_xcb_libraries(frozen, work):
+    """Resolve the actual Qt X11 plugin and ship its client libraries even on minimal desktops."""
+    internal = frozen / '_internal'
+    qt = internal / 'PySide6/Qt'
+    environment = dict(os.environ, LD_LIBRARY_PATH=os.pathsep.join(map(str, (internal, qt / 'lib'))))
+    plugin = str(qt / 'plugins/platforms/libqxcb.so')
+    dependencies = subprocess.check_output(['ldd', plugin], text=True, env=environment)
+    # PyInstaller can finish successfully while a host without the optional X11
+    # packages leaves its xcb plugin unloadable. Stage missing Debian libraries
+    # in the build directory without installing anything on the user's system.
+    packages = {'libxcb-icccm.so.4': 'libxcb-icccm4', 'libxcb-keysyms.so.1': 'libxcb-keysyms1',
+                'libxcb-shape.so.0': 'libxcb-shape0', 'libxcb-xinerama.so.0': 'libxcb-xinerama0',
+                'libxcb-cursor.so.0': 'libxcb-cursor0'}
+    needed = [name for name in packages if re.search(r'^\s*' + re.escape(name) + r' => not found', dependencies, re.M)]
+    if needed and shutil.which('apt-get') and shutil.which('dpkg-deb'):
+        cache = work / 'xcb-runtime'
+        cache.mkdir()
+        run(['apt-get', 'download', *(packages[name] for name in needed)], cwd=cache)
+        for archive in cache.glob('*.deb'):
+            run(['dpkg-deb', '--extract', archive, cache / 'root'])
+        for name in needed:
+            library = next((cache / 'root/usr/lib').rglob(name))
+            shutil.copy2(library, internal / name)
+            notice = cache / 'root/usr/share/doc' / packages[name] / 'copyright'
+            if notice.is_file():
+                notices = internal / 'licenses' / packages[name]
+                notices.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(notice, notices / 'copyright')
+        dependencies = subprocess.check_output(['ldd', plugin], text=True, env=environment)
+    for line in dependencies.splitlines():
+        if '=> not found' in line:
+            raise SystemExit('The Qt X11 build dependency is missing: ' + line.strip())
+        match = re.match(r'\s*(lib(?:xcb[\w-]*|xkbcommon[\w-]*)\.so\.\d+) => (/\S+)', line)
+        if match and not (internal / match[1]).is_file():
+            shutil.copy2(match[2], internal / match[1])
+
+
 def build_linux(destination, work, release):
     if not sys.platform.startswith('linux'):
         raise SystemExit('Build the Linux app on Linux.')
     target = work / 'dist'
     pyinstaller(target, work)
+    bundle_xcb_libraries(target / NAME, work)
     folder = work / f'TalkToAi-Code-{release}-Linux'
     folder.mkdir()
     shutil.move(str(target / NAME), folder / NAME)
-    shutil.copy(ROOT / 'assets/store/talktoai-code-icon-master.png', folder / 'talktoai-code.png')
+    shutil.copy(ROOT / 'assets/store/icon-256.png', folder / 'talktoai-code.png')
     (folder / 'talktoai-code.desktop').write_text(DESKTOP_ENTRY.format(exec='@EXEC@', icon='talktoai-code'), encoding='utf-8')
     installer = folder / 'install.sh'
     installer.write_text(INSTALL_SH, encoding='utf-8')
@@ -170,12 +224,15 @@ def build_linux(destination, work, release):
         appdir = work / 'AppDir'
         shutil.copytree(folder / NAME, appdir / 'usr' / 'bin')
         shutil.copy(folder / 'talktoai-code.png', appdir / 'talktoai-code.png')
+        (appdir / '.DirIcon').symlink_to('talktoai-code.png')
         (appdir / 'talktoai-code.desktop').write_text(DESKTOP_ENTRY.format(exec=NAME, icon='talktoai-code'), encoding='utf-8')
         launcher = appdir / 'AppRun'
         launcher.write_text('#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/usr/bin/TalkToAiCode" "$@"\n', encoding='utf-8')
         launcher.chmod(0o755)
-        image = destination / f'TalkToAi-Code-{release}-Linux-{platform.machine()}.AppImage'
+        image = destination / f'TalkToAi-Code-{release}-{platform.machine()}.AppImage'
         run([tool, appdir, image], env=dict(os.environ, ARCH=platform.machine()))
+        if os.environ.get('CI') == 'true' and shutil.which('docker'):
+            run(['bash', ROOT / 'scripts/check-appimage-offline.sh', image])
         made.append(image)
     return made
 
