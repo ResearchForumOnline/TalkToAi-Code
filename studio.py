@@ -401,6 +401,8 @@ class Studio(QMainWindow):
             more_menu.addAction(title,callback)
         more_menu.addAction('Operating policy',self.operating_policy_dialog)
         self.voice_file_action=more_menu.addAction('Transcribe WAV…',self.choose_voice_file)
+        more_menu.addAction('Local voice settings…', self.choose_voice_engines)
+        more_menu.addAction('Local media settings…', self.choose_media_runtime)
         more_menu.addAction('Project workbench · playbooks & experiments',self.project_workbench)
         performance_menu=more_menu.addMenu('Local model performance')
         performance_menu.addAction('Tune local model',lambda:self.start_local_tuning(preserve_draft=True))
@@ -1302,7 +1304,7 @@ class Studio(QMainWindow):
         self.prompt.setFocus()
 
     def _chat_voice(self):
-        if not self.task or self.task.get('kind') != 'chat':
+        if not self.task or self.task.get('kind') not in ('chat', 'code'):
             return None
         if self.voice is None:
             from voice_dialog import VoiceController
@@ -1317,7 +1319,7 @@ class Studio(QMainWindow):
         self._update_voice_controls()
 
     def _update_voice_controls(self):
-        chat = bool(self.task and self.task.get('kind') == 'chat')
+        chat = bool(self.task and self.task.get('kind') in ('chat', 'code'))
         phase = self.voice.phase if self.voice is not None else 'idle'
         record_text = {'permission':'Stop', 'recording':'Finish', 'transcribing':'Stop'}.get(phase, 'Record')
         self.voice_record_button.setText(record_text)
@@ -1332,7 +1334,7 @@ class Studio(QMainWindow):
         self.voice_status.setVisible(chat and bool(self.voice_status.text()))
 
     def _append_dictation(self, text):
-        if not self.task or self.task.get('kind') != 'chat' or self.task['id'] != self.voice_task_id:
+        if not self.task or self.task.get('kind') not in ('chat', 'code') or self.task['id'] != self.voice_task_id:
             return
         draft = self.prompt.toPlainText()
         cursor = self.prompt.textCursor()
@@ -1374,6 +1376,15 @@ class Studio(QMainWindow):
         if path:
             self.transcribe_voice_file(path)
 
+    def choose_voice_engines(self):
+        from voice_engines import choose_engines
+        if choose_engines(self, STATE) and self.voice:
+            self.voice.stop('Voice settings saved.')
+
+    def choose_media_runtime(self):
+        from media_runtime import choose_runtime
+        choose_runtime(self, STATE)
+
     def transcribe_voice_file(self, path):
         voice = self._chat_voice()
         if voice is not None:
@@ -1395,7 +1406,7 @@ class Studio(QMainWindow):
             if m['role']=='assistant' and m.get('source')!='local':
                 content,hidden=conversation_prose(content);hidden_protocol=hidden_protocol or hidden
             if content:
-                if (is_chat and m['role']=='assistant' and not m.get('tool_calls')
+                if (m['role']=='assistant' and not m.get('tool_calls')
                         and m.get('source') not in ('app','chat_error','chat_partial')):
                     self.voice_reply = content
                 heading=user_heading if m['role']=='user' else assistant_heading
@@ -1609,7 +1620,9 @@ class Studio(QMainWindow):
         if path.is_file():QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def generated_media_path(self):
-        root=STATE.resolve()/'media'/'generated'
+        roots = [STATE.resolve() / 'media' / 'generated']
+        if self.task.get('project'):
+            roots.append(Path(self.task['project']).resolve() / 'media' / 'generated')
         for record in reversed(self.task.get('artifacts',[])):
             if (not isinstance(record,dict) or record.get('media_job') is not True
                     or record.get('type') not in ('image','video')):continue
@@ -1617,7 +1630,7 @@ class Studio(QMainWindow):
                 path=Path(record['artifact']).resolve(strict=True)
             except (KeyError,TypeError,OSError,RuntimeError):
                 continue
-            if path.is_file() and path.is_relative_to(root) and path.suffix.lower() in {
+            if path.is_file() and any(path.is_relative_to(root) for root in roots) and path.suffix.lower() in {
                     '.png','.jpg','.jpeg','.webp','.gif','.mp4','.webm','.mov','.mkv'}:
                 return path,record['type']
         return None
@@ -1679,12 +1692,13 @@ class Studio(QMainWindow):
         self.status.setText('Finding the local media generator…')
         cancel=self.cancel
         bus=self.bus
+        directory = Path(self.task['project']).resolve() / 'media' / 'generated'
         def work():
             try:
-                result=generate_media(kind,prompt,STATE,cancel,bus.publish)
+                result=generate_media(kind,prompt,STATE,cancel,bus.publish,output_dir=directory)
                 if not cancel.is_set():
                     bus.publish('artifact',dict(result,media_job=True))
-                    bus.publish('app_reply',f'Your {kind} is ready.')
+                    bus.publish('app_reply', f'Your {kind} is ready.\n\n' + str(result['artifact']))
             except InterruptedError:
                 pass
             except (OSError,ValueError,RuntimeError) as exc:

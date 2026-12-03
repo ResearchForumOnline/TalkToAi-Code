@@ -162,6 +162,10 @@ def _transcribe(signals, sequence, state, cancelled, path, capture):
 
 
 def _create_speaker(parent):
+    from voice_engines import piper_speaker
+    piper = piper_speaker(parent)
+    if piper is not None:
+        return piper
     try:
         from PySide6.QtTextToSpeech import QTextToSpeech
     except ImportError as exc:

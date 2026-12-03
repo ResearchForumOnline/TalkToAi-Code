@@ -193,10 +193,16 @@ def find_whisper(state):
     voice = Path(state) / 'voice'
     binary = _explicit_path('TALKTOAI_WHISPER_CLI')
     model = _explicit_path('TALKTOAI_WHISPER_MODEL')
+    from voice_engines import settings
+    chosen = settings(state)
+    if not binary and chosen.get('whisper_cli'):
+        binary = Path(chosen['whisper_cli']).expanduser()
+    if not model and chosen.get('whisper_model'):
+        model = Path(chosen['whisper_model']).expanduser()
     if binary and not _executable(binary):
-        raise ValueError('TALKTOAI_WHISPER_CLI must point to the native whisper-cli executable.')
+        raise ValueError('Choose a native whisper-cli executable in Local voice settings or set TALKTOAI_WHISPER_CLI.')
     if model and not _model_file(model):
-        raise ValueError('TALKTOAI_WHISPER_MODEL must point to a Whisper GGML .bin model.')
+        raise ValueError('Choose a Whisper GGML .bin model in Local voice settings or set TALKTOAI_WHISPER_MODEL.')
     if not binary:
         executable = 'whisper-cli.exe' if os.name == 'nt' else 'whisper-cli'
         candidates = [voice / 'bin' / executable, voice / executable]
@@ -248,7 +254,17 @@ def _run_recognizer(command, transcript, stop_event, *, extra_env=None):
             stop_event.wait(.05)
     finally:
         if process.poll() is None:
-            process.kill()
+            if os.name == 'nt':
+                # Windows launchers can start a second process that owns the recording directory.
+                taskkill = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/taskkill.exe'
+                try:
+                    subprocess.run([str(taskkill), '/PID', str(process.pid), '/T', '/F'],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   timeout=5, creationflags=subprocess.CREATE_NO_WINDOW)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            if process.poll() is None:
+                process.kill()
             try:
                 process.wait(timeout=2)
             except subprocess.TimeoutExpired:
@@ -277,7 +293,7 @@ def _read_transcript(path):
 def _setup_message(state, windows=False):
     path = Path(state) / 'voice'
     windows_hint = 'Install an English (UK or US) Windows desktop speech recognizer, or ' if windows else ''
-    return (f'{windows_hint}install whisper.cpp and put a GGML Tiny or Base model in {path}. '
+    return (f'{windows_hint}choose whisper.cpp and a GGML speech model in Local voice settings, or put a Tiny or Base model in {path}. '
             f'Whisper setup: {WHISPER_SETUP_URL}')
 
 

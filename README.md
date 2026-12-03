@@ -6,7 +6,7 @@
 
 [**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.10.5.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
 
-**Desktop 9.1.5** brings the Agent Zero icon to Windows, macOS and Linux. Chat can return to a Blender scene after a long conversation, add the details you agreed on and save a separate editable copy.
+**Desktop 9.1.5** can return to a Blender scene after a long chat, add the details you agreed on and save a separate editable copy. Chat and Code also support local Piper voices, Whisper dictation and image or video generation in your project folder. Look for the new Agent Zero icon on Windows, macOS and Linux.
 
 Use **New session in folder…** to work on a different drive. **Memory** shows where the conversation, project and models are stored. You can pin a goal for that session, change the folder for future GGUF downloads and see which earlier user messages were recalled when a long conversation filled the model’s context.
 
@@ -37,14 +37,14 @@ The small-model default remains OpenZero 1.7B, and Qwen3.6 35B remains the defau
 | **Improve a project with Skynet** | In Code, choose **Skynet Mode**. It works in a separate copy, uses 64 model/tool cycles per pass, and adds three automatic local specialist reviews for security, performance and architecture. Review its report and diff before applying the candidate. |
 | **Write or learn** | In Chat, ask “Explain this PDF in plain English.” Attach the PDF, then continue with a follow-up. |
 | **Compare options** | Ask “Find a 2 TB SSD under £100 and compare delivery and returns.” Auto selects Shopping to check public seller pages and bring back links. |
-| **Talk and listen** | In Chat, use **Record** to dictate and review your message before sending. Use **Read aloud** to listen to a reply. [Voice setup by platform](docs/DESKTOP-9.0.2.md#voice-in-chat) |
+| **Talk and listen** | Use **Record** to dictate a draft and **Read aloud** to hear the last reply in Chat or Code. Choose a Piper voice and a Whisper speech model under **More → Local voice settings**. [Local voice and media setup](docs/LOCAL-VOICE-AND-MEDIA.md) |
 | **Check a project with multiple agents** | In Code, say “Use three agents to review the implementation, tests and README.” Agent Zero gathers separate read-only reports and brings the findings back into the task. |
 | **Work in a browser or Windows app** | In Code, ask “Open my Brave browser and find the Privacy settings.” Inspect and control supported windows using Windows PC Pilot or an available browser session. |
 | **Follow a long task** | In Code, choose **Keep going** and **Until done**. Ask "show my to-do list" to see progress while the job runs. |
 | **Create a scene offline** | Ask "Make a 3D winter scene offline." Open the result in Evidence. Ask "Show it in my browser" for a local preview. |
 | **Build a game or scene** | Open a Godot or Unity project, import a Kenney pack under **Game assets**, or ask Agent Zero to run a Blender script from the project. |
 | **Make local replies quicker** | Type **`/tune`** to measure a cold and warm reply before adjusting how long Ollama keeps the model in memory. The default is now one hour. |
-| **Create an image or video** | Say “Create an image of a lighthouse at blue hour.” Chat can run a compatible local ComfyUI setup and shows the file when it finishes. |
+| **Create an image or video** | Try “Create an image of a lighthouse at blue hour” or “Create a video of waves breaking at dawn, quick preview.” The app can start your local ComfyUI installation and saves the finished file in the session’s project folder. [Supported models and setup](docs/LOCAL-VOICE-AND-MEDIA.md) |
 
 ## Learn more
 

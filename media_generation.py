@@ -133,12 +133,18 @@ def _relative_name(value, suffixes):
             and Path(parts[-1]).suffix.lower() in suffixes)
 
 
+def _choices(info, field):
+    """ComfyUI's legacy and current combo schemas both describe installed models."""
+    spec = info.get('input', {}).get('required', {}).get(field, ())
+    if spec and isinstance(spec[0], list):
+        return spec[0]
+    if len(spec) > 1 and isinstance(spec[1], dict):
+        return spec[1].get('options', [])
+    return []
+
+
 def _default_image(cache, cancel, path):
-    info = _node_info('CheckpointLoaderSimple', cache, cancel)
-    try:
-        inventory = info['input']['required']['ckpt_name'][0]
-    except (KeyError, TypeError, IndexError):
-        inventory = []
+    inventory = _choices(_node_info('CheckpointLoaderSimple', cache, cancel), 'ckpt_name')
     candidates = [
         (name, _CHECKPOINTS[name.replace('\\', '/').rsplit('/', 1)[-1].lower()])
         for name in inventory if _relative_name(name, {'.safetensors'})
@@ -163,16 +169,45 @@ def _default_image(cache, cancel, path):
     }
 
 
-def _load_workflow(kind, path, cache, cancel):
+def _default_video(cache, cancel, path, prompt):
+    needed = [('UNETLoader', 'unet_name', 'wan2.1_t2v_1.3B_fp16.safetensors'),
+              ('CLIPLoader', 'clip_name', 'umt5_xxl_fp8_e4m3fn_scaled.safetensors'),
+              ('VAELoader', 'vae_name', 'wan_2.1_vae.safetensors')]
+    models = []
+    for node, field, name in needed:
+        choices = _choices(_node_info(node, cache, cancel), field)
+        found = next((value for value in choices if _relative_name(value, {'.safetensors'})
+                      and value.replace('\\', '/').rsplit('/', 1)[-1].casefold() == name.casefold()), '')
+        if not found:
+            raise FileNotFoundError(f'The Wan video preset needs {name} in ComfyUI. You can also save an API workflow at {path}.')
+        models.append(found)
+    draft = bool(re.search(r'\b(?:quick preview|draft (?:clip|video)|test clip)\b', prompt, re.I))
+    width, height, frames, steps = (384, 224, 9, 8) if draft else (512, 320, 33, 20)
+    return {
+        '1': {'class_type':'UNETLoader', 'inputs':{'unet_name':models[0], 'weight_dtype':'default'}},
+        '2': {'class_type':'CLIPLoader', 'inputs':{'clip_name':models[1], 'type':'wan'}},
+        '3': {'class_type':'VAELoader', 'inputs':{'vae_name':models[2]}},
+        '4': {'class_type':'CLIPTextEncode', 'inputs':{'clip':['2',0], 'text':_MARKER}},
+        '5': {'class_type':'CLIPTextEncode', 'inputs':{'clip':['2',0], 'text':'still frame, oversaturated, blurry, low detail'}},
+        '6': {'class_type':'ModelSamplingSD3', 'inputs':{'model':['1',0], 'shift':8.0}},
+        '7': {'class_type':'EmptyHunyuanLatentVideo', 'inputs':{'width':width, 'height':height, 'length':frames, 'batch_size':1}},
+        '8': {'class_type':'KSampler', 'inputs':{'model':['6',0], 'positive':['4',0], 'negative':['5',0],
+              'latent_image':['7',0], 'seed':secrets.randbits(53), 'steps':steps, 'cfg':6.0,
+              'sampler_name':'uni_pc', 'scheduler':'simple', 'denoise':1.0}},
+        '9': {'class_type':'VAEDecode', 'inputs':{'samples':['8',0], 'vae':['3',0]}},
+        '10': {'class_type':'CreateVideo', 'inputs':{'images':['9',0], 'fps':16.0}},
+        '11': {'class_type':'SaveVideo', 'inputs':{'video':['10',0], 'filename_prefix':'TalkToAi', 'format':'mp4', 'codec':'h264'}},
+    }
+
+
+def _load_workflow(kind, path, cache, cancel, prompt=''):
     try:
         with path.open('rb') as handle:
             payload = handle.read(_LIMIT_WORKFLOW + 1)
     except FileNotFoundError:
         if kind == 'image':
             return _default_image(cache, cancel, path)
-        raise FileNotFoundError(
-            f'Save a native ComfyUI video workflow in API format at {path}, then start ComfyUI on {_BASE}. Setup: {SETUP_URL}'
-        ) from None
+        return _default_video(cache, cancel, path, prompt)
     if len(payload) > _LIMIT_WORKFLOW:
         raise ValueError('The local workflow exceeds the 256 KiB limit.')
     try:
@@ -503,10 +538,12 @@ def generate_media(kind, prompt, state, cancel, emit, output_dir=None):
     _check_cancel(cancel)
     state = Path(state)
     path = state / 'media' / f'{kind}.workflow.json'
+    from media_runtime import ensure_running
+    ensure_running(state, cancel, emit, _request_json)
     directory = Path(output_dir if output_dir is not None else state / 'media' / 'generated').resolve()
     cache = {}
     prefix = 'TalkToAi_' + uuid4().hex
-    graph, save_id = _prepare_workflow(_load_workflow(kind, path, cache, cancel), kind, prompt.strip(), prefix)
+    graph, save_id = _prepare_workflow(_load_workflow(kind, path, cache, cancel, prompt), kind, prompt.strip(), prefix)
     for node in sorted({row['class_type'] for row in graph.values()}):
         _node_info(node, cache, cancel)
     _check_cancel(cancel)

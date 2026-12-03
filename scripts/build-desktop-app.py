@@ -103,6 +103,7 @@ def build_macos(destination, work, release):
     plist = app / 'Contents' / 'Info.plist'
     for key, value in (('CFBundleName', TITLE), ('CFBundleDisplayName', TITLE), ('CFBundleShortVersionString', release),
                        ('CFBundleVersion', release), ('LSMinimumSystemVersion', '12.0'),
+                       ('NSMicrophoneUsageDescription', 'Record a voice message for local transcription when you choose Record.'),
                        ('NSHighResolutionCapable', 'true')):
         kind = 'bool' if value == 'true' else 'string'
         subprocess.run(['/usr/libexec/PlistBuddy', '-c', f'Delete :{key}', plist], stderr=subprocess.DEVNULL)

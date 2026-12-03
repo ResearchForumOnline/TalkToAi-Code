@@ -12,6 +12,15 @@ import routing
 
 
 class ModelRoutingTests(unittest.TestCase):
+    def test_inventory_retries_a_timeout_and_propagates_a_refused_connection(self):
+        with patch('routing._json_request', side_effect=[TimeoutError(), {'models': [{'name': 'large'}]}]) as request:
+            self.assertEqual(routing.list_models(timeout=3), ['large'])
+            self.assertEqual([call.kwargs['timeout'] for call in request.call_args_list], [3, 5])
+        with patch('routing._json_request', side_effect=routing.URLError(ConnectionRefusedError())) as request:
+            with self.assertRaises(ConnectionError):
+                routing.list_models()
+            request.assert_called_once()
+
     def test_auto_chat_reuses_large_model_without_contacting_a_server(self):
         config = {'local_model': 'small', 'local_large_model': QWEN_LOCAL_MODEL, 'server_model': 'remote'}
         with patch('routing.inventory', return_value=[QWEN_LOCAL_MODEL]) as inventory:

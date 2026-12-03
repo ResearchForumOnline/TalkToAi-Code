@@ -89,6 +89,9 @@ class Fixture(BaseHTTPRequestHandler):
             info = {'python_module': server.modules.get(node, 'nodes')}
             if node == 'CheckpointLoaderSimple':
                 info['input'] = {'required': {'ckpt_name': [server.checkpoints]}}
+            elif node in server.model_inputs:
+                field, choices = server.model_inputs[node]
+                info['input'] = {'required': {field: ['COMBO', {'options': choices}]}}
             self.as_json({node: info})
             return
         if url.path.startswith('/history/'):
@@ -149,6 +152,7 @@ class MediaGenerationTests(unittest.TestCase):
         self.server.pending = ['unrelated-pending']
         self.server.checkpoints = ['not-compatible.safetensors', 'base/v1-5-pruned-emaonly.safetensors']
         self.server.modules = {}
+        self.server.model_inputs = {}
         self.server.redirect = False
         self.server.reject_prompt = False
         self.server.cancel_when_polled = None
@@ -237,6 +241,22 @@ class MediaGenerationTests(unittest.TestCase):
                 self.assertEqual(result['type'], 'video')
                 self.assertEqual(result['format'], extension[1:].upper())
                 self.assertEqual(Path(result['artifact']).read_bytes(), self.server.media_bytes)
+
+    def test_installed_wan_models_run_video_without_a_custom_workflow(self):
+        self.server.extension = '.mp4'
+        self.server.media_bytes = _video('.mp4')
+        self.server.model_inputs = {
+            'UNETLoader': ('unet_name', ['wan/wan2.1_t2v_1.3B_fp16.safetensors']),
+            'CLIPLoader': ('clip_name', ['umt5_xxl_fp8_e4m3fn_scaled.safetensors']),
+            'VAELoader': ('vae_name', ['wan_2.1_vae.safetensors']),
+        }
+        for wording, frames in [('leaves in the wind', 33), ('leaves in the wind, quick preview', 9)]:
+            result = self.generate('video', wording)
+            graph = self.server.submitted[-1]['prompt']
+            self.assertEqual(graph['4']['inputs']['text'], wording)
+            self.assertEqual(graph['7']['inputs']['length'], frames)
+            self.assertEqual(graph['1']['inputs']['unet_name'], self.server.model_inputs['UNETLoader'][1][0])
+            self.assertEqual(result['format'], 'MP4')
 
     def test_jpeg_and_gif_real_format_checks(self):
         for extension, format, kind, animated in (('.jpeg', 'JPEG', 'image', False), ('.gif', 'GIF', 'video', True)):

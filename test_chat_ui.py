@@ -431,7 +431,8 @@ class ChatUITests(unittest.TestCase):
         model = studio.DEFAULT_LOCAL_MODEL
         trial = RetentionTrial(model,'60m',Phase.BOUNDARY,
                               f'{model} loaded in 2.74s and 0.03s.','4h','a'*64)
-        with patch('local_tuning.measure_retention',return_value=trial) as probe:
+        with patch('local_tuning.measure_retention',return_value=trial) as probe, \
+                patch.object(self.w, '_tuning_report', return_value='Fixture hardware report.'):
             self.submit('/tune')
             self.wait_for(lambda: not self.w.busy)
         probe.assert_called_once()

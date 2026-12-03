@@ -10,7 +10,7 @@ import subprocess
 import sys
 import threading
 import time
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from model_library import DEFAULT_LOCAL_MODEL, DownloadCancelled, ollama_store, pull_model
@@ -88,7 +88,14 @@ def _json_request(port, path, timeout=3):
 def installed_model_records(port=LOCAL_PORT, *, timeout=3):
     """Read the daemon's model names, manifest identities and reported sizes."""
     try:
-        models = _json_request(port, '/api/tags', timeout=timeout).get('models')
+        try:
+            inventory = _json_request(port, '/api/tags', timeout=timeout)
+        except (TimeoutError, URLError) as exc:
+            if not isinstance(getattr(exc, 'reason', exc), TimeoutError):
+                raise
+            # A cold or busy Ollama can take longer to enumerate a large model.
+            inventory = _json_request(port, '/api/tags', timeout=max(5, timeout))
+        models = inventory.get('models')
         if not isinstance(models, list) or not all(
             isinstance(item, dict) and isinstance(item.get('name'), str) and item['name'] for item in models
         ):
