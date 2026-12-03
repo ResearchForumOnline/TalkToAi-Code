@@ -14,6 +14,44 @@ from test_openai_provider import responses_fixture
 
 
 class LocalChatRetentionTests(unittest.TestCase):
+    def test_old_decisions_and_corrections_reach_the_model_at_multiple_depths(self):
+        from copy import deepcopy
+        from session_recall import recall
+        for depth in (5, 10, 20, 40):
+            history = []
+            for i in range(depth):
+                prompt = f'Discuss label spacing on panel {i}.'
+                if i == 0:
+                    prompt = 'Design a portable observatory exhibit.'
+                elif i == 1:
+                    prompt = 'The exhibit codename is COPPER-FINCH.'
+                elif i == 2:
+                    prompt = 'Correction, the exhibit codename is MAPLE-COMET-73.'
+                history.extend([{'role': 'user', 'content': prompt},
+                                {'role': 'assistant', 'content': 'Draft layout description. ' * 135}])
+            latest = {'role': 'user', 'content': 'Which exhibit codename did we agree?'}
+            history.append(latest)
+            saved = deepcopy(history)
+            events = []
+            payload = _conversation_payload('fixture', history, {'num_ctx': 4096, 'session_note': 'Use metric units.'},
+                                            memory_event=events.append)
+            joined = '\n'.join(m['content'] for m in payload['messages'])
+            with self.subTest(depth=depth):
+                self.assertTrue(events[0]['pinned'])
+                self.assertGreater(events[0]['omitted_turns'], 0)
+                self.assertIn('MAPLE-COMET-73', events[0]['excerpts'])
+                self.assertIn('portable observatory', joined)
+                self.assertIn('Use metric units.', joined)
+                self.assertTrue(joined.endswith(latest['content']))
+                self.assertEqual(history, saved)
+        data = [{'role':'user', 'content':'ATTACHMENTBODY', 'document_refs':[{'id':'1'}]},
+                {'role':'user', 'content':'FILETEXT', 'typed_content':'Keep the gallery blue.', 'document_refs':[{'id':'2'}]},
+                {'role':'assistant', 'content':'MADEUP'}, {'role':'user', 'content':'AUTOACTION', '_automation_nudge':True}]
+        excerpt = recall(data, 'gallery')
+        self.assertIn('Keep the gallery blue.', excerpt)
+        for excluded in ('ATTACHMENTBODY', 'FILETEXT', 'MADEUP', 'AUTOACTION'):
+            self.assertNotIn(excluded, excerpt)
+
     def test_local_short_chat_reuses_a_sufficient_loaded_context(self):
         history=[{'role':'user','content':'Hello'}]
         settings={'num_ctx':8192,'resident_context':8192,'ollama_keep_alive':'4h'}
@@ -359,6 +397,20 @@ class CarryOnTests(unittest.TestCase):
         standard, _ = self.reply([self.part('a', 'length')], [{'role': 'user', 'content': 'Go'}], {})
         self.assertEqual(len(standard), 1)
         self.assertEqual(standard[0]['options']['num_predict'], 1536)
+
+    def test_automatic_continuation_keeps_the_subject_and_session_note(self):
+        history = []
+        for i in range(17):
+            subject = 'The atelier ceiling uses cobalt glass.' if i == 6 else f'Gallery layout view {i}'
+            history.extend([{'role':'user', 'content':subject}, {'role':'assistant', 'content':'Rendered layout. ' * 180}])
+        history.append({'role':'user', 'content':'Describe the atelier ceiling.'})
+        payloads, _ = self.reply([self.part('Ceiling details.', 'length'), self.part('Finish.', 'stop')],
+                                 history, {'effort':'high', 'num_ctx':4096, 'session_note':'Use centimetres.'})
+        for payload in payloads:
+            sent = repr(payload['messages'])
+            self.assertIn('cobalt glass', sent)
+            self.assertIn('Use centimetres.', sent)
+            self.assertNotIn('_recall_query', sent)
 
     def test_code_is_joined_without_inserted_spaces(self):
         _, events = self.reply([self.part('```python\nfoo.', 'length'), self.part('bar()\n```', 'stop')],

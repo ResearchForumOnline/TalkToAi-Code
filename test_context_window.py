@@ -131,6 +131,17 @@ class ContextWindowTests(unittest.TestCase):
         self.assertLessEqual(sum(_context_size(m) for m in window[1:]),7000)
         self.assert_valid_batches(window)
 
+    def test_compacted_code_turn_recalls_a_matching_middle_decision(self):
+        history = [{'role':'system', 'content':'System'}, {'role':'user', 'content':'Build an exhibit.'}]
+        for i in range(22):
+            steering = 'The ceiling trim must use cobalt glass.' if i == 7 else f'Check layout panel {i}.'
+            history.extend([{'role':'user', 'content':steering}, {'role':'assistant', 'content':'Layout. ' * 240}])
+        history.append({'role':'user', 'content':'Which finish goes on the ceiling trim?'})
+        result = context_window(history, 6500)
+        self.assertIn('must use cobalt glass', result[2]['content'])
+        self.assertEqual(result[1], history[-1])
+        self.assertLessEqual(sum(_context_size(m) for m in result[1:]), 6500)
+
     def test_passing_later_check_retires_failed_evidence_pin(self):
         history=[{'role':'system','content':'system'},{'role':'user','content':'Repair'}]
         for i,result in enumerate(('Exit 1\nFAIL: old_failure','Exit 0\nAll checks passed')):

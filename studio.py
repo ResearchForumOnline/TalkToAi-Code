@@ -23,7 +23,7 @@ from agent_core import AGENT_NAME, ProjectTools, run_agent_zero as run_agent, ru
 from agent_focus import (FOCUS_CHOICES, CustomSpecialist, named_specialist_request, needs_project_kind,
                          normalize_focus, resolve_focus, saved_specialists)
 from routing import choose_route, ensure_local_model, ensure_local_runtime, matching_model
-from model_library import DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL, DownloadCancelled
+from model_library import DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL, DownloadCancelled, ollama_store
 from inkling_models import INKLING_PRESETS, prepared_path
 from inkling_runtime import INKLING_CONTEXT, INKLING_MODEL, InklingRuntime, supported as inkling_supported
 from ollama_retention import DEFAULT_KEEP_ALIVE, KEEP_ALIVE_CHOICES, local_port, normalize_keep_alive
@@ -316,7 +316,7 @@ class Studio(QMainWindow):
         self.install_tray()
         self.refresh_connection_label()
         self.refresh_access_label()
-        threading.Thread(target=clean_stale_partials,args=(STATE/'models',),daemon=True).start()
+        threading.Thread(target=clean_stale_partials,args=(self.model_download_folder(),),daemon=True).start()
         if recovery_notice:
             self.recovery_label.setText(recovery_notice + '  ·  More → Open app data folder')
             self.recovery_label.show()
@@ -383,7 +383,8 @@ class Studio(QMainWindow):
             button.setObjectName('workspace');button.setCheckable(True)
         self.code_space.setChecked(True);side.addLayout(spaces)
         self.new_button = self.button('+  New code task', self.new_task, side)
-        self.project_button = self.button('▱  Open project', self.choose_project, side)
+        self.project_button = self.button('New session in folder…', self.choose_project, side)
+        self.project_button.setToolTip('Choose a drive and working folder for a new conversation')
         self.project_label = QLabel(); self.project_label.setWordWrap(True); self.project_label.setObjectName('muted'); side.addWidget(self.project_label)
         self.access_label = QLabel(); self.access_label.setWordWrap(True); self.access_label.setObjectName('muted'); side.addWidget(self.access_label)
         self.space_label = QLabel('CODE CONVERSATIONS'); self.space_label.setObjectName('muted'); side.addWidget(self.space_label)
@@ -488,6 +489,7 @@ class Studio(QMainWindow):
         self.status = QLabel('Ready'); self.status.setObjectName('muted'); self.status.setWordWrap(True)
         status_row.addWidget(self.status, 1)
         self.run_log_button = self.button('Run log', self.open_run_log, status_row)
+        self.session_memory_button = self.button('Memory', self.session_memory_dialog, status_row)
         self.run_log_button.setToolTip('Show model activity, retries, file checks and timings for this conversation')
         chat.addLayout(status_row)
         self.control_banner=QLabel();self.control_banner.setTextFormat(Qt.PlainText);self.control_banner.setWordWrap(True)
@@ -637,6 +639,67 @@ class Studio(QMainWindow):
         self.right.show()
         self.right.setCurrentWidget(self.run_log_view)
 
+    def session_memory_dialog(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Session memory and storage')
+        dialog.resize(620, 510)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel('Pinned notes for this conversation'))
+        editor = QPlainTextEdit()
+        editor.setPlainText(str(self.task.get('session_note') or ''))
+        editor.setPlaceholderText('Keep a goal, decision or constraint in view on future model turns.')
+        layout.addWidget(editor)
+        trace = self.task.get('last_recall', {})
+        recalled = QPlainTextEdit()
+        recalled.setReadOnly(True)
+        recalled.setPlainText(str(trace.get('excerpts') or ''))
+        recalled.setPlaceholderText('Earlier excerpts will appear here when the context window fills.')
+        layout.addWidget(QLabel('Earlier messages recalled on the last run'))
+        layout.addWidget(recalled)
+        storage = QLabel()
+        storage.setTextFormat(Qt.PlainText)
+        storage.setWordWrap(True)
+        storage.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        download_folder = self.model_download_folder()
+        def locations():
+            storage.setText(f"Working folder   {self.task['project']}\nConversation storage   {SESSION}\n"
+                            f"GGUF downloads   {download_folder}\nLocal Ollama model library   {ollama_store()}")
+        locations()
+        layout.addWidget(storage)
+        row = QHBoxLayout();layout.addLayout(row)
+        def change_downloads():
+            nonlocal download_folder
+            folder = QFileDialog.getExistingDirectory(dialog, 'Choose a drive or folder for model downloads',
+                                                       str(download_folder))
+            if folder:
+                download_folder = Path(folder)
+                locations()
+        picker = self.button('Choose GGUF download folder…', change_downloads, row)
+        picker.setEnabled(not self.busy)
+        self.button('Project notes…', self.memory_dialog, row)
+        info = QLabel('Pinned notes and recalled excerpts go to the model selected for this session. '
+                      'Ollama keeps its own installed-model library.')
+        info.setWordWrap(True);layout.addWidget(info)
+        buttons = QHBoxLayout();layout.addLayout(buttons)
+        save = self.button('Save', dialog.accept, buttons, True)
+        self.button('Cancel', dialog.reject, buttons)
+        def length_check():
+            size = len(editor.toPlainText().encode('utf-8'))
+            save.setEnabled(size <= 1200)
+            save.setText('Save' if size <= 1200 else f'Shorten notes by {size-1200} bytes')
+        editor.textChanged.connect(length_check)
+        length_check()
+        if dialog.exec() == QDialog.Accepted:
+            if download_folder != self.model_download_folder():
+                self.config['model_download_root'] = str(download_folder)
+                self.write_config()
+            self.task['session_note'] = editor.toPlainText().strip()
+            self.persist()
+
+    def model_download_folder(self):
+        saved = self.config.get('model_download_root')
+        return Path(saved) if isinstance(saved, str) and Path(saved).is_absolute() else STATE/'models'
+
     def log_run_event(self, kind, data):
         line = ''
         if kind == 'route':
@@ -673,6 +736,10 @@ class Studio(QMainWindow):
             line = 'Using ' + str(data.get('name', 'tool')).replace('_', ' ')
         elif kind == 'verification':
             line = str(data.get('summary') or data.get('status', ''))
+        elif kind == 'session_recall':
+            self.task['last_recall'] = dict(data)
+            count = len(str(data.get('excerpts') or '').splitlines())
+            line = f'Memory · {count} earlier user excerpts' + (' · pinned notes included' if data.get('pinned') else '')
         elif kind == 'artifact':
             line = 'Saved output · ' + Path(data['artifact']).name
         elif kind == 'error':
@@ -1162,10 +1229,11 @@ class Studio(QMainWindow):
             self.select_task_by_id(selected_id)
         self.filter_tasks(self.task_search.text())
 
-    def new_task(self):
+    def new_task(self, checked=False, *, project=None):
         if self.busy: return
         self.task_search.clear();self.task_view.setCurrentIndex(0)
-        task={'id':uuid.uuid4().hex,'title':'New chat' if self.workspace=='chat' else 'New task','project':self.task['project'] if self.task else self.config['project'],'messages':[],'changes':[],'pinned':False,'archived':False,'kind':self.workspace,'keep_going':bool(self.config.get('keep_going',True))}
+        folder = project or (self.task['project'] if self.task else self.config['project'])
+        task={'id':uuid.uuid4().hex,'title':'New chat' if self.workspace=='chat' else 'New task','project':str(folder),'messages':[],'changes':[],'pinned':False,'archived':False,'kind':self.workspace,'keep_going':bool(self.config.get('keep_going',True))}
         self.tasks.insert(0,task); self.refresh_tasks(); self.select_task_by_id(task['id']); self.persist()
 
     def select_task(self,row):
@@ -1189,7 +1257,7 @@ class Studio(QMainWindow):
         self.new_button.setText('+  New chat' if is_chat else '+  New code task')
         self.space_label.setText('CHATS' if is_chat else 'CODE CONVERSATIONS')
         self.task_search.setPlaceholderText('Search chats…' if is_chat else 'Search chats & projects…')
-        for widget in (self.project_button,self.project_label,self.access_label,self.connections_button,
+        for widget in (self.access_label,self.connections_button,
                        self.gmail_button,self.mail_status_label,self.connection_label,self.health_label,self.reconnect_button,
                        self.workbench_button,self.local_tools_button,self.workspace_button,self.mode,self.step_budget,
                        self.mode_hint,self.performance_label,self.stop):
@@ -1213,7 +1281,9 @@ class Studio(QMainWindow):
         start=self.task.get('activity_run_start',0)
         if not isinstance(start,int) or not 0<=start<=len(self.task['activity']):start=0
         for line in self.task['activity'][start:][-60:]:self.output.appendPlainText(line)
-        self.title.setText(self.task['title']+(' · Archived' if self.task.get('archived') else '')); self.project_label.setText(Path(self.task['project']).name)
+        self.title.setText(self.task['title']+(' · Archived' if self.task.get('archived') else ''))
+        folder = Path(self.task['project'])
+        self.project_label.setText(str(folder) if len(str(folder)) <= 44 else folder.anchor + '…' + os.sep + folder.name)
         self.project_label.setToolTip(self.task['project']); self.render(); self.refresh_changes();self.refresh_plan();self.refresh_jobs()
         self.files.clear(); self.filter_label.setText('Double-click a file to edit · Refresh to list')
 
@@ -1868,9 +1938,9 @@ class Studio(QMainWindow):
 
     def choose_project(self):
         if self.busy:return
-        path=QFileDialog.getExistingDirectory(self,'Open project',self.task['project'])
+        path=QFileDialog.getExistingDirectory(self,'New session · choose a working folder on any drive',self.task['project'])
         if path:
-            self.new_task(); self.task['project']=path; self.project_label.setText(Path(path).name); self.persist(); self.refresh_files()
+            self.new_task(project=path)
 
     def refresh_files(self):
         try:
@@ -2194,6 +2264,7 @@ class Studio(QMainWindow):
             history[:-1] = [dict(m,content=m['typed_content']) if m.get('role')=='user' and m.get('typed_content') else m for m in history[:-1]]
         task_kind=self.task.get('kind','code');rounds=self.step_budget.currentData() if task_kind=='code' else 16
         performance=self.model_performance()
+        performance['session_note'] = self.task.get('session_note', '')
         keep_going=not conversation and (bool(self.keep_going.isChecked()) if task_kind=='code' else act)
         task_goal=None if conversation else copy.deepcopy(self.current_task_goal())
         auto_openzero=self._auto_install_openzero()
@@ -2571,6 +2642,7 @@ class Studio(QMainWindow):
             self.logged_output = self.run_failed = False
             self.logged_draft_at = float('-inf')
             self.logged_save_at = time.monotonic()
+            self.task.pop('last_recall', None)
             self.log_run_event('status', 'Run started')
             self.checklist_run = self.checklist_notice = None
             self.checklist_outputs = set()
@@ -2700,7 +2772,7 @@ class Studio(QMainWindow):
             self.stream_dirty = True
         elif kind=='local_scene_fallback':
             self.execution_kind = 'local'
-            self.route_description = 'Built-in generator · selected model unavailable'
+            self.route_description = 'Built-in generator · selected model unavailable · no model request'
             self.status.setText(data)
         elif kind=='delta':self.partial+=data;self.stream_dirty=True;self.observe_progress('Model responding')
         elif kind=='model_wait':
@@ -3762,7 +3834,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         if self.busy:return
         from model_library_dialog import ModelLibraryDialog
 
-        dialog=ModelLibraryDialog(self,STATE/'models',self._select_downloaded_model,self._on_local_model_removed,
+        dialog=ModelLibraryDialog(self,self.model_download_folder(),self._select_downloaded_model,self._on_local_model_removed,
                                   self.diagnose_models,self.compare_installed_models,self.providers_dialog,
                                   configured_models={'Local':self.config.get('local_model',''),'Local large':self.config.get('local_large_model','')},
                                   keep_alive=self.config.get('ollama_keep_alive'),inventory_changed=self._model_dialog_inventory,
@@ -3778,12 +3850,19 @@ Use an available local or server model, stop a task, or steer it into a smaller 
     def _select_downloaded_model(self, model, route):
         model_setting=route+'_model'
         with self.config_write_lock:
-            original={key:self.config[key] for key in (model_setting,'preferred_route')}
-            self.config.update({model_setting:model,'preferred_route':route})
+            changes = {model_setting:model,'preferred_route':route}
+            if route == 'inkling':
+                changes['inkling_model_root'] = str(self.model_download_folder())
+            original = {key:self.config.get(key) for key in changes}
+            self.config.update(changes)
             try:
                 self.write_config()
             except OSError:
-                self.config.update(original)
+                for key, value in original.items():
+                    if value is None:
+                        self.config.pop(key, None)
+                    else:
+                        self.config[key] = value
                 raise
         self.refresh_route_labels()
         self.route.setCurrentIndex(MODEL_ROUTES.index(route))
@@ -3794,13 +3873,21 @@ Use an available local or server model, stop a task, or steer it into a smaller 
     def _inkling_weights(self):
         key = self.config.get('inkling_model')
         if self.inkling_runtime is not None and isinstance(key, str) and key in INKLING_PRESETS:
-            return prepared_path(STATE/'models', key)
+            roots = [self.model_download_folder(), STATE/'models']
+            selected = self.config.get('inkling_model_root')
+            if isinstance(selected, str) and Path(selected).is_absolute():
+                roots.insert(0, Path(selected))
+            for root in dict.fromkeys(roots):
+                verified = prepared_path(root, key)
+                if verified:
+                    return verified
         return None
 
     def _on_inkling_download_removed(self):
         if not self.config.get('inkling_model') or self._inkling_weights():
             return
         self.config['inkling_model'] = ''
+        self.config.pop('inkling_model_root', None)
         if self.config.get('preferred_route') == 'inkling':
             self.config['preferred_route'] = 'auto'
         if MODEL_ROUTES[self.route.currentIndex()] == 'inkling':

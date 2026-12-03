@@ -2,6 +2,10 @@
 
 Microsoft Store package 1.10.4.0
 
+- Start a Chat or Code session in a folder on any drive. Earlier sessions keep their own working folders.
+- Open **Memory** to pin a session goal, choose where future GGUF files download and see the paths for your conversation, project and local Ollama library.
+- Long conversations retrieve earlier user decisions and corrections from the local transcript. You can inspect the excerpts sent to the selected model. Automatic reply continuations keep the original question in view.
+
 - Ask for another, more detailed version of a Blender scene. The app carries the subject and an explicit Max effort request through an interrupted revision and saves the new version separately.
 - Ask where the files are. TalkToAi checks the saved scene receipt and shows full paths for the model, rebuild script and preview. It flags files that changed or are unavailable.
 - High-detail structured scenes can use metallic materials, roughness, tapered shapes and repeated architectural details. The app checks the design against the brief, asks for one focused correction when needed, and retains the first valid design if that correction fails.

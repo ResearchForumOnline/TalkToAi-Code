@@ -84,7 +84,10 @@ class SceneKitTests(unittest.TestCase):
         self.assertEqual(document['asset']['version'], '2.0')
 
     def test_every_face_points_outwards(self):
-        scene = kit.normalize_scene({'objects': [{'shape': shape, 'at': [0, 0, 0]} for shape in kit.SHAPES]})
+        # A bent leaf and the arch opening can face toward the mesh centre.
+        # Their closed-surface test below checks directed edges and signed volume.
+        radial_shapes = [shape for shape in kit.SHAPES if shape not in ('arch', 'leaf')]
+        scene = kit.normalize_scene({'objects': [{'shape': shape, 'at': [0, 0, 0]} for shape in radial_shapes]})
         for item in kit.build_meshes(scene):
             vertices, faces = item['vertices'], item['faces']
             centre = [sum(v[axis] for v in vertices) / len(vertices) for axis in range(3)]
@@ -201,8 +204,9 @@ class SceneKitTests(unittest.TestCase):
                 vertices, faces = kit.mesh_for(shape, {'size': [4, 2, 5]}, detail)
                 triangles = list(kit._triangles(faces))
                 self.assertEqual(len(triangles), kit._triangle_estimate(shape, detail))
-                edges = Counter(tuple(sorted((a, b))) for face in faces for a, b in zip(face, face[1:]+face[:1]))
-                self.assertEqual(set(edges.values()), {2})
+                edges = Counter((a, b) for face in faces for a, b in zip(face, face[1:]+face[:1]))
+                self.assertEqual(set(edges.values()), {1})
+                self.assertTrue(all(edges[b, a] == 1 for a, b in edges))
                 volume = sum(vertices[a][i] * (vertices[b][(i+1)%3]*vertices[c][(i+2)%3]
                              - vertices[b][(i+2)%3]*vertices[c][(i+1)%3])
                              for a, b, c in triangles for i in range(3))/6

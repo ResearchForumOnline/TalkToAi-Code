@@ -161,6 +161,53 @@ class ChatUITests(unittest.TestCase):
         self.assertTrue(restored.step_budget.isVisible())
         self.assertEqual(self.make_window().workspace, 'code')
 
+    def test_new_folder_and_session_memory_are_persistent_and_separate(self):
+        from PySide6.QtWidgets import QDialog, QPlainTextEdit, QPushButton
+        w = self.w
+        first = w.task['id']
+        first_folder = w.task['project']
+        project = self.root / 'Exhibit files'
+        downloads = self.root / 'Model files'
+        project.mkdir()
+        downloads.mkdir()
+        self.assertTrue(w.project_button.isVisible())
+        with patch.object(studio.QFileDialog, 'getExistingDirectory', return_value=str(project)):
+            w.project_button.click()
+        self.assertEqual(w.task['project'], str(project))
+        self.assertEqual(w.task['kind'], 'chat')
+        second = w.task['id']
+        def edit(dialog):
+            editor = next(x for x in dialog.findChildren(QPlainTextEdit) if not x.isReadOnly())
+            editor.setPlainText('Keep the exhibit portable.')
+            next(b for b in dialog.findChildren(QPushButton) if 'GGUF' in b.text()).click()
+            return answer
+        with patch.object(QDialog, 'exec', edit), patch.object(studio.QFileDialog, 'getExistingDirectory', return_value=str(downloads)):
+            answer = QDialog.Rejected
+            w.session_memory_dialog()
+            self.assertNotEqual(w.model_download_folder(), downloads)
+            self.assertFalse(w.task.get('session_note'))
+            answer = QDialog.Accepted
+            w.session_memory_dialog()
+        restored = self.make_window()
+        restored.select_task_by_id(second)
+        self.assertEqual(restored.model_download_folder(), downloads)
+        self.assertEqual(restored.task['session_note'], 'Keep the exhibit portable.')
+        restored.select_task_by_id(first)
+        self.assertEqual(restored.task['project'], first_folder)
+        self.assertFalse(restored.task.get('session_note'))
+
+    def test_selected_inkling_weights_survive_a_change_of_download_folder(self):
+        w = self.w
+        initial = self.root / 'First drive'
+        future = self.root / 'Second drive'
+        weights = initial / 'model.gguf'
+        w.config['model_download_root'] = str(initial)
+        with patch.object(w, 'inkling_runtime'), patch.object(studio, 'prepared_path',
+                side_effect=lambda root, key: weights if root == initial and key == 'q8' else None):
+            w._select_downloaded_model('q8', 'inkling')
+            w.config['model_download_root'] = str(future)
+            self.assertEqual(w._inkling_weights(), weights)
+
     def test_native_enter_click_stream_and_follow_up(self):
         w = self.w
         _, requests, received, release = self.server()

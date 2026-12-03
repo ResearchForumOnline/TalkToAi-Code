@@ -587,7 +587,7 @@ def _context_excerpt(value, limit):
     return value[:head]+marker+value[-(available-head):] if available else marker[:limit]
 
 
-def _context_checkpoint(messages, limit, priority_evidence=None):
+def _context_checkpoint(messages, limit, priority_evidence=None, query=''):
     """Extract observed history, never infer that an attempted action succeeded."""
     lines=[]
     for message in messages:
@@ -620,6 +620,11 @@ def _context_checkpoint(messages, limit, priority_evidence=None):
         for i,content in enumerate(selected):
             requests.append(('Original user request: ' if i==0 else 'Earlier user steering: ')+_context_excerpt(content,each))
     prefix=header+'\n'.join(requests)+ ('\n' if requests else '')+priority
+    if len(users) >= 4 and query:
+        from session_recall import recall
+        remembered = recall(messages, query, min(800, max(0, limit-len(prefix)-160)))
+        if remembered:
+            prefix += 'Relevant earlier user notes (oldest first):\n' + remembered + '\n'
     remaining=max(0,limit-len(prefix));kept=[]
     for line in reversed(lines):
         if len(line)+1>remaining:break
@@ -681,7 +686,7 @@ def context_window(messages, budget=11000):
     last_check=checks[-1] if checks else None
     kept_messages=[m for unit in kept for m in unit]
     priority=(last_check['content'] if last_check and last_check not in kept_messages and check_evidence(last_check['content'])['status']=='failed' else None)
-    checkpoint={'role':'user','content':_context_checkpoint(dropped,reserve,priority)}
+    checkpoint={'role':'user','content':_context_checkpoint(dropped,reserve,priority,objective.get('content',''))}
     return [dict(messages[0]),objective,checkpoint]+[m for unit in kept for m in unit]
 
 
@@ -2539,7 +2544,17 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                             high = middle
                     wanted = low
                 turn_output = wanted
-        try:window=context_window([turn_system]+messages[1:],context_budget(num_ctx,turn_system,turn_tools,turn_output))
+        try:
+            from session_recall import fit_text, memory_block
+            history_budget = context_budget(num_ctx,turn_system,turn_tools,turn_output)
+            pin = '' if worker_mode else fit_text(str(performance.get('session_note') or '').strip(),
+                                                  min(1200, max(0, history_budget-2250)))
+            pinned = memory_block(pin, '')
+            window = context_window([turn_system]+messages[1:], history_budget-len(pinned.encode('utf-8')))
+            if pinned:
+                first_user = next((m for m in window if m.get('role') == 'user'), None)
+                if first_user:
+                    first_user['content'] = pinned + (first_user.get('content') or '')
         except (ValueError,TypeError) as exc:
             if until_done:
                 ask_to_resume(step,[str(exc)[:300]],'Can you increase the context window in Settings or select a model with a larger context, then reply here?')
@@ -2550,6 +2565,11 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
         if compacted and len(messages)>last_compacted_count:
             emit('status','Continuing with a compact checkpoint; full conversation and tool results remain saved.')
             last_compacted_count=len(messages)
+            notes = [line for m in window if (m.get('content') or '').startswith('Earlier history checkpoint (')
+                     for line in m['content'].splitlines() if line.startswith('User note ')]
+            emit('session_recall', {'pinned': bool(pin), 'excerpts': '\n'.join(notes), 'compacted': True})
+        elif pin and step == 0:
+            emit('session_recall', {'pinned': True, 'excerpts': ''})
         show_thinking=bool(performance.get('show_thinking',False))
         think=show_thinking or (profile.local_thinking is True and ACTIVE_PROVIDER is None and not drafting_file
                                 and not worker_mode and (url,model) not in _NO_THINKING)

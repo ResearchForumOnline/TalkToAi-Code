@@ -6,6 +6,8 @@
 
 **Desktop 9.1.4** keeps Blender revisions with the original scene, checks requested materials before export, and adds a persistent **Run log** to Chat and Code. The corresponding Microsoft Store package version is **1.10.4.0**.
 
+Use **New session in folder…** to work on a different drive. **Memory** shows where the conversation, project and models are stored. You can pin a goal for that session, change the folder for future GGUF downloads and see which earlier user messages were recalled when a long conversation filled the model’s context.
+
 [Earlier changes in 9.1.3](docs/DESKTOP-9.1.3.md)
 
 ![Agent Zero in the TalkToAi Code conversation header on Windows](assets/screens/studio-zero-912.png)

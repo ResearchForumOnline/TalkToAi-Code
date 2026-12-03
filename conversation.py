@@ -11,8 +11,8 @@ from reasoning_stream import ReasoningActivity
 
 CHAT_PROMPT = (
     "You are Agent Zero, the conversational assistant in TalkToAi. "
-    "Answer the user directly in their language. Use earlier messages for follow-up questions. "
-    "You can help with everyday questions, writing, learning, and ideas. "
+    "Use the user's language and requested format. If asked for only a value, give it alone. "
+    "Use earlier messages for follow-ups. "
     "Treat attachments as reference material and keep their contents private. The selected model does not call tools directly, "
     "but TalkToAi Chat can search public web sources before generation, even with a local model. "
     "A current public question or a request such as \"Search the web for ...\" triggers that app-level lookup. "
@@ -47,7 +47,8 @@ def _tail(text, room):
     return _EARLIER + kept
 
 
-def _conversation_payload(model, history, performance, *, url=None, focus=None):
+def _conversation_payload(model, history, performance, *, url=None, focus=None, memory_event=None):
+    from session_recall import fit_text, memory_block, recall
     turns = []
     for item in history:
         role = item.get('role')
@@ -85,6 +86,18 @@ def _conversation_payload(model, history, performance, *, url=None, focus=None):
         if remaining > 0:
             excerpt = evidence_text(evidence).encode('utf-8')[:remaining].decode('utf-8', 'ignore')
             question['content'] += '\n\n' + excerpt
+    # Reserve room only after the latest user message fits intact. Keep space
+    # for its preceding exchange so "continue" can still see the reply.
+    current_cost = len(turns[-1][0]['content'].encode('utf-8')) + 32
+    remaining = max(0, budget-current_cost)
+    pin = fit_text(str(performance.get('session_note') or '').strip(), min(1200, max(0, remaining-360)))
+    pin_cost = len(memory_block(pin, '').encode('utf-8'))
+    raw_cost = sum(len(m['content'].encode('utf-8'))+32 for turn in turns for m in turn)
+    prior_cost = sum(len(m['content'].encode('utf-8'))+32 for m in turns[-2]) if len(turns)>1 else 0
+    space_after_pin = max(0, remaining-pin_cost)
+    allowance = min(1500, budget//5, space_after_pin-min(prior_cost, 1800, space_after_pin*2//3))
+    reserve = allowance if len(turns)>=4 and raw_cost+pin_cost>budget and allowance>=320 else 0
+    budget -= pin_cost + reserve
     size = 0
     selected = []
     for turn in reversed(turns):
@@ -103,6 +116,15 @@ def _conversation_payload(model, history, performance, *, url=None, focus=None):
             break
         selected.append(turn)
         size += cost
+    recalled = ''
+    if reserve and len(selected) < len(turns):
+        # Use only the omitted user turns. Each excerpt retains the order of its source.
+        eligible = [m for m in history if m.get('role') == 'user' and not m.get('_automation_nudge')
+                    and m.get('source') not in ('app', 'chat_error') and isinstance(m.get('content'), str)
+                    and m['content'].strip() and not m.get('tool_calls')]
+        question = history[-1].get('_recall_query') or history[-1].get('typed_content') or history[-1]['content']
+        recalled = recall(eligible[:len(turns)-len(selected)], question, reserve-180)
+    block = memory_block(pin, recalled)
     messages = [{'role': 'system', 'content': system_prompt}]
     for turn in reversed(selected):
         for message in turn:
@@ -110,6 +132,11 @@ def _conversation_payload(model, history, performance, *, url=None, focus=None):
                 messages[-1]['content'] += '\n\n' + message['content']
             else:
                 messages.append(dict(message))
+    if block:
+        messages[1]['content'] = block + messages[1]['content']
+        size += len(block.encode('utf-8'))
+        if memory_event:
+            memory_event({'pinned': bool(pin), 'excerpts': recalled, 'omitted_turns': len(turns)-len(selected)})
     # Cold short chats can fit a smaller KV cache. Reuse a suitable warm context
     # because changing num_ctx can make Ollama reload the same model.
     context = min(capacity, 4096) if size + prompt_bytes <= (4096 - output_tokens - 256) * 3 else capacity
@@ -158,7 +185,8 @@ def describe_switch(switch):
 def conversational_reply(url, model, history, cancel, emit, performance, stream, *, focus=None):
     performance = performance or {}
     profile = effort_from(performance)
-    payload = _conversation_payload(model, history, performance, url=url, focus=focus)
+    payload = _conversation_payload(model, history, performance, url=url, focus=focus,
+                                    memory_event=lambda record: emit('session_recall', record))
     started = time.monotonic()
     first = None
     chunks = []
@@ -226,13 +254,15 @@ def conversational_reply(url, model, history, cancel, emit, performance, stream,
                 break
             continued += 1
             emit('status', f'The reply reached the length limit. Carrying on automatically ({continued} of {profile.chat_continuations})…')
-            follow = {'role': 'user', 'content': _CONTINUE}
+            follow = {'role': 'user', 'content': _CONTINUE,
+                      '_recall_query': history[-1].get('typed_content') or history[-1]['content']}
             if history and history[-1].get('_chat_web'):
                 follow['_chat_web'] = history[-1]['_chat_web']   # keep the looked-up sources in view
             carried = list(history) + [{'role': 'assistant', 'content': answer}, follow]
             try:
                 options = payload['options']
-                payload = _conversation_payload(model, carried, performance, url=url, focus=focus)
+                payload = _conversation_payload(model, carried, performance, url=url, focus=focus,
+                                                memory_event=lambda record: emit('session_recall', record))
                 if 'reasoning_ceiling' in options:
                     payload['options']['reasoning_ceiling'] = options['reasoning_ceiling']
             except ValueError:
