@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 
 VERSION = '9.1.6'
+PROJECT_CREDIT = 'Created by Shafaet Brady Hussain in Nottingham, England.'
+PROJECT_WEBSITE = 'https://talktoai.org'
 REPO = 'https://github.com/ResearchForumOnline/TalkToAi-Code'
 API = 'https://api.github.com/repos/ResearchForumOnline/TalkToAi-Code/releases?per_page=100'
 
