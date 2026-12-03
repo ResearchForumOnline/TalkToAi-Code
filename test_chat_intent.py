@@ -6,6 +6,19 @@ from chat_intent import chat_requests_tools, chat_web_query, media_request, requ
 
 
 class ChatIntentTests(unittest.TestCase):
+    def test_location_after_edit_uses_the_persisted_delivery(self):
+        from chat_intent import scene_creation_brief
+        edit = 'Improve the golden temple again in Blender and save an editable copy.'
+        history = [
+            {'role': 'user', 'content': 'Explain Python lists.'},
+            {'role': 'user', 'content': edit},
+            {'role': 'assistant', 'content': 'Saved.', 'scene_delivery': {'brief': edit}},
+        ]
+        where = 'location of those files sir?'
+        self.assertEqual(scene_creation_brief(where, history), edit)
+        self.assertEqual(scene_creation_brief(where, history + [{'role': 'user', 'content': 'Create a spreadsheet.'}]), '')
+        self.assertEqual(scene_creation_brief(where, history[:-1] + [{'role': 'assistant', 'content': edit}]), '')
+
     def test_scene_location_or_revision_never_crosses_an_unrelated_turn(self):
         from chat_intent import scene_creation_brief, scene_location_question
         from scene_outputs import requests_local_generator
@@ -74,6 +87,8 @@ class ChatIntentTests(unittest.TestCase):
         self.assertEqual(media_request('Please create an image of a lighthouse.'), ('image','create an image of a lighthouse.'))
         self.assertEqual(media_request('Hi, make me a short video of a rainy street.'), ('video','make me a short video of a rainy street.'))
         self.assertEqual(media_request('Make a 5-second video of a rainy street.')[0], 'video')
+        self.assertEqual(media_request('Create a high quality 480p video of a temple.')[0], 'video')
+        self.assertIsNone(media_request('Create a high quality video game about a temple.'))
         self.assertEqual(media_request('Draw a glass house.'), ('image','a glass house.'))
         for prompt in ('How can I create a video?', 'Write a prompt for a photo.', 'Draw up a plan.',
                        'Draw my conclusion.', 'Create an icon in SVG for my game.', 'Create an image'):

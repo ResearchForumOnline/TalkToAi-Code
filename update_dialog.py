@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Signal, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QLabel, QPushButton, QTextBrowser
-from updates import VERSION, REPO, check_release, download_release, is_store_package
+from updates import PROJECT_WEBSITE, VERSION, REPO, check_release, download_release, is_store_package
 
 class UpdateSignals(QObject):
     result = Signal(object)
@@ -18,8 +18,13 @@ class UpdateDialog(QDialog):
         self.setWindowTitle('About & updates — TalkToAi Code'); self.resize(640,480)
         self.signals=UpdateSignals(self); self.signals.result.connect(self.completed)
         layout=QVBoxLayout(self)
-        layout.addWidget(QLabel(f'TalkToAi Code {VERSION} · '+('Windows desktop' if sys.platform=='win32' else 'source install')))
-        self.status=QLabel('Microsoft Store manages updates for this installation.' if self.store_package else 'For Linux/macOS, get the latest source release and rerun the platform installer.' if self.source_install else 'Updates are checked only when you ask. No AI tokens are used.'); self.status.setWordWrap(True); layout.addWidget(self.status)
+        platform_name = {'win32': 'Windows', 'darwin': 'macOS', 'linux': 'Linux'}.get(sys.platform, sys.platform)
+        layout.addWidget(QLabel(f'TalkToAi Code {VERSION} · {platform_name}'))
+        credit = QLabel(f'<a href="{PROJECT_WEBSITE}">TalkToAi.org</a>')
+        credit.setWordWrap(True)
+        credit.setOpenExternalLinks(True)
+        layout.addWidget(credit)
+        self.status=QLabel('Microsoft Store manages updates for this installation.' if self.store_package else 'Open GitHub release notes to find the latest download for your platform.' if self.source_install else 'Updates are checked only when you ask. No AI tokens are used.'); self.status.setWordWrap(True); layout.addWidget(self.status)
         self.notes=QTextBrowser(); layout.addWidget(self.notes)
         self.check=QPushButton('Check GitHub for updates'); self.check.setEnabled(not self.store_package and not self.source_install); self.check.clicked.connect(lambda:self.work(check_release)); layout.addWidget(self.check)
         self.download=QPushButton('Download & verify installer'); self.download.setEnabled(False); self.download.clicked.connect(lambda:self.work(lambda:download_release(self.release, self.state/'updates'))); layout.addWidget(self.download)

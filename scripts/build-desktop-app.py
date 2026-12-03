@@ -59,6 +59,8 @@ def pyinstaller(target, work, icon=None):
             for name in SAMPLES]
     data.append(f'{ROOT / "assets/store/talktoai-code-icon-master.png"}{separator}assets/store')
     data.append(f'{ROOT / "assets/zero-avatar"}{separator}assets/zero-avatar')
+    data.append(f'{ROOT / "scripts/media-voice-worker.py"}{separator}scripts')
+    data.extend(f'{ROOT / name}{separator}.' for name in ('CITATION.cff', 'LICENSE'))
     command = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--windowed', '--name', NAME,
                '--distpath', target, '--workpath', work / 'build', '--specpath', work,
                '--collect-all', 'playwright']
@@ -103,6 +105,7 @@ def build_macos(destination, work, release):
     plist = app / 'Contents' / 'Info.plist'
     for key, value in (('CFBundleName', TITLE), ('CFBundleDisplayName', TITLE), ('CFBundleShortVersionString', release),
                        ('CFBundleVersion', release), ('LSMinimumSystemVersion', '12.0'),
+                       ('NSHumanReadableCopyright', 'Copyright 2026 TalkToAI contributors. https://talktoai.org'),
                        ('NSMicrophoneUsageDescription', 'Record a voice message for local transcription when you choose Record.'),
                        ('NSHighResolutionCapable', 'true')):
         kind = 'bool' if value == 'true' else 'string'

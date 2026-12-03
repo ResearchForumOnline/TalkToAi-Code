@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$BuildName = '9.1.5', [string]$OutputDirectory = '', [string]$AssetCollection = '')
+param([string]$BuildName = '9.1.6', [string]$OutputDirectory = '', [string]$AssetCollection = '')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($BuildName -notmatch '^\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+)?$') { throw 'BuildName must identify the source release.' }
@@ -15,6 +15,9 @@ foreach ($relative in @('project.godot','main.gd','main.gd.uid','main.tscn','tes
     $samples += '--add-data', ($sampleSource + ';' + $folder)
 }
 $samples += '--add-data', ((Join-Path $root 'assets\zero-avatar') + ';assets/zero-avatar')
+$samples += '--add-data', ((Join-Path $root 'scripts\media-voice-worker.py') + ';scripts')
+$samples += '--add-data', ((Join-Path $root 'CITATION.cff') + ';.')
+$samples += '--add-data', ((Join-Path $root 'LICENSE') + ';.')
 $samples += '--add-data', ((Join-Path $root 'assets\store\talktoai-code-icon-master.png') + ';assets/store')
 $samples += '--icon', (Join-Path $root 'assets\store\agent-zero.ico')
 python -m PyInstaller --noconfirm --noconsole --name TalkToAiCode --manifest (Join-Path $root 'store\TalkToAiCode.manifest') --collect-all playwright --collect-submodules pywinauto --hidden-import api_router --hidden-import attachment_ingest --hidden-import anthropic_stream --hidden-import activity_bar --hidden-import auto_tune --hidden-import cpp_tools --hidden-import effort --hidden-import engine_install --hidden-import file_draft --hidden-import hardware_probe --hidden-import scene_kit --hidden-import scene_lint --exclude-module numpy --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets --distpath $destination --workpath $work --specpath $work @samples (Join-Path $root 'studio.py')

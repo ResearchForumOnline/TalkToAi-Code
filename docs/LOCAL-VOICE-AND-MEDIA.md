@@ -2,6 +2,14 @@
 
 Use these tools in either **Chat** or **Code**. Each tool uses the programs and models you install on your own computer. Choose a drive with room for model weights and pick a project folder for the files you create.
 
+## One-click setup
+
+Open **Models → Media**, choose the folder that should hold your models and runtimes, then click **Set up recommended models**. The selection for an 8 GB graphics card includes SDXL Lightning for 1024 px images, Wan 2.1 1.3B for video, Kokoro for narration and Whisper Small for English dictation. Allow about 18 GB for these weights plus space for the runtimes. You can install just one model or change your selection at any time. This setup uses public downloads without account credentials. [SDXL Lightning](https://huggingface.co/ByteDance/SDXL-Lightning) · [Wan 2.1](https://github.com/Wan-Video/Wan2.1) · [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) · [Whisper](https://github.com/ggml-org/whisper.cpp)
+
+For a longer image render, choose SDXL Base 1.0. For a larger short video, include **480p** in the prompt. Under **Kokoro voice**, choose Heart for American English or Emma for British English. Whisper Large V3 Turbo supports multilingual dictation. A saved custom ComfyUI workflow can be reselected with **Use saved workflow**. [SDXL Base](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0) · [Quantized Whisper models](https://huggingface.co/ggerganov/whisper.cpp)
+
+**Check selected model** verifies the files on disk. **Repair selected model** resumes missing weights and restores the runtime and profile settings for that selection. Source users can run `python scripts/self-heal.py --help`. The command can inspect the local chat runtime, verify model checksums, and recover a damaged conversation file from a validated previous save. Use `--state` to select the profile and `--folder` to select a drive.
+
 ## Speak and listen
 
 1. Select **Record**, speak, then select **Finish**. Check the transcript in the message box before sending. **More → Transcribe WAV** also accepts an existing recording. When running from source on macOS, use keyboard Dictation in the message box.

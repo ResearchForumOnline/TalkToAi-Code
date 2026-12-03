@@ -59,6 +59,14 @@ class ComputerTests(unittest.TestCase):
         self.control.select.assert_called_once_with('Windowed')
         self.assertIn('Waited',self.engine.execute('wait','','0'))
 
+    def test_wait_for_reports_the_visible_control_without_another_input(self):
+        self.inspect()
+        self.control.window_text.side_effect = ['Preparing', 'Ready']
+        result = json.loads(self.engine.execute('wait_for', '', 'Ready'))
+        self.assertTrue(result['observed'])
+        self.assertEqual(result['controls'][0]['name'], 'Ready')
+        self.control.invoke.assert_not_called()
+
     def test_click_prefers_accessibility_invoke(self):
         self.inspect();self.engine.execute('click',self.control_id)
         self.control.invoke.assert_called_once_with()

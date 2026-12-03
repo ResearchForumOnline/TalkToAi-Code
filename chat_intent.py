@@ -113,8 +113,9 @@ _DRAW = re.compile(r"^(?:draw|paint|illustrate)\s+(.+)$", re.I)
 _MEDIA = re.compile(
     r"^(?:make|create|generate|render|produce|design)\s+"
     r"(?:me\s+)?(?:(?:a|an|the)\s+)?(?:(?:short|small|simple|realistic|digital|animated|vertical|"
-    r"horizontal|cartoon|photorealistic|ai|\d{1,2}[- ](?:second|minute)s?)\s+){0,4}"
-    r"(image|picture|photo|illustration|logo|poster|icon|video(?: clip)?|clip|animation)\b"
+    r"horizontal|cartoon|photorealistic|cinematic|detailed|high[- ](?:quality|detail|resolution)|"
+    r"\d{3,4}(?:p|px)|ai|\d{1,2}[- ](?:second|minute)s?)\s+){0,4}"
+    r"(image|picture|photo|illustration|logo|poster|icon|video(?!\s+game\b)(?: clip)?|clip|animation)\b"
     r"(?:\s*(?:of|about|showing|with|for)\b)?[\s:,-]*(.*)$",
     re.I,
 )
@@ -205,12 +206,17 @@ def requests_tool_continuation(text):
 
 
 def scene_creation_brief(text, history=()):
-    """Resolve a scene follow-up from user turns, never from a model's suggested subject."""
+    """Resolve a follow-up from user turns or a saved delivery for a file lookup."""
     if requests_new_blender_scene(text):
         return text
-    if not (_scene_followup(text) or scene_location_question(text)):
+    location = scene_location_question(text)
+    if not (_scene_followup(text) or location):
         return ''
     for message in reversed(history):
+        if location and message.get('role') == 'assistant':
+            receipt = message.get('scene_delivery')
+            if isinstance(receipt, dict) and isinstance(receipt.get('brief'), str) and receipt['brief']:
+                return receipt['brief']
         if message.get('role') != 'user' or message.get('_automation_nudge') or message.get('source') == 'app':
             continue
         earlier = message.get('typed_content', message.get('content'))

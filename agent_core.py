@@ -1867,14 +1867,14 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
             description=('Windows desktop accessibility. Use browser for ordinary web pages. First list windows, then inspect a returned handle. '
                          'Click, fill, select or focus a control id from inspect; inspect again after every input. '
                          'Activate a window to bring it forward or restore it, then inspect again. '
-                         'Wait up to 10 seconds for transitions. Never infer success from input delivery. '
+                         'After input, use wait_for with the expected visible control text in value. Read observed before reporting success. '
                          'Do not access passwords or credentials.')
             description+=' For scroll, use a returned scrollable control id or the inspected window, with down,line,3 or up,page,1. If the pane has no scroll pattern, inspect a different pane.'
-            actions='windows, inspect, activate, click, fill, select, focus, key, scroll, wait or screenshot'
+            actions='windows, inspect, activate, click, fill, select, focus, key, scroll, wait_for, wait or screenshot'
             value='Optional control-name or type filter for inspect; literal text for fill/select; navigation key for key; direction,amount,count for scroll; seconds for wait'
             if vision_enabled:
                 description+=' For click_point, inspect then capture a fresh screenshot of that window; coordinates expire after 30 seconds and if it moves or resizes. Screenshots attach for model vision.'
-                actions='windows, inspect, activate, click, fill, select, focus, key, scroll, click_point, wait or screenshot'
+                actions='windows, inspect, activate, click, fill, select, focus, key, scroll, click_point, wait_for, wait or screenshot'
                 value+='; window-relative x,y for click_point from a fresh screenshot'
             else:
                 description+=' This model has no screenshot vision; use accessibility text and control ids. Screenshots are saved evidence only.'

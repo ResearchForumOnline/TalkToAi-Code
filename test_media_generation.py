@@ -1,6 +1,7 @@
 """Loopback-only acceptance for native ComfyUI APIs and media validation."""
 import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
 import io
 import json
 import os
@@ -16,6 +17,9 @@ import zlib
 from PIL import Image
 
 import media_generation as media
+from media_models import MediaPreset, PRESETS, preferences
+from media_setup import health_report, setup, use_custom_workflow
+from model_library import ModelFile
 
 
 # Original 16x16, two-frame red video fixtures encoded locally with FFmpeg.
@@ -55,6 +59,52 @@ def _image(format='PNG', animated=False):
     args = {'save_all': True, 'append_images': [Image.new('RGB', frame.size, 'blue')], 'duration': 100} if animated else {}
     frame.save(stream, format=format, **args)
     return stream.getvalue()
+
+
+class MediaSetupTests(unittest.TestCase):
+    def test_pack_uses_verified_existing_file_and_applies_only_after_ready(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, state = Path(temp) / 'model-disk', Path(temp) / 'profile'
+            file = ModelFile('upstream/path/fixture.bin', 4, hashlib.sha256(b'good').hexdigest())
+            preset = MediaPreset('Dictation fixture','dictation','Test','org/model','a'*40,((file,'voice'),))
+            destination = root / 'voice' / 'fixture.bin'
+            destination.parent.mkdir(parents=True)
+            destination.write_bytes(b'good')
+            stop = threading.Event()
+            with patch.dict(PRESETS, {'fixture':preset}), patch('model_library.urlopen', side_effect=AssertionError('Unexpected download')):
+                with patch('media_setup.prepare', side_effect=OSError('Runtime unavailable')):
+                    with self.assertRaisesRegex(OSError, 'unavailable'):
+                        setup(state,root,'fixture',stop,lambda *_:None)
+                self.assertEqual(preferences(state), {})
+                with patch('media_setup.prepare', return_value={'whisper_python':str(destination)}):
+                    self.assertEqual(setup(state,root,'fixture',stop,lambda *_:None), [destination])
+                self.assertEqual(preferences(state)['folders']['fixture'],str(root))
+                report = health_report(state, root, ['fixture'], stop, deep=True)
+                self.assertEqual(report['issues'], [])
+                destination.write_bytes(b'oops')
+                self.assertEqual(health_report(state, root, ['fixture'], stop, deep=True)['models']['fixture']['fixture.bin'], 'checksum differs')
+
+    def test_managed_preset_and_custom_workflow_are_both_selectable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp)
+            graph = {'test':'prior custom workflow'}
+            path = state / 'media' / 'image.workflow.json'
+            path.parent.mkdir()
+            path.write_text(json.dumps(graph), encoding='utf-8')
+            with patch('media_generation._default_image', return_value={'selected':True}):
+                self.assertEqual(media._load_workflow('image',path,{},threading.Event(),preset='lightning'),{'selected':True})
+            use_custom_workflow(state, 'image')
+            self.assertEqual(media._load_workflow('image',path,{},threading.Event(),preset=preferences(state)['image']),graph)
+
+    def test_lightning_uses_the_four_step_sampler_on_the_selected_checkpoint(self):
+        names = ['v1-5-pruned-emaonly.safetensors','sdxl_lightning_4step.safetensors']
+        node = {'input':{'required':{'ckpt_name':[names]}}}
+        with patch('media_generation._node_info', return_value=node):
+            graph = media._default_image({},threading.Event(),Path('image.workflow.json'),'lightning')
+        self.assertEqual(graph['1']['inputs']['ckpt_name'],names[-1])
+        self.assertEqual(graph['4']['inputs']['width'],1024)
+        sampler = graph['5']['inputs']
+        self.assertEqual((sampler['steps'],sampler['cfg'],sampler['scheduler']), (4,1,'sgm_uniform'))
 
 
 class Fixture(BaseHTTPRequestHandler):

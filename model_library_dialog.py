@@ -40,7 +40,7 @@ class _DownloadSignals(QObject):
 class ModelLibraryDialog(QDialog):
     def __init__(self, parent, root, select_model, model_removed, diagnose, compare, use_api, *,
                  configured_models=None, keep_alive=None, inventory_changed=None, tune=None,
-                 inkling=None, inkling_removed=None, inkling_acceleration='auto', inkling_model=None):
+                 inkling=None, inkling_removed=None, inkling_acceleration='auto', inkling_model=None, media_state=None):
         super().__init__(parent)
         self.root = Path(root)
         self.reply_history_dir = self.root / '.reply-checks-v1'
@@ -167,6 +167,10 @@ class ModelLibraryDialog(QDialog):
         exports.addStretch(1)
         recommended.addLayout(exports)
         recommended.addStretch(1)
+        self.media = None
+        if media_state is not None:
+            from media_panel import MediaPanel
+            self.media = MediaPanel(self, self._tab('Media'), media_state)
 
         hugging_face = self._tab('Hugging Face')
         form = QFormLayout()
@@ -324,6 +328,8 @@ class ModelLibraryDialog(QDialog):
         callback()
 
     def _set_running(self, running):
+        if self.media:
+            self.media.set_running(running)
         for widget in [*self.presets, *self.ternary_buttons, *self.inkling_buttons, *self.local_actions, self.openzero_file, self.qwen_file,
                        self.repo, self.revision, self.token, self.files, self.check_connection, self.api,
                        self.refresh_installed, self.installed, self.refresh_exports, self.exports, self.local_gguf]:
@@ -545,6 +551,12 @@ class ModelLibraryDialog(QDialog):
                 ]}
                 self._show_installed(list(self.model_records))
             self._set_status(f'{model} was released from memory.' if released else f'{model} is no longer in memory.')
+            self.progress.setValue(100)
+        elif action == 'media':
+            summary, report, changed = data
+            self.media.report.setPlainText(report)
+            self.media.changed |= changed
+            self._set_status(summary)
             self.progress.setValue(100)
         elif action == 'reply_check':
             result, = data

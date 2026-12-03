@@ -1,5 +1,9 @@
 import copy
+import contextlib
+import io
 import json
+import runpy
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +18,40 @@ def task(title='Game task'):
 
 
 class SessionStoreTests(unittest.TestCase):
+    def run_chat_recovery(self, folder):
+        script = Path(__file__).resolve().parent / 'scripts' / 'self-heal.py'
+        output = io.StringIO()
+        with patch.object(sys, 'argv', [str(script), '--state', str(folder), '--recover-chats']), \
+                patch('runtime_diagnostics.running_probe', return_value={'state': 'reachable'}), \
+                contextlib.redirect_stdout(output):
+            code = runpy.run_path(str(script))['main']()
+        return code, json.loads(output.getvalue())['checks']['chats']
+
+    def test_chat_recovery_cli_works_without_media_models(self):
+        with tempfile.TemporaryDirectory() as folder:
+            history = Path(folder) / 'studio.json'
+            save_tasks(history, [task('Temple')])
+            save_tasks(history, [task('Recent edits')])
+            history.write_bytes(b'{unfinished')
+            code, report = self.run_chat_recovery(folder)
+            self.assertEqual((code, report['saved_chats']), (0, 1))
+            self.assertEqual(decode_tasks(history.read_bytes())[0]['title'], 'Temple')
+            self.assertEqual(self.run_chat_recovery(folder)[0], 0)
+            self.assertEqual([p.read_bytes() for p in Path(folder).glob('*.corrupt-*')], [b'{unfinished'])
+
+    def test_chat_recovery_cli_reports_missing_or_unreadable_backup(self):
+        with tempfile.TemporaryDirectory() as folder:
+            history = Path(folder) / 'studio.json'
+            self.assertEqual(self.run_chat_recovery(folder)[1]['saved_chats'], 0)
+            history.write_bytes(b'{unfinished')
+            for backup in (None, b'{broken'):
+                if backup is not None:
+                    history.with_suffix('.json.bak').write_bytes(backup)
+                code, report = self.run_chat_recovery(folder)
+                self.assertEqual(code, 1)
+                self.assertTrue(report['issues'])
+                self.assertEqual(history.read_bytes(), b'{unfinished')
+
     def test_round_trip_previous_save_and_noop(self):
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'studio.json'

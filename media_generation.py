@@ -47,6 +47,7 @@ _NATIVE = set(_TEXT) | set(_WEIGHTS) | set.union(*_SAVERS.values()) | {
     'CreateVideo', 'VideoLinearCFGGuidance', 'VideoTriangleCFGGuidance',
 }
 _CHECKPOINTS = {
+    'sdxl_lightning_4step.safetensors': 1024,
     'sd_xl_base_1.0.safetensors': 1024,
     'sdxl_base_1.0.safetensors': 1024,
     'v1-5-pruned-emaonly.safetensors': 512,
@@ -143,19 +144,27 @@ def _choices(info, field):
     return []
 
 
-def _default_image(cache, cancel, path):
+def _default_image(cache, cancel, path, preset=None):
     inventory = _choices(_node_info('CheckpointLoaderSimple', cache, cancel), 'ckpt_name')
     candidates = [
         (name, _CHECKPOINTS[name.replace('\\', '/').rsplit('/', 1)[-1].lower()])
         for name in inventory if _relative_name(name, {'.safetensors'})
         and name.replace('\\', '/').rsplit('/', 1)[-1].lower() in _CHECKPOINTS
     ] if isinstance(inventory, list) else []
+    if preset in ('lightning', 'sdxl'):
+        wanted = {'lightning': {'sdxl_lightning_4step.safetensors'},
+                  'sdxl': {'sd_xl_base_1.0.safetensors', 'sdxl_base_1.0.safetensors'}}[preset]
+        candidates = [(name, size) for name, size in candidates
+                      if name.replace('\\', '/').rsplit('/', 1)[-1].casefold() in wanted]
+        if not candidates:
+            raise ValueError('The selected image model is missing from ComfyUI. Open Models → Media and repair it.')
     if not candidates:
         raise ValueError(
             f'Install a recognized SDXL or SD 1.5 base safetensors checkpoint in ComfyUI, or save a native image workflow at {path}.'
         )
     # Prefer an available SD 1.5 base preset for a lighter default on local PCs.
     checkpoint, size = min(candidates, key=lambda item: (item[1], item[0].casefold()))
+    lightning = checkpoint.casefold().endswith('sdxl_lightning_4step.safetensors')
     return {
         '1': {'class_type': 'CheckpointLoaderSimple', 'inputs': {'ckpt_name': checkpoint}},
         '2': {'class_type': 'CLIPTextEncode', 'inputs': {'clip': ['1', 1], 'text': _MARKER}},
@@ -163,7 +172,8 @@ def _default_image(cache, cancel, path):
         '4': {'class_type': 'EmptyLatentImage', 'inputs': {'width': size, 'height': size, 'batch_size': 1}},
         '5': {'class_type': 'KSampler', 'inputs': {
             'model': ['1', 0], 'positive': ['2', 0], 'negative': ['3', 0], 'latent_image': ['4', 0],
-            'seed': secrets.randbits(53), 'steps': 24, 'cfg': 7, 'sampler_name': 'euler', 'scheduler': 'normal', 'denoise': 1}},
+            'seed': secrets.randbits(53), 'steps': 4 if lightning else 24, 'cfg': 1 if lightning else 7,
+            'sampler_name': 'euler', 'scheduler': 'sgm_uniform' if lightning else 'normal', 'denoise': 1}},
         '6': {'class_type': 'VAEDecode', 'inputs': {'samples': ['5', 0], 'vae': ['1', 2]}},
         '7': {'class_type': 'SaveImage', 'inputs': {'images': ['6', 0], 'filename_prefix': 'TalkToAi'}},
     }
@@ -182,7 +192,12 @@ def _default_video(cache, cancel, path, prompt):
             raise FileNotFoundError(f'The Wan video preset needs {name} in ComfyUI. You can also save an API workflow at {path}.')
         models.append(found)
     draft = bool(re.search(r'\b(?:quick preview|draft (?:clip|video)|test clip)\b', prompt, re.I))
-    width, height, frames, steps = (384, 224, 9, 8) if draft else (512, 320, 33, 20)
+    if draft:
+        width, height, frames, steps = 384, 224, 9, 8
+    elif re.search(r'\b(?:480p|high[- ]quality|high[- ]detail)\b', prompt, re.I):
+        width, height, frames, steps = 832, 480, 33, 24
+    else:
+        width, height, frames, steps = 512, 320, 33, 20
     return {
         '1': {'class_type':'UNETLoader', 'inputs':{'unet_name':models[0], 'weight_dtype':'default'}},
         '2': {'class_type':'CLIPLoader', 'inputs':{'clip_name':models[1], 'type':'wan'}},
@@ -200,13 +215,17 @@ def _default_video(cache, cancel, path, prompt):
     }
 
 
-def _load_workflow(kind, path, cache, cancel, prompt=''):
+def _load_workflow(kind, path, cache, cancel, prompt='', preset=None):
+    if kind == 'image' and preset in ('lightning', 'sdxl'):
+        return _default_image(cache, cancel, path, preset)
+    if kind == 'video' and preset == 'wan':
+        return _default_video(cache, cancel, path, prompt)
     try:
         with path.open('rb') as handle:
             payload = handle.read(_LIMIT_WORKFLOW + 1)
     except FileNotFoundError:
         if kind == 'image':
-            return _default_image(cache, cancel, path)
+            return _default_image(cache, cancel, path, preset)
         return _default_video(cache, cancel, path, prompt)
     if len(payload) > _LIMIT_WORKFLOW:
         raise ValueError('The local workflow exceeds the 256 KiB limit.')
@@ -543,7 +562,9 @@ def generate_media(kind, prompt, state, cancel, emit, output_dir=None):
     directory = Path(output_dir if output_dir is not None else state / 'media' / 'generated').resolve()
     cache = {}
     prefix = 'TalkToAi_' + uuid4().hex
-    graph, save_id = _prepare_workflow(_load_workflow(kind, path, cache, cancel, prompt), kind, prompt.strip(), prefix)
+    from media_models import preferences
+    preset = preferences(state).get(kind)
+    graph, save_id = _prepare_workflow(_load_workflow(kind, path, cache, cancel, prompt, preset), kind, prompt.strip(), prefix)
     for node in sorted({row['class_type'] for row in graph.values()}):
         _node_info(node, cache, cancel)
     _check_cancel(cancel)

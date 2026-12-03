@@ -61,12 +61,9 @@ $form.Controls.AddRange(@($inputBox,$button,$label,$plain))
                 observed=json.loads(session.execute('inspect'))
                 button=next(c for c in observed['controls'] if c['name']=='Apply fixture')
                 session.execute('click',button['name'])
-                deadline=time.monotonic()+3
-                while time.monotonic()<deadline:
-                    observed=json.loads(session.execute('inspect',target['handle']))
-                    if any(c['name']=='Hello Builder' for c in observed['controls']):break
-                    time.sleep(.1)
-                self.assertTrue(any(c['name']=='Hello Builder' for c in observed['controls']),str(observed['controls']))
+                observed=json.loads(session.execute('wait_for',target['handle'],'Hello Builder'))
+                self.assertTrue(observed['observed'], observed)
+                self.assertEqual(observed['controls'][0]['name'], 'Hello Builder')
                 selected=json.loads(session.execute('inspect',target['handle'],'Apply fixture'))
                 self.assertEqual([control['name'] for control in selected['controls']],['Apply fixture'])
                 image=json.loads(session.execute('screenshot'))
