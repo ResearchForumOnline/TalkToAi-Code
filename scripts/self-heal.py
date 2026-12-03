@@ -15,6 +15,22 @@ from session_store import decode_tasks, load_tasks
 from updates import is_store_package
 
 
+def recover_chats(history):
+    backup = history.with_suffix('.json.bak')
+    if not history.exists() and not backup.exists():
+        return {'saved_chats': 0, 'status': 'This profile has no saved conversations.', 'issues': []}
+    try:
+        tasks = decode_tasks(history.read_bytes())
+        return {'saved_chats': len(tasks), 'status': 'Current history is healthy.', 'issues': []}
+    except (FileNotFoundError, ValueError, UnicodeError):
+        try:
+            decode_tasks(backup.read_bytes())
+        except (OSError, ValueError, UnicodeError):
+            return {'saved_chats': None, 'issues': ['A readable previous save is required to recover this history.']}
+    tasks, notice = load_tasks(history)
+    return {'saved_chats': len(tasks), 'status': notice, 'issues': []}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--state', type=Path, help='App profile to check. Defaults to the current desktop profile.')
@@ -37,17 +53,14 @@ def main():
     progress.last = ''
     if options.repair and not keys:
         parser.error('Choose the model to repair with --model.')
-    if options.recover_chats:
-        history = state / 'studio.json'
-        try:
-            decode_tasks(history.read_bytes())
-        except (FileNotFoundError, ValueError, UnicodeError):
-            backup = history.with_suffix('.json.bak')
-            decode_tasks(backup.read_bytes())
-            _, notice = load_tasks(history)
-            print(notice, file=sys.stderr)
     issues = []
     reports = {}
+    if options.recover_chats:
+        try:
+            reports['chats'] = recover_chats(state / 'studio.json')
+        except OSError as exc:
+            reports['chats'] = {'saved_chats': None, 'issues': [str(exc)]}
+        issues.extend(reports['chats']['issues'])
     for key in keys:
         folder = Path(options.folder or (saved.get('folders') or {}).get(key) or root)
         if options.repair:
@@ -55,7 +68,7 @@ def main():
         report = health_report(state, folder, [key], cancel, deep=options.deep)
         reports[key] = report
         issues.extend(report['issues'])
-    if not keys:
+    if not keys and (not options.recover_chats or options.folder):
         reports['profile'] = health_report(state, root, [], cancel, deep=options.deep)
         issues.extend(reports['profile']['issues'])
     ollama = running_probe(11434)
