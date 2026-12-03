@@ -63,8 +63,8 @@ The small-model default remains OpenZero 1.7B, and Qwen3.6 35B remains the defau
 
 ## Support development
 
-TalkToAi Code 9.1.6 is free to use commercially under the MIT license. If your company group uses it commercially and earned more than US$1 million in consolidated net profit in its last financial year, please consider a voluntary US$1,000 annual contribution per group. To arrange a contribution, use the contact details on [Shafaet's website](https://talktoai.org/personal/#contact).
+TalkToAi Code 9.1.6 is free to use commercially under the MIT license. If your company group uses it commercially and earned more than US$1 million in consolidated net profit in its last financial year, please consider a voluntary US$1,000 annual contribution per group. To arrange a contribution, use the Contact link on [TalkToAi.org](https://talktoai.org/).
 
-Created by **Shafaet Brady Hussain** in Nottingham, England. [TalkToAi.org](https://talktoai.org) · [Cite TalkToAi Code](CITATION.cff)
+[Cite TalkToAi Code](CITATION.cff)
 
 [Source downloads and SHA-256 checksums](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [MIT license](LICENSE)

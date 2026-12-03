@@ -1,10 +1,8 @@
 cff-version: 1.2.0
-message: "Please cite TalkToAi Code and its creator when you use the software in your work."
+message: "Please cite TalkToAi Code when you use the software in your work."
 title: "TalkToAi Code"
 type: software
 authors:
-  - family-names: "Hussain"
-    given-names: "Shafaet Brady"
-    affiliation: "TalkToAi, Nottingham, England"
+  - name: "TalkToAi"
 url: "https://talktoai.org"
 repository-code: "https://github.com/ResearchForumOnline/TalkToAi-Code"

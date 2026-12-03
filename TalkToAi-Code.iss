@@ -13,10 +13,10 @@
 AppId={{E5B24768-C67D-482E-8F4C-61A928C75A05}
 AppName={#AppName}
 AppVersion={#AppVersion}
-AppPublisher=Shafaet Brady Hussain (TalkToAi)
-AppCopyright=Copyright (c) 2026 Shafaet Brady Hussain and TalkToAI contributors
+AppPublisher=TalkToAI
+AppCopyright=Copyright (c) 2026 TalkToAI contributors
 VersionInfoCompany=TalkToAi
-VersionInfoDescription=TalkToAi Code by Shafaet Brady Hussain, Nottingham, England
+VersionInfoDescription=TalkToAi Code from TalkToAi.org
 AppPublisherURL=https://talktoai.org/TALKTOAIcode/
 AppSupportURL=https://github.com/ResearchForumOnline/TalkToAi-Code/issues
 DefaultDirName={localappdata}\Programs\TalkToAi Code

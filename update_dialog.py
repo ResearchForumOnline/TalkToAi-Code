@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Signal, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QLabel, QPushButton, QTextBrowser
-from updates import PROJECT_CREDIT, PROJECT_WEBSITE, VERSION, REPO, check_release, download_release, is_store_package
+from updates import PROJECT_WEBSITE, VERSION, REPO, check_release, download_release, is_store_package
 
 class UpdateSignals(QObject):
     result = Signal(object)
@@ -20,7 +20,7 @@ class UpdateDialog(QDialog):
         layout=QVBoxLayout(self)
         platform_name = {'win32': 'Windows', 'darwin': 'macOS', 'linux': 'Linux'}.get(sys.platform, sys.platform)
         layout.addWidget(QLabel(f'TalkToAi Code {VERSION} · {platform_name}'))
-        credit = QLabel(f'{PROJECT_CREDIT} <a href="{PROJECT_WEBSITE}">TalkToAi.org</a>')
+        credit = QLabel(f'<a href="{PROJECT_WEBSITE}">TalkToAi.org</a>')
         credit.setWordWrap(True)
         credit.setOpenExternalLinks(True)
         layout.addWidget(credit)

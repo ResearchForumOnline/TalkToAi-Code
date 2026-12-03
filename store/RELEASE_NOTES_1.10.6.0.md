@@ -8,4 +8,4 @@ Microsoft Store package 1.10.6.0
 - Check a model against its published checksums and repair its local runtime from the same screen.
 - PC Pilot can wait for a named control to appear after an action and report what Windows actually displayed.
 - Ask a reopened Blender chat where its files are. It looks up the saved paths of the editable scene and rebuild script.
-- Open About & updates for the project's creator credit and official website. The source and desktop packages include a citation for TalkToAi Code.
+- Open About & updates for the official project website. The source and desktop packages include a citation for TalkToAi Code.

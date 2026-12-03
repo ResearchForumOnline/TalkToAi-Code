@@ -105,7 +105,7 @@ def build_macos(destination, work, release):
     plist = app / 'Contents' / 'Info.plist'
     for key, value in (('CFBundleName', TITLE), ('CFBundleDisplayName', TITLE), ('CFBundleShortVersionString', release),
                        ('CFBundleVersion', release), ('LSMinimumSystemVersion', '12.0'),
-                       ('NSHumanReadableCopyright', 'Copyright 2026 Shafaet Brady Hussain and TalkToAI contributors. Nottingham, England. https://talktoai.org'),
+                       ('NSHumanReadableCopyright', 'Copyright 2026 TalkToAI contributors. https://talktoai.org'),
                        ('NSMicrophoneUsageDescription', 'Record a voice message for local transcription when you choose Record.'),
                        ('NSHighResolutionCapable', 'true')):
         kind = 'bool' if value == 'true' else 'string'
