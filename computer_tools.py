@@ -233,6 +233,24 @@ class ComputerTools:
             self.window_bounds=(window_rect.left,window_rect.top,window_rect.right,window_rect.bottom)
             return json.dumps({'title':self.window.window_text(),'handle':str(self.window_handle),'window_bounds':list(self.window_bounds),'controls':entries,'scan_truncated':truncated,
                                'instruction':'Use a control id or unique exact name from this snapshot. Input spends it. Inspect again with no target to refresh this window. Point clicks require a fresh screenshot.'})
+        if action == 'wait_for':
+            expected = str(value).strip()
+            if not self.window or not expected:
+                raise ValueError('Inspect the target window first and provide the expected control text.')
+            handle = str(self.window_handle)
+            if target and str(target).strip() not in (handle, self.window_titles.get(handle)):
+                raise ValueError('Use the currently inspected window for a result check.')
+            deadline = time.monotonic() + 6
+            while True:
+                snapshot = json.loads(self.execute('inspect', handle, expected))
+                matches = [item for item in snapshot['controls'] if item['name'].casefold() == expected.casefold()]
+                if matches:
+                    return json.dumps({'observed':True, 'handle':handle, 'expected':expected, 'controls':matches})
+                if time.monotonic() >= deadline:
+                    return json.dumps({'observed':False, 'handle':handle, 'expected':expected,
+                                       'scan_truncated':snapshot['scan_truncated']})
+                if self.cancel.wait(.2):
+                    raise InterruptedError('Computer control stopped.')
         if action=='wait':
             seconds=float(value or '1')
             if not 0 <= seconds <= 10:raise ValueError('Computer wait must be between 0 and 10 seconds.')

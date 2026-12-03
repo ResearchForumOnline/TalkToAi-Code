@@ -2165,7 +2165,10 @@ class Studio(QMainWindow):
                 return
             if self.accept_saved_scene(text) or self.natural_control(text):return
             text=self.prompt.toPlainText().strip()
-        if not retry and (generation:=media_request(text)):
+        if (generation := media_request(text)) and (not retry or not original.get('document_refs')):
+            if retry:
+                del messages[index:]
+                self.task.pop('chat_retry_index', None)
             self.start_media_request(text,generation)
             return
         is_chat=self.task.get('kind','code')=='chat'
@@ -3853,10 +3856,12 @@ Use an available local or server model, stop a task, or steer it into a smaller 
                                   keep_alive=self.config.get('ollama_keep_alive'),inventory_changed=self._model_dialog_inventory,
                                   tune=lambda:self.start_local_tuning(preserve_draft=True),
                                   inkling=self.inkling_runtime, inkling_removed=self._on_inkling_download_removed,
-                                  inkling_acceleration=self.inkling_acceleration(), inkling_model=self.config.get('inkling_model'))
+                                  inkling_acceleration=self.inkling_acceleration(), inkling_model=self.config.get('inkling_model'), media_state=STATE)
         try:
             dialog.exec()
         finally:
+            if dialog.media and dialog.media.changed and self.voice:
+                self.voice.stop('Voice settings updated.')
             dialog.deleteLater()
             self.health()
 

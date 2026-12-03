@@ -384,7 +384,7 @@ def _download(url, file, target, part, token, cancel, notify):
     notify('Verified ' + file.name if digest is not None else 'Saved ' + file.name, file.size, file.size)
 
 
-def download_files(repository, commit, files, root, token, cancel, notify):
+def download_files(repository, commit, files, root, token, cancel, notify, *, destinations=None):
     """Download immutable repository files, returning the folder and verified paths."""
     repository = repository_id(repository)
     if not _COMMIT.fullmatch(commit) or not files:
@@ -392,11 +392,13 @@ def download_files(repository, commit, files, root, token, cancel, notify):
     if repository.split('/')[0].startswith('.'):
         raise ValueError('This repository name conflicts with the model library.')
     root = library_root(root)
-    target_root = root.joinpath(*_parts(repository), commit)
+    target_root = root if destinations is not None else root.joinpath(*_parts(repository), commit)
     targets = []
     names = set()
     for file in files:
-        target = target_root.joinpath(*_parts(file.name))
+        source_parts = _parts(file.name)
+        parts = _parts(destinations[file.name]) if destinations is not None else source_parts
+        target = target_root.joinpath(*parts)
         canonical = target.resolve()
         if not canonical.is_relative_to(root) or canonical != target or str(canonical).casefold() in names:
             raise ValueError('The selected downloads have unsafe or overlapping local paths.')

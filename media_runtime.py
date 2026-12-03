@@ -43,15 +43,15 @@ def ensure_running(state, cancel, emit, request_json):
             program, main, directory = _paths(values)
             args = [str(program), str(main), '--listen', '127.0.0.1', '--port', '8188',
                     '--base-directory', str(directory), '--disable-auto-launch']
+            if values.get('cpu') is True:
+                args.append('--cpu')
             if cancel.is_set():
                 raise InterruptedError('Local media generation stopped.')
             log_path = directory / 'talktoai-comfy.log'
-            environment = os.environ.copy()
-            for key, folder in [('HF_HOME', 'huggingface'), ('TORCH_HOME', 'torch'), ('XDG_CACHE_HOME', 'xdg')]:
-                environment.setdefault(key, str(directory / 'cache' / folder))
+            from media_setup import environment
             with log_path.open('wb') as log:
                 _process = subprocess.Popen(args, cwd=main.parent, stdin=subprocess.DEVNULL, stdout=log,
-                                            stderr=subprocess.STDOUT, env=environment,
+                                            stderr=subprocess.STDOUT, env=environment(directory),
                                             creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
         process = _process
     emit('status', 'Starting ComfyUI on this computer…')

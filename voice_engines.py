@@ -67,7 +67,17 @@ def choose_engines(parent, state):
                     raise ValueError('Choose an existing file for ' + key.replace('_', ' ') + '.')
             if 'piper_voice' in values and not Path(values['piper_voice']+'.json').is_file():
                 raise ValueError('Place the matching .onnx.json file beside the Piper voice.')
-            configure(state, values)
+            updated = dict(existing)
+            for key, edit in edits.items():
+                if key in values:
+                    updated[key] = values[key]
+                else:
+                    updated.pop(key, None)
+            if any(values.get(key) != existing.get(key) for key in ('piper_cli', 'piper_voice')):
+                updated['reader'] = 'piper'
+            if values.get('whisper_cli') != existing.get('whisper_cli'):
+                updated.pop('whisper_python', None)
+            configure(state, updated)
         except (ValueError, OSError) as exc:
             QMessageBox.warning(dialog, 'Local voice settings', str(exc))
             return
@@ -84,9 +94,10 @@ class PiperSpeaker(QObject):
     stateChanged = Signal(object)
     nativeFinished = Signal(int, bool)
 
-    def __init__(self, executable, model, parent):
+    def __init__(self, executable, model, parent, *, kokoro_voice=None):
         super().__init__(parent)
         self.executable, self.model = str(executable), str(model)
+        self.kokoro_voice = kokoro_voice
         self.native_playback = None
         self.playback_id = 0
         self.player = None
@@ -115,7 +126,13 @@ class PiperSpeaker(QObject):
             raise OSError('A temporary folder for the spoken reply is unavailable.')
         self.active = True
         self.deadline.start(max(60000, min(300000, len(text) * 100)))
-        self.process.start(self.executable, ['--model', self.model, '--output-file', self.folder.filePath('reply.wav')])
+        output = self.folder.filePath('reply.wav')
+        if self.kokoro_voice:
+            worker = Path(__file__).resolve().parent / 'scripts' / 'media-voice-worker.py'
+            arguments = [str(worker), 'speak', self.model, self.kokoro_voice, output]
+        else:
+            arguments = ['--model', self.model, '--output-file', output]
+        self.process.start(self.executable, arguments)
         self.process.write((text + '\n').encode('utf-8'))
         self.process.closeWriteChannel()
 
@@ -198,6 +215,11 @@ class PiperSpeaker(QObject):
 
 def piper_speaker(parent):
     config = settings(parent.state_dir)
+    if config.get('reader') == 'kokoro' and not os.environ.get('TALKTOAI_PIPER_VOICE'):
+        paths = [config.get(key, '') for key in ('kokoro_python', 'kokoro_model', 'kokoro_voice')]
+        if not all(isinstance(value, str) and Path(value).is_file() for value in paths):
+            raise ValueError('Open Models → Media and choose Repair selected model for Kokoro.')
+        return PiperSpeaker(paths[0], paths[1], parent, kokoro_voice=paths[2])
     model = os.environ.get('TALKTOAI_PIPER_VOICE') or config.get('piper_voice')
     if not model:
         return None

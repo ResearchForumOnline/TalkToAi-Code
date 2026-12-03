@@ -9,7 +9,7 @@ import ctypes
 import sys
 from pathlib import Path
 
-VERSION = '9.1.5'
+VERSION = '9.1.6'
 REPO = 'https://github.com/ResearchForumOnline/TalkToAi-Code'
 API = 'https://api.github.com/repos/ResearchForumOnline/TalkToAi-Code/releases?per_page=100'
 

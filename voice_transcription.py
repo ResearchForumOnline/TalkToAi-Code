@@ -197,6 +197,8 @@ def find_whisper(state):
     chosen = settings(state)
     if not binary and chosen.get('whisper_cli'):
         binary = Path(chosen['whisper_cli']).expanduser()
+    if not binary and chosen.get('whisper_python'):
+        binary = Path(chosen['whisper_python']).expanduser()
     if not model and chosen.get('whisper_model'):
         model = Path(chosen['whisper_model']).expanduser()
     if binary and not _executable(binary):
@@ -312,12 +314,19 @@ def transcribe_audio(wav_path, state, stop_event, status=lambda _message: None):
             binary, model = whisper
             language = 'en' if re.search(r'\.en(?:-|\.bin\Z)', model.name, re.I) else 'auto'
             status('Transcribing with local Whisper…')
-            try:
-                code = _run_recognizer([
+            from voice_engines import settings
+            worker_python = settings(state).get('whisper_python')
+            if worker_python and Path(worker_python) == binary:
+                worker = Path(__file__).resolve().parent / 'scripts' / 'media-voice-worker.py'
+                command = [str(binary), str(worker), 'transcribe', str(model), str(normalized), str(transcript), language]
+            else:
+                command = [
                     str(binary), '-m', str(model), '-f', str(normalized), '-otxt', '-of',
                     str(transcript.with_suffix('')), '-l', language, '-t', str(min(6, os.cpu_count() or 1)),
                     '-ng', '-np', '-nt',
-                ], transcript, stop_event)
+                ]
+            try:
+                code = _run_recognizer(command, transcript, stop_event)
             except OSError as exc:
                 if isinstance(exc, (InterruptedError, TimeoutError)):
                     raise

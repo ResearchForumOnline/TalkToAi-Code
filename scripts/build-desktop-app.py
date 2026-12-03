@@ -59,6 +59,7 @@ def pyinstaller(target, work, icon=None):
             for name in SAMPLES]
     data.append(f'{ROOT / "assets/store/talktoai-code-icon-master.png"}{separator}assets/store')
     data.append(f'{ROOT / "assets/zero-avatar"}{separator}assets/zero-avatar')
+    data.append(f'{ROOT / "scripts/media-voice-worker.py"}{separator}scripts')
     command = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--windowed', '--name', NAME,
                '--distpath', target, '--workpath', work / 'build', '--specpath', work,
                '--collect-all', 'playwright']
