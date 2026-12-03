@@ -72,6 +72,35 @@ _FINISH = re.compile(
 _SCENE_STATUS = re.compile(
     r"(?:did you (?:save|finish|create)|was (?:it|the (?:scene|file)) saved|where (?:is|did you save)|"
     r"how (?:do|can) i (?:open|view))\b", re.I)
+_SCENE_LOCATION = re.compile(
+    r"(?:(?:what(?:'s| is) )?(?:the )?(?:location|path|folder)(?: of| for)?|"
+    r"where (?:(?:are|is|were|was) (?:(?:my|the|those|these|your) )?|"
+    r"(?:did you|can i) (?:save|find) )|which (?:folder|directory) (?:contains|has) )"
+    r"(?:\s*(?:my|the|those|these|your|saved|generated|blender|scene|project|output|3d|design|"
+    r"files?|folders?|pictures?|previews?|scripts?|models?|it|them|they|located|sir|please))*[?!. ]*", re.I)
+_REVISION = re.compile(r"\b(?:same again|(?:try|work) harder|more detail(?:ed)?|improve (?:it|the (?:scene|design))|"
+                       r"redo (?:it|the (?:scene|design))|max(?:imum)? effort|take longer|don['’]?t rush)\b", re.I)
+_SCENE_FOLLOWUP = re.compile(
+    r"(?:(?:ok(?:ay)?|sir|please|now|but|and|again|you (?:stopped|stropped)|did you finish|"
+    r"try(?: to)?|finish|complete|continue|resume|same again|(?:try|work) harder|take (?:longer|your time)|"
+    r"max(?:imum)? effort|(?:more|high) details?|more detailed|don['’]?t rush|"
+    r"(?:improve|redo) (?:it|the (?:scene|design))|(?:the |this |my )?(?:3d )?(?:scene|design)|it)"
+    r"(?=$|[\s,.!?])[\s,.!?]*)+", re.I)
+
+
+def scene_location_question(text):
+    return bool(_SCENE_LOCATION.fullmatch(request_body(text)))
+
+
+def scene_revision_request(text):
+    body = request_body(text)
+    return bool(_SCENE_FOLLOWUP.fullmatch(body) and _REVISION.search(body))
+
+
+def _scene_followup(text):
+    body = request_body(text)
+    return bool(_FINISH.fullmatch(body) or (_SCENE_FOLLOWUP.fullmatch(body)
+                and re.search(r"\b(?:finish|complete|continue|resume|again|harder|redo|improve)\b", body, re.I)))
 _DRAW = re.compile(r"^(?:draw|paint|illustrate)\s+(.+)$", re.I)
 _MEDIA = re.compile(
     r"^(?:make|create|generate|render|produce|design)\s+"
@@ -171,7 +200,7 @@ def scene_creation_brief(text, history=()):
     """Resolve a scene follow-up from user turns, never from a model's suggested subject."""
     if requests_new_blender_scene(text):
         return text
-    if not _FINISH.fullmatch(request_body(text)):
+    if not (_scene_followup(text) or scene_location_question(text)):
         return ''
     for message in reversed(history):
         if message.get('role') != 'user' or message.get('_automation_nudge') or message.get('source') == 'app':
@@ -181,7 +210,7 @@ def scene_creation_brief(text, history=()):
             return ''
         if requests_new_blender_scene(earlier):
             return earlier
-        if _FINISH.fullmatch(request_body(earlier)) or re.fullmatch(
+        if _scene_followup(earlier) or scene_location_question(earlier) or re.fullmatch(
                 r'[\s,.!]*(?:(?:ok(?:ay)?|thank you|thanks|nice|great|amazing|work|sir)[\s,.!]*)+', earlier, re.I):
             continue
         # A question about the file just created can sit between a task and its resume.
@@ -191,6 +220,23 @@ def scene_creation_brief(text, history=()):
             continue
         break
     return ''
+
+
+def scene_max_effort(text, brief, history):
+    """Carry an explicit effort request through an interrupted revision of this scene only."""
+    if any(re.search(r'\bmax(?:imum)? effort\b', s, re.I) for s in (text, brief)):
+        return True
+    for message in reversed(history):
+        if message.get('scene_delivery'):
+            break
+        if message.get('role') != 'user' or message.get('_automation_nudge'):
+            continue
+        earlier = message.get('typed_content', message.get('content', ''))
+        if not isinstance(earlier, str) or not (_scene_followup(earlier) or scene_location_question(earlier)):
+            break
+        if re.search(r'\bmax(?:imum)? effort\b', earlier, re.I):
+            return True
+    return False
 
 
 def wants_browser_lookup(text):

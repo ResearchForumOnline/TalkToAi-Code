@@ -6,6 +6,18 @@ from chat_intent import chat_requests_tools, chat_web_query, media_request, requ
 
 
 class ChatIntentTests(unittest.TestCase):
+    def test_scene_location_or_revision_never_crosses_an_unrelated_turn(self):
+        from chat_intent import scene_creation_brief, scene_location_question
+        from scene_outputs import requests_local_generator
+        brief = 'make a 3d design of a temple in Blender'
+        history = [{'role': 'user', 'content': brief}, {'role': 'user', 'content': 'Explain Python lists'}]
+        for text in ('same again but try harder', 'location of those files sir?', 'finish the scene'):
+            self.assertEqual(scene_creation_brief(text, history), '')
+        for text in ('where are those files and email them', 'location of a person', 'do not create a scene'):
+            self.assertFalse(scene_location_question(text))
+        self.assertFalse(requests_local_generator('make a quick 3D scene of your choice'))
+        self.assertTrue(requests_local_generator('make a 3D scene using the built-in generator'))
+
     def test_scene_resume_stays_with_its_task_and_respects_new_directions(self):
         from chat_intent import requests_new_blender_scene, scene_creation_brief
         brief = 'sir make a blender design of the moon'

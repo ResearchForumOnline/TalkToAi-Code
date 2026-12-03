@@ -84,6 +84,76 @@ class Harness:
 
 
 class ScenePipelineTests(Harness, unittest.TestCase):
+    def test_silent_scene_stream_retries_once_after_output_and_leaves_cold_load_alone(self):
+        seen = []
+        def stalled(url, payload, cancel, **kwargs):
+            seen.append((payload['stream'], cancel))
+            yield {'_heartbeat': True, 'silent_seconds': 220}
+            yield {'message': {'content': 'partial'}}
+            if len(seen) == 1:
+                yield {'_heartbeat': True, 'silent_seconds': 181}
+            else:
+                yield response('complete')
+        cancel = threading.Event()
+        with patch.object(core, 'stream_chat', side_effect=stalled), patch.object(core, 'ACTIVE_PROVIDER', None):
+            frames = list(core._agent_reply_stream('fixture', {'stream': True}, cancel, scene_data=True))
+        self.assertEqual([flag for flag, _ in seen], [True, True])
+        self.assertEqual(sum(bool(f.get('scene_stalled')) for f in frames), 1)
+        self.assertTrue(seen[0][1].is_set())
+        self.assertFalse(cancel.is_set())
+        self.assertTrue(frames[-1]['done'])
+    def test_temple_revision_after_location_question_and_interruption(self):
+        from chat_intent import scene_creation_brief, scene_location_question, scene_max_effort
+        from scene_outputs import saved_scene_locations
+        import scene_review
+        brief = 'make a golden temple 3d design high quality high detail made of gold and surrounding jungle etc, using blender on my pc'
+        where = 'location of those files sir?'
+        again = 'ok sir same again but try harder now take longer max effort'
+        finish = "you stropped sir did you finish? try finish 3d design don't rush high details"
+        parts = ['Temple base', 'Temple gate', 'Stairway', 'Columns', 'Sanctum', 'Spire', 'Palm canopy']
+        draft_scene = {'title': 'Temple', 'background': '#161d30', 'objects': [
+            {'name': name, 'shape': 'box', 'at': [0, i, 1], 'color': '#d4af37'} for i, name in enumerate(parts)]}
+        fix = {'updates': [{'index': 0, 'metallic': .9, 'roughness': .24}], 'add': [], 'remove': []}
+        with tempfile.TemporaryDirectory() as root:
+            tools = core.ProjectTools(root, True, project_only=True)
+            saved = Path(root, 'previous.blend')
+            saved.write_bytes(b'old edition')
+            artifact = json.loads(core.register_output(tools, saved.name))
+            receipt = {'brief': brief, 'project': str(tools.root), 'name': saved.name, 'sha256': artifact['sha256']}
+            history = [{'role': 'user', 'content': brief}, {'role': 'assistant', 'content': 'Done', 'scene_delivery': receipt},
+                       {'role': 'user', 'content': where}, {'role': 'assistant', 'content': 'some irrelevant guessed path'},
+                       {'role': 'user', 'content': again}, {'role': 'assistant', 'content': '[Interrupted]'}]
+            self.assertTrue(scene_location_question(where))
+            self.assertEqual(scene_creation_brief(finish, history), brief)
+            self.assertTrue(scene_max_effort(finish, brief, history))
+            _, build = self.blender(root)
+            payloads, events = self.run_sequence(root, [response(json.dumps(draft_scene)), response(json.dumps(fix))],
+                                                text=finish, history=history, build=build)
+            self.assertEqual([p['format'] for p in payloads], [scene_kit.SCENE_FORMAT, scene_review.REVISION_FORMAT])
+            self.assertIn('metallic material', payloads[-1]['messages'][-1]['content'])
+            delivery = next(v for k, v in events if k == 'message' and 'scene_delivery' in v)
+            self.assertEqual(delivery['scene_delivery']['review']['issues'], {})
+            paths = saved_scene_locations(tools, brief, history + [delivery])
+            for record in delivery['scene_delivery']['files']:
+                self.assertIn(str(Path(root, record['name'])), paths)
+            self.assertEqual(saved.read_bytes(), b'old edition')
+            self.assertNotIn(saved.name, paths)
+
+    def test_unusable_scene_revision_delivers_the_original_candidate_once(self):
+        import scene_review
+        scene = {'title': 'Golden temple', 'background': '#112233', 'objects': [
+            {'name': 'Temple plinth', 'shape': 'box', 'at': [0, 0, 1], 'color': '#ffc030'}]}
+        for second in ('incomplete', json.dumps({'updates': [], 'add': [], 'remove': []})):
+            with self.subTest(second=second), tempfile.TemporaryDirectory() as root:
+                built, build = self.blender(root)
+                payloads, events = self.run_sequence(root, [response(json.dumps(scene)), response(second)],
+                    text='Make a high-detail 3D scene of a golden temple in Blender', build=build)
+                self.assertEqual(payloads[-1]['format'], scene_review.REVISION_FORMAT)
+                self.assertEqual(len(built), 1)
+                review = next(v['design_review'] for k, v in events if k == 'verification' and 'design_review' in v)
+                self.assertIn('metal', review['issues'])
+                self.assertIn('first checked', review['outcome'])
+
     def test_finish_restores_lunar_brief_and_rejects_a_tower_before_building(self):
         request = 'sir make a blender design max effort explosion on the moon, use all tools'
         continuation = 'ok finish sir you stopped you should of carried on'

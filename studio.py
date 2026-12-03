@@ -58,6 +58,7 @@ from project_templates import create_project_template
 from model_storage import clean_stale_partials
 
 from chat_intent import chat_requests_tools, chat_web_query, media_request, request_body, scene_creation_brief
+from chat_intent import scene_location_question, scene_revision_request
 from activity_bar import create_activity_bar
 from zero_avatar import ZeroAvatar
 from effort import LEVELS as EFFORT_LEVELS, PROFILES as EFFORT_PROFILES, DEFAULT_EFFORT, normalize_effort
@@ -483,7 +484,12 @@ class Studio(QMainWindow):
             self.button(label,lambda checked=False,text=draft:self.fill_chat_draft(text),ideas)
         ideas.addStretch();welcome.addLayout(ideas);welcome.addStretch()
         self.chat_welcome.hide();chat.addWidget(self.chat_welcome,1)
-        self.status = QLabel('Ready'); self.status.setObjectName('muted'); self.status.setWordWrap(True); chat.addWidget(self.status)
+        status_row = QHBoxLayout()
+        self.status = QLabel('Ready'); self.status.setObjectName('muted'); self.status.setWordWrap(True)
+        status_row.addWidget(self.status, 1)
+        self.run_log_button = self.button('Run log', self.open_run_log, status_row)
+        self.run_log_button.setToolTip('Show model activity, retries, file checks and timings for this conversation')
+        chat.addLayout(status_row)
         self.control_banner=QLabel();self.control_banner.setTextFormat(Qt.PlainText);self.control_banner.setWordWrap(True)
         self.control_banner.setStyleSheet('background:#173a35;color:#d9fff1;border:1px solid #65bea5;border-radius:7px;padding:8px;')
         self.control_banner.hide();chat.addWidget(self.control_banner)
@@ -620,6 +626,70 @@ class Studio(QMainWindow):
         model_hint=QLabel('Model activity appears here only when you enable it and the selected runtime supplies a separate reasoning stream. This is model output, not a complete account of how it works.');model_hint.setWordWrap(True);model_hint.setObjectName('muted');model_layout.addWidget(model_hint)
         self.model_activity=QPlainTextEdit();self.model_activity.setReadOnly(True);self.model_activity.setLineWrapMode(QPlainTextEdit.WidgetWidth);self.model_activity.setMaximumBlockCount(80);model_layout.addWidget(self.model_activity,1)
         self.right.addTab(model_page,'Model activity')
+        self.run_log_view = QPlainTextEdit()
+        self.run_log_view.setReadOnly(True)
+        self.run_log_view.setAccessibleName('Run log')
+        self.run_log_view.setMaximumBlockCount(240)
+        self.run_log_view.setPlaceholderText('Model activity and file checks appear here when a run starts.')
+        self.right.addTab(self.run_log_view, 'Run log')
+
+    def open_run_log(self):
+        self.right.show()
+        self.right.setCurrentWidget(self.run_log_view)
+
+    def log_run_event(self, kind, data):
+        line = ''
+        if kind == 'route':
+            line = 'Selected ' + str(data.get('display_model') or data.get('model')) + ' · ' + str(data.get('route', ''))
+        elif kind == 'api_route':
+            line = 'Using ' + str(data.get('label', 'provider')) + ' · ' + str(data.get('model', ''))
+        elif kind == 'status' or kind == 'local_scene_fallback':
+            line = str(data)
+            if line.startswith('The model is writing'):
+                now = time.monotonic()
+                if now - self.logged_draft_at < 20:
+                    return
+                self.logged_draft_at = now
+        elif kind == 'model_wait':
+            seconds = int(data.get('elapsed_seconds') or 0)
+            phase = data.get('phase')
+            key = (data.get('step'), phase, seconds // 60)
+            if key == self.logged_wait:
+                return
+            self.logged_wait = key
+            label = {'model_processing': 'Model processing', 'waiting_for_next_output': 'Waiting for more output'}.get(phase, 'Waiting for model output')
+            line = f'{label} · {seconds}s'
+            if not seconds:
+                self.logged_output = False
+                self.logged_draft_at = float('-inf')
+        elif kind == 'delta' and data and not self.logged_output:
+            self.logged_output = True
+            line = 'Receiving model output'
+        elif kind == 'metrics':
+            line = f"Model step {data.get('step', 1)} took {data.get('seconds', 0)}s"
+            if data.get('tokens') and data.get('tokens_per_second'):
+                line += f" · {data['tokens']} tokens · {data['tokens_per_second']} tokens/s"
+        elif kind == 'tool':
+            line = 'Using ' + str(data.get('name', 'tool')).replace('_', ' ')
+        elif kind == 'verification':
+            line = str(data.get('summary') or data.get('status', ''))
+        elif kind == 'artifact':
+            line = 'Saved output · ' + Path(data['artifact']).name
+        elif kind == 'error':
+            self.run_failed = True
+            line = 'Run failed · see the error in this conversation'
+        if line:
+            rows = self.task.setdefault('run_log', [])
+            line = ' '.join(line.split())[:480]
+            if rows and rows[-1][9:] == line:
+                return
+            entry = time.strftime('%H:%M:%S ') + line
+            rows.append(entry)
+            del rows[:-240]
+            self.run_log_view.appendPlainText(entry)
+            if time.monotonic() - self.logged_save_at >= 30:
+                self.logged_save_at = time.monotonic()
+                self.persist()
 
     def persist(self):
         save_tasks(SESSION,self.tasks)
@@ -1138,6 +1208,7 @@ class Studio(QMainWindow):
         self.partial=''; self.current_file=None; self.editor.clear(); self.output.clear()
         self.prompt.setPlainText(self.task.get('draft',''))
         self.task.setdefault('artifacts',[]);self.task.setdefault('activity',[]);self.refresh_artifacts()
+        self.run_log_view.setPlainText('\n'.join(self.task.get('run_log', [])[-240:]))
         self.refresh_media_card()
         start=self.task.get('activity_run_start',0)
         if not isinstance(start,int) or not 0<=start<=len(self.task['activity']):start=0
@@ -1339,9 +1410,9 @@ class Studio(QMainWindow):
                 self.performance_label.setText(f'Local media · {int(now-self.started_at)}s elapsed')
                 return
             if self.execution_kind=='local':
-                self.performance_label.setText(f'Local program · {int(now-self.started_at)}s elapsed · no model request')
+                self.performance_label.setText(f'{self.route_description} · {int(now-self.started_at)}s elapsed')
                 self.run_card_title.setText(self.run_phase)
-                self.run_card_detail.setText('Running on your computer. No model request. Stop or Esc cancels further work.')
+                self.run_card_detail.setText(self.route_description + '. Stop or Esc cancels further work.')
                 return
             changes=max(0,len(self.task.get('changes',[]))-self.run_change_start)
             text=f'{self.run_phase} · step {self.run_step or "—"} · {int(now-self.started_at)}s elapsed · {sum(self.run_tool_counts.values())} tools · {changes} editor-tool edits'
@@ -1609,7 +1680,8 @@ class Studio(QMainWindow):
             summary.append('Blender reported ' + issue.splitlines()[0])
         if limitation:
             summary.append(limitation + ' ' + question)
-        delivery = dict(verification['primary_output'], brief=brief, project=str(tools.root), complete=not limitation)
+        delivery = dict(verification['primary_output'], brief=brief, project=str(tools.root),
+                        complete=not limitation, files=verification['files'])
         emit('message', {'role': 'assistant', 'source': 'local', 'content': '\n\n'.join(summary),
                          'scene_delivery': delivery})
         if limitation:
@@ -1650,7 +1722,7 @@ class Studio(QMainWindow):
         return True
 
     def start_local_scene(self, text, brief, design):
-        resume_history = list(self.task['messages']) if brief != text else ()
+        resume_history = list(self.task['messages']) if brief != text and not scene_revision_request(text) else ()
         self.begin_local_run(text)
         self.begin_checklist(brief, scene=True)
         if design is None:
@@ -1988,6 +2060,26 @@ class Studio(QMainWindow):
             self.status.setText('Steering queued · finishing the current tool safely')
             return
         if not retry and not self.attachments:
+            if scene_location_question(text) and (brief := scene_creation_brief(text, messages)):
+                from scene_outputs import saved_scene_locations
+                project = self.task['project']
+                history, artifacts = list(messages), list(self.task.get('artifacts', ()))
+                self.begin_local_run(text)
+                cancel, emit = self.cancel, self.bus.publish
+                def locate():
+                    try:
+                        emit('status', 'Checking saved scene files…')
+                        result = saved_scene_locations(ProjectTools(project, False, cancel, project_only=True), brief, history, artifacts)
+                        if not cancel.is_set():
+                            emit('app_reply', result)
+                    except InterruptedError:
+                        pass
+                    except (OSError, ValueError) as exc:
+                        emit('error', str(exc))
+                    finally:
+                        emit('finished', None)
+                threading.Thread(target=locate, daemon=True).start()
+                return
             if self.accept_saved_scene(text) or self.natural_control(text):return
             text=self.prompt.toPlainText().strip()
         if not retry and (generation:=media_request(text)):
@@ -2022,6 +2114,7 @@ class Studio(QMainWindow):
         if (not self.attachments and not retry and not answering_task and self.mode.currentText() == 'Act'):
             scene_brief = scene_creation_brief(text, messages)
         if scene_brief:
+            conversation = False
             local_requested = requests_local_generator(scene_brief)
             missing_profile = (self.route.currentIndex() == 4 and not self.active_provider()
                                or MODEL_ROUTES[self.route.currentIndex()] == 'inkling' and not self._inkling_weights())
@@ -2474,6 +2567,11 @@ class Studio(QMainWindow):
 
     def set_busy(self,busy):
         if busy and not self.busy:
+            self.logged_wait = None
+            self.logged_output = self.run_failed = False
+            self.logged_draft_at = float('-inf')
+            self.logged_save_at = time.monotonic()
+            self.log_run_event('status', 'Run started')
             self.checklist_run = self.checklist_notice = None
             self.checklist_outputs = set()
             self.checklist_tool = ''
@@ -2507,7 +2605,9 @@ class Studio(QMainWindow):
             self.control_cancel_token=None;self.escape_cancel.disarm();self.global_escape=False
             self.end_control_session()
             if self.busy and getattr(self,'activity',None) is not None:
-                self.activity.finish('Stopped' if getattr(self,'cancel',None) is not None and self.cancel.is_set() else '')
+                outcome = 'Run failed' if self.run_failed else self.avatar_outcome()
+                self.log_run_event('status', outcome)
+                self.activity.finish(outcome)
             if self.busy:
                 self.zero_avatar.finish(self.avatar_outcome())
             self.run_card.hide()
@@ -2557,6 +2657,8 @@ class Studio(QMainWindow):
 
     def handle_event(self,kind,data):
         if self.busy and (kind == 'error' or not self.cancel.is_set()):
+            self.log_run_event(kind, data)
+        if self.busy and (kind == 'error' or not self.cancel.is_set()):
             self.zero_avatar.event_received(kind, data)
         if kind in ('tool','status','result') and self.busy and getattr(self,'activity',None) is not None:
             self.activity.event_received(kind,data)
@@ -2598,7 +2700,7 @@ class Studio(QMainWindow):
             self.stream_dirty = True
         elif kind=='local_scene_fallback':
             self.execution_kind = 'local'
-            self.route_description = 'Local program · no model request'
+            self.route_description = 'Built-in generator · selected model unavailable'
             self.status.setText(data)
         elif kind=='delta':self.partial+=data;self.stream_dirty=True;self.observe_progress('Model responding')
         elif kind=='model_wait':
@@ -2608,9 +2710,9 @@ class Studio(QMainWindow):
                         self.run_phase='Model responding' if self.partial else 'Waiting for reply'
                         self.tick()
                     return
-                self.run_phase='Waiting for model'
+                self.run_phase='Model is processing' if data.get('phase') == 'model_processing' else 'Waiting for model'
                 self.run_step=int(data.get('step') or self.run_step or 0)
-                self.run_card_title.setText('Waiting for model')
+                self.run_card_title.setText(self.run_phase)
                 self.status.setText(f"Model step {self.run_step} · {int(data.get('elapsed_seconds') or 0)}s elapsed for this response")
         elif kind=='workspace_changes':
             if isinstance(data,dict):
@@ -2911,7 +3013,7 @@ class Studio(QMainWindow):
             if self.cancel.is_set() and not self.status.text().startswith('Request failed'):self.status.setText('Stopped · review the last tool result before continuing')
             metrics=self.task.get('last_metrics',{})
             if self.execution_kind=='local':
-                self.performance_label.setText(f'Local program · {time.monotonic()-self.started_at:.2f}s total · no model request')
+                self.performance_label.setText(f'{self.route_description} · {time.monotonic()-self.started_at:.2f}s total')
             elif metrics.get('api_usage'):
                 self.performance_label.setText(f"{self.route_description} · {self.task.get('api_usage',{}).get('total_tokens',0)} reported API tokens in chat · not a billing total")
             else:self.performance_label.setText(f"{self.route_description} · {int(time.monotonic()-self.started_at)}s total · last step {metrics.get('tokens_per_second','—')} tokens/s")

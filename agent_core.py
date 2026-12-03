@@ -41,6 +41,7 @@ from agent_focus import focus_guidance
 from chat_intent import (requests_new_blender_scene, requests_project_creation, requests_tool_continuation, scene_creation_brief, wants_browser_lookup,
                          wants_screen_action, wants_shopping_lookup)
 from effort import effort_from, command_seconds
+from chat_intent import scene_location_question, scene_revision_request, scene_max_effort
 from auto_tune import local_options as checked_local_options
 from file_draft import read_draft, read_json_object, whole_lines, continuation_request, join_continuation
 import scene_lint
@@ -530,7 +531,7 @@ class _IncompleteAgentReply(RuntimeError):
     """Inference closed without a terminal frame. The agent has not dispatched this batch."""
 
 
-def _agent_reply_stream(url, payload, cancel, *, worker_mode=False):
+def _agent_reply_stream(url, payload, cancel, *, worker_mode=False, scene_data=False):
     """Retry only the current Ollama inference, retaining prior tool observations."""
     local = worker_mode or ACTIVE_PROVIDER is None
     attempts = 2 if local else 1
@@ -539,24 +540,38 @@ def _agent_reply_stream(url, payload, cancel, *, worker_mode=False):
             raise InterruptedError('Task stopped.')
         # Pin the retry to the same Ollama endpoint even if an API profile changes.
         options = {'local_only': True} if worker_mode or attempt else {}
+        # Allow a cold model to finish loading. Once a local scene is streaming,
+        # a long loss of all frames can be recovered without stopping its parent task.
+        scene_stop = project_workers.WorkerStop(cancel, float('inf')) if scene_data and local else None
+        received = stalled = False
         try:
-            for frame in stream_chat(url, payload, cancel, **options):
+            for frame in stream_chat(url, payload, scene_stop or cancel, **options):
                 if cancel.is_set():
                     raise InterruptedError('Task stopped.')
+                if scene_stop:
+                    if received and frame.get('_heartbeat') and frame.get('silent_seconds', 0) >= 180:
+                        stalled = True
+                        break
+                    message = frame.get('message') or {}
+                    received = received or bool(message.get('content') or message.get('thinking'))
                 yield frame
                 if frame.get('done'):
                     return
         except (http.client.IncompleteRead, ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
             if not local:
                 raise
+        finally:
+            if scene_stop:
+                scene_stop.deadline = 0
         if cancel.is_set():
             raise InterruptedError('Task stopped.')
         if attempt + 1 == attempts:
-            detail = 'The local model disconnected again' if attempt else 'The model disconnected'
+            detail = 'The model stopped streaming scene data again' if stalled else (
+                'The local model disconnected again' if attempt else 'The model disconnected')
             raise _IncompleteAgentReply(detail + ' before finishing this step. Earlier tool results are saved.')
-        yield {'_retry_local_inference': True}
+        yield {'_retry_local_inference': True, 'scene_stalled': stalled}
         # A single buffered response avoids consuming an incomplete streamed tool call.
-        payload = dict(payload, stream=False)
+        payload = dict(payload, stream=scene_data)
 
 
 def _context_size(message):
@@ -1551,7 +1566,7 @@ def verified_scene_delivery(brief, history, tools, *, complete=True):
     for message in reversed(history):
         if message.get('role') == 'user':
             text = message.get('typed_content', message.get('content'))
-            if isinstance(text, str) and requests_new_blender_scene(text):
+            if isinstance(text, str) and (requests_new_blender_scene(text) or scene_revision_request(text)):
                 break
         delivery = message.get('scene_delivery')
         if (message.get('role') != 'assistant' or not isinstance(delivery, dict)
@@ -1594,6 +1609,11 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
     last_user = next((m.get('typed_content', m.get('content','')) for m in reversed(history)
                       if m.get('role')=='user' and not m.get('_automation_nudge')), '')
     scene_brief = scene_creation_brief(last_user, history) if isinstance(last_user, str) else ''
+    if scene_brief and not worker_mode and not improvement_mode and scene_location_question(last_user):
+        from scene_outputs import saved_scene_locations
+        emit('message', {'role': 'assistant', 'source': 'local', 'content': saved_scene_locations(tools, scene_brief, history)})
+        emit('status', 'Ready')
+        return
     if (scene_brief and scene_brief != last_user and act and not worker_mode and not improvement_mode
             and not cancel.is_set()):
         previous_scene = verified_scene_delivery(scene_brief, history, tools)
@@ -1986,11 +2006,15 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
     file_creation = file_creation and not re.search(
         r'(?:[a-z]:[\\/]|(?:^|\s)(?:~/|/\w+)|\b(?:on|in|to|under) (?:my |the )?'
         r'(?:desktop|downloads|documents|google drive|onedrive|dropbox)\b)',file_request+' '+request_text,re.I)
-    profile = effort_from(performance)
+    scene_revision = bool(scene_brief and scene_revision_request(last_user))
+    scene_max = bool(scene_brief and scene_max_effort(last_user, scene_brief, history))
+    profile = effort_from(dict(performance, effort='max') if scene_max else performance)
     request_file_draft = False
     blender_scene = None
     scene_request = False
     check_script_subject = False
+    review_candidate = None
+    review_result = None
     scene_notes = []
     draft_stage = 'file'
     scene_ready = None
@@ -2015,6 +2039,12 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
         # This also keeps fragile generated shader scripts out of the lunar effect path.
         structured_subject = scene_kit.named_scene_subject(file_request) or scene_kit.lunar_impact_request(file_request)
         brief_context = '\nOriginal scene request (user text):\n' + file_request
+        if scene_revision:
+            brief_context += '\nRequested revision: ' + last_user + '\nCreate a fresh version with more deliberate material, geometry and composition. Preserve the earlier files.'
+            prior = next((m['scene_delivery'] for m in reversed(history) if isinstance(m.get('scene_delivery'), dict)
+                          and m['scene_delivery'].get('project') == str(tools.root) and m['scene_delivery'].get('brief') == file_request), {})
+            if prior.get('review'):
+                brief_context += '\nPrevious edition, recorded design parts: ' + json.dumps(prior['review'].get('parts', [])[:24], ensure_ascii=False)
         check_script_subject = bool(structured_subject and scene_kit.scene_quality_limit(file_request, 'template'))
         if blender_scene and (not structured_subject or check_script_subject):
             request_file_draft = True
@@ -2099,8 +2129,7 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                 continue
             if smaller != output_tokens:
                 output_tokens = base_output = smaller
-                emit('status',f'This model context window limits each reply to {smaller} tokens at this Effort level. '
-                              'A larger Model context window in Settings allows longer replies.')
+                emit('status',f'Tool steps have a {smaller}-token reply budget in this context window. File drafts use their own budget.')
             return True
         return False
     initial_context_error=None
@@ -2316,6 +2345,11 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
             return False
         refresh_workspace('before_completion')
         verification = evidence
+        if scene.get('axis_note'):
+            verification['coordinates'] = scene['axis_note']
+            emit('status', scene['axis_note'])
+        if review_result and source == 'model':
+            verification['design_review'] = review_result
         emit('verification', verification)
         lines = []
         if source == 'template':
@@ -2328,8 +2362,13 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
         else:
             lines.append('Built from the scene design the model wrote.')
         lines.append(f"**{scene['title']}** · {counts['objects']} objects · {counts['triangles']} triangles")
+        if review_result and source == 'model':
+            lines.append(review_result['outcome'])
+            if review_result['issues']:
+                lines.append('Design checks still flagged ' + ' '.join(review_result['issues'].values()))
         if quality_limit:
             lines.append(quality_limit)
+        lines.append('Project folder\n\n' + chr(96) * 3 + 'text\n' + str(tools.root) + '\n' + chr(96) * 3)
         lines.append('Files in your project:\n' + '\n'.join(f'- **{name}** · {title}' for name, _, title in made))
         if made[0][0].endswith('.blend'):
             lines.append('Blender reopened the scene and verified its geometry. Open the .blend from Evidence to view or edit it.')
@@ -2344,7 +2383,9 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
         completion = {'role': 'assistant', 'content': '\n\n'.join(lines)}
         if evidence.get('primary_output'):
             completion['scene_delivery'] = {'brief': file_request, 'project': str(tools.root),
-                                            'complete': not quality_limit, **evidence['primary_output']}
+                                            'complete': not quality_limit, 'files': evidence['files'], **evidence['primary_output']}
+            if review_result and source == 'model':
+                completion['scene_delivery']['review'] = review_result
         emit('message', completion)
         if quality_limit:
             finish_blocked(step+1,[quality_limit],'Response finished - task unfinished: starting scene saved; photorealism unfinished',
@@ -2532,25 +2573,31 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                 payload['format'] = NEW_FILE_FORMAT
                 if draft_stage == 'spec':
                     import scene_kit
-                    payload['format'] = scene_kit.SCENE_FORMAT
+                    import scene_review
+                    payload['format'] = scene_review.REVISION_FORMAT if review_candidate else scene_kit.SCENE_FORMAT
                     payload['options']['temperature'] = .6
+                    payload['options'].update(scene_review.scene_sampling(model, bool(think)))
+                    payload['options'].update(local_options)
         draft_progress = time.monotonic()
         content, calls = '', []
         visible_stream=VisibleTextStream()
         reasoning=ReasoningActivity(include_excerpt=show_thinking)
-        started=time.monotonic();first=None;stats={}
+        started=time.monotonic();first=None;stats={};processing_seen=False
         emit('model_wait',{'step':step+1,'elapsed_seconds':0,'silent_seconds':0,
                            'phase':'waiting_for_first_response'})
         try:
-            stream = _agent_reply_stream(url, payload, inference_cancel, worker_mode=worker_mode)
+            stream = _agent_reply_stream(url, payload, inference_cancel, worker_mode=worker_mode,
+                                         scene_data=drafting_file and draft_stage == 'spec')
             for data in stream:
                 if data.get('_retry_local_inference'):
                     emit('discard_partial', None)
-                    emit('status', 'Retrying the interrupted local model step with the saved tool results.')
+                    emit('status', 'The scene stream went quiet for three minutes. Retrying the same model once.'
+                         if data.get('scene_stalled') else 'Retrying the interrupted local model step with the saved tool results.')
                     finished = reasoning.finish()
                     if finished:
                         emit('reasoning', finished)
                     content, calls, first = '', [], None
+                    processing_seen = False
                     reasoning = ReasoningActivity(include_excerpt=show_thinking)
                     visible_stream = VisibleTextStream()
                     continue
@@ -2574,7 +2621,8 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                 if data.get('_heartbeat'):
                     emit('model_wait',{'step':step+1,'elapsed_seconds':round(time.monotonic()-started,1),
                                        'silent_seconds':data['silent_seconds'],
-                                       'phase':'waiting_for_first_response' if first is None else 'waiting_for_next_output'})
+                                       'phase':'model_processing' if processing_seen and first is None else
+                                               'waiting_for_first_response' if first is None else 'waiting_for_next_output'})
                     continue
                 if data.get('_thinking_unavailable'):
                     _NO_THINKING.add((url,model))
@@ -2586,6 +2634,9 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                 if data.get('error'):
                     raise RuntimeError(data['error'])
                 message = data.get('message', {})
+                if message.get('thinking') and not processing_seen:
+                    processing_seen = True
+                    emit('status', 'The model is processing the request.')
                 disclosed_reasoning=message.get('thinking','') if show_thinking else ''
                 if disclosed_reasoning:
                     activity=reasoning.feed(disclosed_reasoning)
@@ -2616,6 +2667,11 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
             finished = reasoning.finish()
             if finished:
                 emit('reasoning', finished)
+            if review_candidate and not inference_cancel.is_set():
+                review_result['outcome'] = 'The revision was interrupted. Exported the first checked design.'
+                emit('status', review_result['outcome'])
+                deliver_scene(review_candidate[1], step, 'model')
+                return
             if scene_request and not inference_cancel.is_set():
                 draft_failures.append(str(exc))
                 build_scene_fallback(step)
@@ -2629,6 +2685,11 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
         except Exception as exc:
             reasoning_finished=reasoning.finish()
             if reasoning_finished:emit('reasoning',reasoning_finished)
+            if review_candidate and not inference_cancel.is_set() and isinstance(exc, (OSError, ValueError, RuntimeError)):
+                review_result['outcome'] = 'The revision could not be processed. Exported the first checked design.'
+                emit('status', review_result['outcome'])
+                deliver_scene(review_candidate[1], step, 'model')
+                return
             if until_done and isinstance(exc,(OSError,RuntimeError)):
                 emit('discard_partial',None)
                 if scene_request and not inference_cancel.is_set():
@@ -2672,10 +2733,33 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                                      else 'The reply used a tool call instead of returning the file itself.')
                 if draft_stage == 'spec':
                     import scene_kit
+                    import scene_review
                     if truncated:
                         raise ValueError('The scene description was cut off by the output limit. Use fewer objects.')
-                    design = scene_kit.normalize_scene(read_json_object(content))
+                    raw = read_json_object(content)
+                    if review_candidate:
+                        raw = scene_review.revise_scene(review_candidate[0], raw)
+                    design = scene_kit.normalize_scene(raw)
                     scene_kit.check_subject_labels(file_request, (obj['name'] for obj in design['objects']))
+                    if profile.name in ('high', 'max') and (scene_revision or scene_review.wants_detail(file_request + ' ' + last_user)):
+                        report = scene_review.review_scene(design, file_request + ' ' + last_user)
+                        if review_candidate:
+                            if scene_review.prefer_revision(review_result, report):
+                                review_result = dict(report, outcome='The revision passed more design checks. Exported the revised scene.')
+                            else:
+                                design = review_candidate[1]
+                                review_result['outcome'] = 'The revision did not improve the design checks. Exported the first checked scene.'
+                        elif report['issues'] and step+1 < max_steps:
+                            review_candidate = (raw, design)
+                            review_result = dict(report)
+                            messages.append({'role': 'user', '_automation_nudge': True,
+                                             'content': scene_review.revision_prompt(raw, report, file_request)})
+                            request_file_draft = True
+                            emit('status', 'Reviewing scene · ' + ' '.join(report['issues'].values()) + ' Asking for one targeted revision.')
+                            continue
+                        else:
+                            review_result = dict(report, outcome='Checked the scene composition and requested materials before export.')
+                        emit('status', review_result['outcome'])
                     raise _SceneDesignReady(design)
                 if truncated and not profile.draft_continuations:
                     raise ValueError('The file response was incomplete or included tool calls.')
@@ -2760,6 +2844,11 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                 emit('status','Stopped')
                 return
             except (TypeError, ValueError, SyntaxError, OSError, RuntimeError) as exc:
+                if review_candidate:
+                    review_result['outcome'] = 'The revision did not pass validation. Exported the first checked design.'
+                    emit('status', review_result['outcome'] + ' ' + str(exc)[:160])
+                    deliver_scene(review_candidate[1], step, 'model')
+                    return
                 if isinstance(exc, SyntaxError):
                     reason = scene_lint.describe_syntax_error(exc, draft_text, name=draft_path or 'scene.py')
                 else:

@@ -2,11 +2,11 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/tag/v9.1.2) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.10.4.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
 
-The **9.1.3 source** adds Chat web search, new model choices, and Skynet specialist reviews. The corresponding Microsoft Store package version is **1.10.3.0**. Use the published release links above for installers.
+**Desktop 9.1.4** keeps Blender revisions with the original scene, checks requested materials before export, and adds a persistent **Run log** to Chat and Code. The corresponding Microsoft Store package version is **1.10.4.0**.
 
-[9.1.3 changes](docs/DESKTOP-9.1.3.md)
+[Earlier changes in 9.1.3](docs/DESKTOP-9.1.3.md)
 
 ![Agent Zero in the TalkToAi Code conversation header on Windows](assets/screens/studio-zero-912.png)
 

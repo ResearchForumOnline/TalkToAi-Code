@@ -24,7 +24,7 @@ import re
 import struct
 
 
-SHAPES = ('box', 'sphere', 'cylinder', 'cone', 'torus', 'pyramid', 'crystal', 'gem', 'plane')
+SHAPES = ('box', 'sphere', 'cylinder', 'cone', 'torus', 'pyramid', 'crystal', 'gem', 'plane', 'arch', 'leaf')
 MAX_SOURCE_OBJECTS = 160
 MAX_INSTANCES = 900
 MAX_TRIANGLES = 70000
@@ -44,6 +44,49 @@ def _segments(base, detail, least):
 
 def mesh_for(shape, params, detail=1.0):
     """Return (vertices, faces) centred on the origin, faces wound outward."""
+    if shape == 'arch':
+        width, depth, height = params['size']
+        radius = width / 2
+        rise = min(radius, height * .7)
+        crown = height/2 - rise
+        pier = min(radius, rise) * .24
+        segments = _segments(16, detail, 6)
+        # Each section connects the outside and inside edge across the depth of the arch.
+        outline = [(-radius, -height/2, -radius+pier, -height/2)]
+        for index in range(segments+1):
+            angle = math.pi * (1-index/segments)
+            x, z = math.cos(angle), math.sin(angle)
+            outline.append((radius*x, crown+rise*z, (radius-pier)*x, crown+(rise-pier)*z))
+        outline.append((radius, -height/2, radius-pier, -height/2))
+        vertices, faces = [], [(0, 1, 2, 3)]
+        for outer_x, outer_z, inner_x, inner_z in outline:
+            vertices.extend(((outer_x, -depth/2, outer_z), (outer_x, depth/2, outer_z),
+                             (inner_x, depth/2, inner_z), (inner_x, -depth/2, inner_z)))
+        for base in range(0, len(vertices)-4, 4):
+            for side in range(4):
+                next_side = (side+1)%4
+                faces.append((base+side+4, base+next_side+4, base+next_side, base+side))
+        faces.append(tuple(reversed(range(len(vertices)-4, len(vertices)))))
+        return vertices, faces
+    if shape == 'leaf':
+        width, length, bend = params['size']
+        segments = _segments(10, detail, 4)
+        vertices, faces = [(0, -length/2, -bend/2)], []
+        for index in range(1, segments):
+            t = index/segments
+            curve = math.sin(t*math.pi)
+            half = width*curve/2
+            y, z = length*(t-.5), bend*(curve-.5)
+            vertices.extend(((-half, y, z), (0, y, z+half*.24), (half, y, z), (0, y, z-half*.06)))
+        tip = len(vertices)
+        vertices.append((0, length/2, -bend/2))
+        for i in range(4):
+            j = (i+1)%4
+            faces.append((0, 1+j, 1+i))
+            for base in range(1, tip-4, 4):
+                faces.append((base+i, base+j, base+4+j, base+4+i))
+            faces.append((tip-4+i, tip-4+j, tip))
+        return vertices, faces
     if shape == 'box':
         x, y, z = params['size'][0] / 2.0, params['size'][1] / 2.0, params['size'][2] / 2.0
         return ([(-x, -y, -z), (x, -y, -z), (x, y, -z), (-x, y, -z), (-x, -y, z), (x, -y, z), (x, y, z), (-x, y, z)],
@@ -275,6 +318,10 @@ def _text(value, default, limit=80):
 
 
 def _triangle_estimate(shape, detail):
+    if shape == 'arch':
+        return 8*(_segments(16, detail, 6)+2)+4
+    if shape == 'leaf':
+        return 8*(_segments(10, detail, 4)-1)
     if shape in _TRIANGLES:
         return _TRIANGLES[shape]
     around = max(6, int(round(16 * detail)))
@@ -283,6 +330,78 @@ def _triangle_estimate(shape, detail):
     if shape == 'torus':
         return max(8, int(round(24 * detail))) * max(4, int(round(8 * detail))) * 2
     return around * 4
+
+
+def _y_up_rotation(angles):
+    """Change the Euler basis with R' = B R Bᵀ, including compound rotations."""
+    if not any(angles):
+        return list(angles)
+    rx, ry, rz = map(math.radians, angles)
+    cx, cy, cz = map(math.cos, (rx, ry, rz))
+    sx, sy, sz = map(math.sin, (rx, ry, rz))
+    # B maps source (x, y, z) to Blender (x, -z, y).
+    m00, m10, m20 = cz*cy, sy, sz*cy
+    m21, m22 = -(sz*sy*cx-cz*sx), sz*sy*sx+cz*cx
+    m11, m12 = cy*cx, -cy*sx
+    y = math.asin(max(-1., min(1., -m20)))
+    if abs(math.cos(y)) > 1e-7:
+        x, z = math.atan2(m21, m22), math.atan2(m10, m00)
+    else:
+        x, z = math.atan2(-m12, m11), 0.
+    return [round(math.degrees(a), 6) for a in (x, y, z)]
+
+
+def _model_up_axis(objects, declared):
+    if str(declared).upper() == 'Y':
+        return 'Declared Y-up scene converted to Blender Z-up.'
+    # A sideways slab alone is ambiguous. Require independent height evidence
+    # from aligned crowns/trunks or roof/base pairs at different elevations.
+    slabs = [0, 0, 0]
+    aligned = [set(), set(), set()]
+    named = [(re.sub(r'[_\W]+', ' ', obj['name'].lower()), obj) for obj in objects]
+    for name, obj in named:
+        if obj['shape'] == 'box' and not any(obj['rotate']) and re.search(r'\b(?:platform|plinth|slab|floor|foundation)\b', name):
+            size = [s*f for s, f in zip(obj['params']['size'], obj['scale'])]
+            for axis in (1, 2):
+                if size[axis]*4 < min(size[i] for i in range(3) if i != axis):
+                    slabs[axis] += 1
+    for upper, lower in ((r'\b(?:canopy|crown|foliage)\b', r'\b(?:tree|palm|trunk)\b'),
+                         (r'\b(?:roof|spire|pinnacle)\b', r'\b(?:platform|plinth|base|foundation)\b')):
+        supports = [o['at'] for n, o in named if re.search(lower, n)]
+        for name, obj in named:
+            if not re.search(upper, name):
+                continue
+            a = obj['at']
+            for b in supports:
+                for axis, depth in ((1, 2), (2, 1)):
+                    rise = a[axis]-b[axis]
+                    if rise > .25 and math.hypot(a[0]-b[0], a[depth]-b[depth]) <= min(.25, .06*rise):
+                        aligned[axis].add((round(b[0], 1), round(b[depth], 1)))
+    if slabs[1] and not slabs[2] and len(aligned[1]) >= 2 and not aligned[2]:
+        return 'Detected Y-up from thin horizontal supports and aligned upper parts. Converted the layout to Blender Z-up.'
+    return ''
+
+
+def _convert_y_up(objects, source):
+    def point(v):
+        return [v[0], -v[2], v[1]]
+    for obj, raw in zip(objects, source):
+        obj['at'] = point(obj['at'])
+        obj['rotate'] = _y_up_rotation(obj['rotate'])
+        x, y, z = obj['scale']
+        obj['scale'] = [x, z, y]
+        if obj['shape'] in ('box', 'pyramid', 'arch', 'leaf'):
+            x, y, z = obj['params']['size']
+            obj['params']['size'] = [x, z, y]
+        elif obj['shape'] == 'plane':
+            size = raw.get('size')
+            if (isinstance(size, (tuple, list)) and len(size) >= 3 and _is_number(size[1])
+                    and _is_number(size[2]) and size[2] > .01 and size[1] < .2*size[2]):
+                obj['params']['size'][1] = _number(size[2], 10, .01, 2000)
+        pattern = obj.get('array', {})
+        if pattern.get('kind') == 'repeat':
+            pattern['step'] = point(pattern['step'])
+            pattern['turn'] = _y_up_rotation(pattern['turn'])
 
 
 def normalize_scene(data, *, origin='model'):
@@ -311,7 +430,7 @@ def normalize_scene(data, *, origin='model'):
             raise ValueError(f'Object {index + 1} has shape "{str(entry.get("shape"))[:30]}". Use one of: '
                              + ', '.join(SHAPES) + '.')
         size = entry.get('size')
-        if shape in ('box', 'pyramid'):
+        if shape in ('box', 'pyramid', 'arch', 'leaf'):
             params = {'size': _triple(size if size is not None else entry.get('scale_size'), (1.0, 1.0, 1.0), 0.01, 500.0)}
         elif shape == 'plane':
             pair = _triple(size, (10.0, 10.0, 0.0), 0.01, 2000.0)
@@ -363,9 +482,14 @@ def normalize_scene(data, *, origin='model'):
                              'lift': _number(scatter.get('lift', scatter.get('height')), 0.0, 0.0, 2000.0),
                              'spin': scatter.get('spin', True) is not False}
         objects.append(item)
+    axis_note = _model_up_axis(objects, data.get('up_axis')) if origin == 'model' else ''
+    if axis_note:
+        _convert_y_up(objects, source)
     scene = {'title': _text(data.get('title'), '3D scene'), 'origin': origin,
              'background': list(parse_colour(data.get('background'), (0.05, 0.07, 0.12))),
              'materials': materials, 'objects': objects, 'detail': 1.0}
+    if axis_note:
+        scene['axis_note'] = axis_note
     placed = instances(scene)  # noqa: F821 - defined by KERNEL_SOURCE
     if len(placed) > MAX_INSTANCES:
         raise ValueError(f'The scene expands to {len(placed)} objects. Keep it under {MAX_INSTANCES}.')
@@ -379,16 +503,25 @@ def normalize_scene(data, *, origin='model'):
     centre = [(low[axis] + high[axis]) / 2.0 for axis in range(3)]
     reach = max(1.0, max(high[axis] - low[axis] for axis in range(3)) / 2.0)
     camera = data.get('camera') if isinstance(data.get('camera'), dict) else {}
-    look_at = _triple(camera.get('look_at', camera.get('target')), centre, -4000.0, 4000.0)
-    default_eye = (centre[0] + reach * 1.35, centre[1] - reach * 1.9, max(centre[2], low[2]) + reach * 0.95)
-    scene['camera'] = {'at': _triple(camera.get('at', camera.get('location')), default_eye, -8000.0, 8000.0),
+    def scene_point(value):
+        if axis_note and isinstance(value, (tuple, list)) and len(value) == 3 and all(_is_number(x) for x in value):
+            return [value[0], -value[2], value[1]]
+        return value
+    focus = [obj for obj in objects if obj['shape'] != 'plane' and not (
+        obj['shape'] == 'box' and re.search(r'\b(?:ground|floor|terrain)\b', obj['name'].replace('_', ' '), re.I)
+        and obj['params']['size'][2] < .08 * max(obj['params']['size'][:2]))]
+    focus_low, focus_high = bounds(dict(scene, objects=focus)) if focus and len(focus) != len(objects) else (low, high)
+    focal_centre = [(a+b)/2 for a, b in zip(focus_low, focus_high)]
+    look_at = _triple(scene_point(camera.get('look_at', camera.get('target'))), focal_centre, -4000.0, 4000.0)
+    default_eye = fitted_camera(focus_low, focus_high, look_at)
+    scene['camera'] = {'at': _triple(scene_point(camera.get('at', camera.get('location'))), default_eye, -8000.0, 8000.0),
                        'look_at': look_at}
     lights = []
     for entry in (data.get('lights') if isinstance(data.get('lights'), list) else [])[:12]:
         if not isinstance(entry, dict):
             continue
         kind = 'sun' if str(entry.get('type', entry.get('kind', 'point'))).lower().startswith('sun') else 'point'
-        lights.append({'kind': kind, 'at': _triple(entry.get('at', entry.get('location')), (reach, -reach, reach * 2),
+        lights.append({'kind': kind, 'at': _triple(scene_point(entry.get('at', entry.get('location'))), (reach, -reach, reach * 2),
                                                    -8000.0, 8000.0),
                        'color': list(parse_colour(entry.get('color', entry.get('colour')), (1.0, 0.97, 0.9))),
                        'power': _number(entry.get('power', entry.get('energy')), 3.0 if kind == 'sun' else 600.0, 0.0, 100000.0)})
@@ -411,6 +544,24 @@ def bounds(scene):
                 low[axis] = min(low[axis], vertex[axis])
                 high[axis] = max(high[axis], vertex[axis])
     return low, high
+
+
+def fitted_camera(low, high, target):
+    """Fit the focal geometry to the preview and Blender's 16:10 camera."""
+    direction = (1.35, -1.9, .95)
+    length = math.hypot(*direction)
+    dx, dy, dz = (v / length for v in direction)
+    horizontal = math.hypot(dx, dy)
+    tangent = math.tan(.4)
+    distance = 1.
+    for x in (low[0]-target[0], high[0]-target[0]):
+        for y in (low[1]-target[1], high[1]-target[1]):
+            for z in (low[2]-target[2], high[2]-target[2]):
+                across = (x*dy-y*dx) / horizontal
+                up = z*horizontal - dz*(x*dx+y*dy)/horizontal
+                fit = max(abs(across)/(1.6*tangent), abs(up)/tangent)
+                distance = max(distance, x*dx+y*dy+z*dz+1.12*fit)
+    return [target[i] + distance*d for i, d in enumerate((dx, dy, dz))]
 
 
 def _triangles(faces):
@@ -612,12 +763,18 @@ def build_in_blender(scene):
             if spec['kind'] == 'sun':
                 _aim(holder, scene['centre'])
         camera = bpy.data.cameras.new('Camera')
+        camera.sensor_fit = 'VERTICAL'
+        camera.lens = 24.0 / (2.0 * math.tan(0.4))
+        camera.sensor_height = 24.0
         camera.clip_end = max(1000.0, scene['reach'] * 20.0)
         holder = bpy.data.objects.new('Camera', camera)
         holder.location = scene['camera']['at']
         target.collection.objects.link(holder)
         _aim(holder, scene['camera']['look_at'])
         target.camera = holder
+        if hasattr(target, 'render'):
+            target.render.resolution_x, target.render.resolution_y = 960, 600
+            target.render.resolution_percentage = 100
         world = bpy.data.worlds.new('World')
         target.world = world
         sky = linear_rgb(scene['background'])
@@ -769,19 +926,49 @@ def _clip_near(points, near):
     return result
 
 
-def render_preview(scene, size=(960, 600)):
-    """Draw the scene with Pillow (already an app dependency) and return a PIL image.
+def _draw_triangle(points, colour, pixels, depths, width, height):
+    """Scan-convert pixel centres and interpolate reciprocal camera depth."""
+    edges = []
+    for a, b in zip(points, (points[1], points[2], points[0])):
+        if a[1] > b[1]:
+            a, b = b, a
+        size = b[1] - a[1]
+        if size:
+            edges.append((a, b[1], (b[0]-a[0])/size, (b[2]-a[2])/size))
+    first = max(0, math.ceil(min(p[1] for p in points)-.5))
+    stop = min(height, math.ceil(max(p[1] for p in points)-.5))
+    for y in range(first, stop):
+        scan = y + .5
+        hits = [(a[0]+(scan-a[1])*sx, a[2]+(scan-a[1])*sz) for a, end, sx, sz in edges if a[1] <= scan < end]
+        if len(hits) != 2:
+            continue
+        (left, near_left), (right, near_right) = sorted(hits)
+        start_x, stop_x = max(0, math.ceil(left-.5)), min(width, math.ceil(right-.5))
+        if start_x >= stop_x:
+            continue
+        delta = (near_right-near_left)/(right-left)
+        depth = near_left + (start_x+.5-left)*delta
+        index = y*width + start_x
+        for x in range(start_x, stop_x):
+            if depth > depths[index]:
+                depths[index] = depth
+                pixels[x, y] = colour
+            depth += delta
+            index += 1
 
-    A painter's-order sketch for the chat and Evidence panel, not a render:
-    faces are flat shaded and sorted by distance.
-    """
-    from PIL import Image, ImageDraw
+
+def render_preview(scene, size=(960, 600)):
+    """Render a material-shaded preview with near-plane clipping and per-pixel depth."""
+    from array import array
+    from PIL import Image
     width, height = size
     eye, target = scene['camera']['at'], scene['camera']['look_at']
     forward = [target[axis] - eye[axis] for axis in range(3)]
     length = math.sqrt(sum(part * part for part in forward)) or 1.0
     forward = [part / length for part in forward]
     right = [forward[1], -forward[0], 0.0]
+    if math.hypot(right[0], right[1]) < 1e-8:
+        right = [1., 0., 0.]
     length = math.sqrt(sum(part * part for part in right)) or 1.0
     right = [part / length for part in right]
     up = [right[1] * forward[2] - right[2] * forward[1], right[2] * forward[0] - right[0] * forward[2],
@@ -794,27 +981,14 @@ def render_preview(scene, size=(960, 600)):
     focal = 0.5 * height / math.tan(0.4)
     near = max(0.05, scene['reach'] / 400.0)
     sky = scene['background']
-    drawn = []
+    image = Image.new('RGB', size, tuple(int(round(part * 255)) for part in sky))
+    pixels = image.load()
+    depths = array('d', [0.0]) * (width * height)
     for mesh in build_meshes(scene):  # noqa: F821
         material = scene['materials'][mesh['material']]
         glow = min(0.9, material['glow'] / 5.0)
-        faces = []
         for face in mesh['faces']:
             corners = [mesh['vertices'][index] for index in face]
-            span = max(max(corner[axis] for corner in corners) - min(corner[axis] for corner in corners) for axis in range(3))
-            cuts = min(14, int(span / max(1.0, scene['reach'] * 0.3))) if len(corners) == 4 else 0
-            if cuts < 2:
-                faces.append(corners)
-                continue
-            a, b, c, d = corners
-            def at(u, v):
-                return tuple((a[axis] * (1 - u) + b[axis] * u) * (1 - v) + (d[axis] * (1 - u) + c[axis] * u) * v
-                             for axis in range(3))
-            for i in range(cuts):
-                for j in range(cuts):
-                    faces.append([at(i / cuts, j / cuts), at((i + 1) / cuts, j / cuts),
-                                  at((i + 1) / cuts, (j + 1) / cuts), at(i / cuts, (j + 1) / cuts)])
-        for corners in faces:
             normal = _normal(corners[0], corners[1], corners[2])
             centre = [sum(corner[axis] for corner in corners) / len(corners) for axis in range(3)]
             if sum(normal[axis] * (eye[axis] - centre[axis]) for axis in range(3)) < 0:
@@ -830,18 +1004,22 @@ def render_preview(scene, size=(960, 600)):
                 continue
             direct = max(0.0, sum(normal[axis] * toward[axis] for axis in range(3)))
             shade = 0.34 + 0.22 * (0.5 + 0.5 * normal[2]) + 0.7 * direct
+            sight = [e-c for e, c in zip(eye, centre)]
+            distance = math.hypot(*sight) or 1.
+            half = [v/distance+l for v, l in zip(sight, toward)]
+            length = math.hypot(*half) or 1.
+            specular = max(0., sum(a*b for a, b in zip(half, normal))/length) ** (4+64*(1-material['roughness']))
             depth = max(point[2] for point in view)
             haze = min(1.0, depth / (scene['reach'] * 9.0 + 1.0)) ** 2 * 0.6
             colour = []
             for channel in range(3):
                 value = material['color'][channel] * shade * (1.0 - glow) + min(1.0, material['color'][channel] * 1.12) * glow
+                value += specular * (.06 + .75*material['metallic']*material['color'][channel])
                 value = value * (1.0 - haze) + sky[channel] * haze
                 colour.append(int(max(0, min(255, round(value * 255)))))
-            drawn.append((depth, [(width / 2 + focal * x / z, height / 2 - focal * y / z) for x, y, z in view], tuple(colour)))
-    image = Image.new('RGB', size, tuple(int(round(part * 255)) for part in sky))
-    canvas = ImageDraw.Draw(image)
-    for _, points, colour in sorted(drawn, key=lambda item: -item[0]):
-        canvas.polygon(points, fill=colour)
+            projected = [(width/2 + focal*x/z, height/2 - focal*y/z, 1/z) for x, y, z in view]
+            for i in range(1, len(projected)-1):
+                _draw_triangle((projected[0], projected[i], projected[i+1]), tuple(colour), pixels, depths, width, height)
     return image
 
 
@@ -852,6 +1030,7 @@ SCENE_FORMAT = {
     'properties': {
         'title': {'type': 'string'},
         'background': {'type': 'string'},
+        'up_axis': {'type': 'string', 'enum': ['Z', 'Y']},
         'objects': {'type': 'array', 'minItems': 4, 'maxItems': 80, 'items': {
             'type': 'object',
             'properties': {
@@ -861,7 +1040,12 @@ SCENE_FORMAT = {
                 'size': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 3, 'maxItems': 3},
                 'radius': {'type': 'number'}, 'height': {'type': 'number'}, 'tube': {'type': 'number'},
                 'color': {'type': 'string'}, 'glow': {'type': 'number'},
+                'metallic': {'type': 'number'}, 'roughness': {'type': 'number'}, 'top': {'type': 'number'},
+                'scale': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 3, 'maxItems': 3},
                 'rotate': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 3, 'maxItems': 3},
+                'repeat': {'type': 'object', 'properties': {'count': {'type': 'integer'},
+                    'step': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 3, 'maxItems': 3}},
+                    'required': ['count', 'step']},
                 'ring': {'type': 'object', 'properties': {'count': {'type': 'integer'}, 'radius': {'type': 'number'}},
                          'required': ['count', 'radius']},
                 'scatter': {'type': 'object', 'properties': {
@@ -869,7 +1053,7 @@ SCENE_FORMAT = {
                                                            'minItems': 2, 'maxItems': 2}},
                     'required': ['count', 'area']},
             },
-            'required': ['shape', 'at', 'color'],
+            'required': ['name', 'shape', 'at', 'color'],
         }},
     },
     'required': ['title', 'background', 'objects'],
@@ -878,13 +1062,20 @@ SCENE_FORMAT = {
 SCENE_PROMPT = (
     'Design the requested 3D scene as data instead of code. Return one JSON object with title, background '
     '(a hex colour) and objects: a list of 15 to 60 simple shapes. Each object has shape (box, sphere, cylinder, '
-    'cone, torus, pyramid, crystal, gem or plane), a name identifying what part of the requested subject it depicts, '
+    'cone, torus, pyramid, crystal, gem, plane, arch or leaf), a name identifying what part of the requested subject it depicts, '
     'at [x, y, z] for its centre in metres (z is up, the ground is '
     'z = 0), and color (hex). Give box, pyramid and plane a size [x, y, z]; give round shapes a radius and, for '
     'cylinder, cone and crystal, a height; give torus a radius and tube. Optional: rotate [x, y, z] in degrees, '
     'glow (1 to 10) for lamps and lights, ring {"count", "radius"} to copy an object around a circle, and scatter '
     '{"count", "area": [x, y]} to copy it at random places. Compose a recognisable scene with a ground, a clear '
-    'subject, supporting detail and strong colours. The app builds the geometry, lighting and camera from this.')
+    'subject, supporting detail and strong colours. Declare up_axis as Z for Blender, or Y if the second '
+    'coordinate is your height. Use that same height axis for platforms, roofs, trunks and crowns. '
+    'Build the main silhouette first, then supporting structure, '
+    'smaller details and the surroundings. For metal use metallic and roughness (both 0 to 1). Use top for '
+    'a tapered cone, scale [x,y,z] for elongated forms and repeat {"count", "step":[x,y,z]} for regular '
+    'details such as steps. Use arch with size [width,depth,height] for a doorway or arcade, and leaf with '
+    'size [width,length,bend] for a curved frond. Layer architectural trim and jungle foliage at different '
+    'scales when the brief calls for them. Keep a clear view toward the subject. The app frames and lights the scene.')
 
 
 def _shape(shape, at, colour, **fields):
@@ -1147,7 +1338,14 @@ _OPEN_WORDS = set(
 def named_scene_subject(request):
     """Keep the main noun phrase ahead of setting or style qualifiers."""
     request = _REALISM.sub(' ', _MODEL_QUALIFIERS.sub(' ', request))
-    match = re.search(r'\b(?:of|depicting|showing)\s+(.+)', request, re.I)
+    match = re.search(r'\b(?:design|model|scene|sculpture|artwork)\s+(?:of|depicting|showing)\s+(.+)', request, re.I)
+    if not match:
+        match = re.search(r'\b(?:make|create|build|design)\s+(?:me\s+)?(?:an?\s+|the\s+)?'
+                          r'([^,;.!?\n]{1,70}?)\s+3d\s+(?:design|model|scene)\b', request, re.I)
+        if match and not any(w not in _OPEN_WORDS for w in re.findall(r'[\w-]+', match[1].lower())):
+            match = None
+    if not match:
+        match = re.search(r'\b(?<!made )(?<!out )(?:of|depicting|showing)\s+(.+)', request, re.I)
     if not match:
         match = re.search(r'\bblender[ -]+(?:design|scene|model|sculpture|artwork)\s+(.+)', request, re.I)
         if not match:

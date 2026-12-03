@@ -142,6 +142,72 @@ class SceneKitTests(unittest.TestCase):
         self.assertEqual(image.size, (320, 200))
         self.assertGreater(len(image.convert('RGB').getcolors(1 << 20) or ()), 20)
 
+    def test_intersecting_surfaces_have_order_independent_pixel_visibility(self):
+        from PIL import Image
+        near_left = ((0, 0, 1.), (18, 0, .1), (0, 18, 1.))
+        middle = ((0, 0, .5), (18, 0, .5), (0, 18, .5))
+        layers = [(near_left, 'red'), (middle, 'green')]
+        for order in (layers, reversed(layers)):
+            image = Image.new('RGB', (20, 20))
+            depth = [0.] * 400
+            for triangle, name in order:
+                color = (255, 0, 0) if name == 'red' else (0, 255, 0)
+                kit._draw_triangle(triangle, color, image.load(), depth, 20, 20)
+            self.assertEqual(image.getpixel((2, 2)), (255, 0, 0))
+            self.assertEqual(image.getpixel((13, 2)), (0, 255, 0))
+
+    def test_large_ground_does_not_push_the_default_camera_away_from_the_subject(self):
+        scene = kit.normalize_scene({'objects': [
+            {'shape': 'plane', 'size': [1000, 1000, 0], 'at': [0, 0, 0]},
+            {'shape': 'box', 'size': [4, 3, 3], 'at': [4, 0, 1.5]}]})
+        self.assertEqual(scene['camera']['look_at'], [4., 0., 1.5])
+        self.assertLess(max(abs(x) for x in scene['camera']['at']), 15)
+
+    def test_model_axis_conversion_requires_independent_geometric_evidence(self):
+        slab = {'name': 'Temple platform', 'shape': 'box', 'at': [0, .5, 0], 'size': [14, 1, 12]}
+        parts = [slab]
+        for n, x in enumerate((-3, 5)):
+            parts.append({'name': f'Tree trunk {n}', 'shape': 'cylinder', 'at': [x, 2, -4], 'height': 4})
+            parts.append({'name': f'Tree canopy {n}', 'shape': 'sphere', 'at': [x, 6, -4], 'radius': 2})
+        scene = kit.normalize_scene({'objects': parts})
+        self.assertIn('Detected Y-up', scene['axis_note'])
+        self.assertEqual(scene['objects'][0]['params']['size'], [14, 12, 1])
+        self.assertEqual(scene['objects'][2]['at'], [-3, 4, 6])
+        self.assertNotIn('axis_note', kit.normalize_scene({'objects': [slab]}))
+        self.assertNotIn('axis_note', kit.normalize_scene({'up_axis': 'Z', 'objects': [
+            {'name': 'Temple platform', 'shape': 'box', 'size': [14, 12, 1], 'at': [0, 0, .5]},
+            {'name': 'Spire', 'shape': 'cone', 'at': [0, 0, 6]}]}))
+
+    def test_declared_y_up_preserves_compound_rotations_lights_and_camera(self):
+        angle = [30, 40, 50]
+        def convert(v):
+            return (v[0], -v[2], v[1])
+        point = (1., 2., 3.)
+        scene = kit.normalize_scene({'up_axis': 'Y', 'objects': [
+            {'shape': 'box', 'size': [2, 3, 4], 'at': [0, 0, 0], 'rotate': angle}],
+            'camera': {'at': [1, 6, 3], 'look_at': [0, 2, 0]},
+            'lights': [{'type': 'point', 'at': [3, 4, 5]}]})
+        before = kit.place([point], [1, 1, 1], angle, [0, 0, 0])[0]
+        after = kit.place([convert(point)], [1, 1, 1], scene['objects'][0]['rotate'], [0, 0, 0])[0]
+        for a, b in zip(convert(before), after):
+            self.assertAlmostEqual(a, b, places=6)
+        self.assertEqual(scene['camera']['at'], [1, -3, 6])
+        self.assertEqual(scene['lights'][0]['at'], [3, -5, 4])
+
+    def test_arch_and_leaf_are_closed_outward_meshes_at_each_detail_level(self):
+        from collections import Counter
+        for shape in ('arch', 'leaf'):
+            for detail in (.38, .7, 1.):
+                vertices, faces = kit.mesh_for(shape, {'size': [4, 2, 5]}, detail)
+                triangles = list(kit._triangles(faces))
+                self.assertEqual(len(triangles), kit._triangle_estimate(shape, detail))
+                edges = Counter(tuple(sorted((a, b))) for face in faces for a, b in zip(face, face[1:]+face[:1]))
+                self.assertEqual(set(edges.values()), {2})
+                volume = sum(vertices[a][i] * (vertices[b][(i+1)%3]*vertices[c][(i+2)%3]
+                             - vertices[b][(i+2)%3]*vertices[c][(i+1)%3])
+                             for a, b, c in triangles for i in range(3))/6
+                self.assertGreater(volume, 0)
+
     def test_built_in_designs_fit_the_request_and_their_limits(self):
         cases = {'winter scene in nottingham with snow': 'winter', 'a glowing magic portal': 'portal',
                  'neon cyberpunk city at night': 'city', 'tropical island with palm trees': 'island',

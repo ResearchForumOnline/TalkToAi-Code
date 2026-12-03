@@ -118,6 +118,22 @@ class ChatUITests(unittest.TestCase):
         self.w.prompt.setPlainText(text)
         QTest.keyClick(self.w.prompt, Qt.Key_Return)
 
+    def test_run_log_is_visible_saved_and_scoped_to_the_conversation(self):
+        w = self.w
+        w.begin_local_run('Check an example scene')
+        w.handle_event('status', 'Checking requested materials')
+        w.handle_event('status', 'Checking requested materials')
+        w.handle_event('finished', None)
+        QTest.mouseClick(w.run_log_button, Qt.LeftButton)
+        self.assertIs(w.right.currentWidget(), w.run_log_view)
+        self.assertEqual(w.run_log_view.toPlainText().count('Checking requested materials'), 1)
+        saved_id = w.task['id']
+        w.new_task()
+        self.assertEqual(w.run_log_view.toPlainText(), '')
+        reopened = self.make_window()
+        reopened.select_task_by_id(saved_id)
+        self.assertIn('Checking requested materials', reopened.run_log_view.toPlainText())
+
     def test_fresh_chat_and_saved_route_survive_restart(self):
         w = self.w
         self.assertEqual(w.workspace, 'chat')

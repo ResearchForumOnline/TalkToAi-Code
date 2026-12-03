@@ -78,18 +78,22 @@ class ActivityFeed:
     def begin(self, text='Starting…'):
         self.busy = True
         self.actions = 0
+        self.entries.clear()
+        self.tool_running = False
         self._set(text)
 
     def tool(self, name, args=None):
         self.actions += 1
+        self.tool_running = True
         self._set(describe_tool(name, args))
 
     def status(self, text):
         # Status lines are shown when no tool is running, so a long command stays visible.
-        if self.busy and text and (self.current is None or not self.current.startswith(('Running', 'Building', 'Installing'))):
+        if self.busy and text and (not self.tool_running or not self.current.startswith(('Running', 'Building', 'Installing'))):
             self._set(_short(text))
 
     def result(self, text=''):
+        self.tool_running = False
         if self.current and isinstance(text, str):
             failed = text.startswith('Exit ') and not text.startswith('Exit 0')
             if failed or text.startswith(('Tool error', 'Error')):
@@ -113,7 +117,7 @@ class ActivityFeed:
             return 'Working…' if self.busy else ''
         if not self.busy:
             return self.current
-        seconds = int(self.clock() - (self.started or self.clock()))
+        seconds = int(self.clock() - (self.started if self.started is not None else self.clock()))
         return self.current + (f' · {seconds // 60}m {seconds % 60:02d}s' if seconds >= 60 else f' · {seconds}s' if seconds >= 3 else '')
 
     def history(self, count=12):

@@ -3,16 +3,49 @@ import io
 import json
 import re
 import uuid
+from pathlib import Path
 
 import scene_kit
 from workspace_outputs import register_output
 
 
+def saved_scene_locations(tools, brief, history, artifacts=()):
+    """Resolve the last delivery in this project. Older receipts only listed their primary file."""
+    record = next((m for m in reversed(history) if m.get('role') == 'assistant'
+                   and isinstance(m.get('scene_delivery'), dict)
+                   and m['scene_delivery'].get('brief') == brief
+                   and m['scene_delivery'].get('project') == str(tools.root)), None)
+    if not record:
+        return 'There is no saved scene receipt for this request in the selected project.'
+    receipt = record['scene_delivery']
+    files = list(receipt.get('files') or [receipt])
+    if 'files' not in receipt:
+        # Match legacy companion files against both the controller's delivery and Evidence.
+        for item in artifacts:
+            if not isinstance(item, dict) or not isinstance(item.get('artifact'), str):
+                continue
+            path = Path(item['artifact'])
+            if path.parent == tools.root and f'**{path.name}**' in record.get('content', ''):
+                files.append({'name': path.name, 'sha256': item.get('sha256')})
+    seen, lines = set(), []
+    for file in files:
+        name = file.get('name') if isinstance(file, dict) else None
+        if not isinstance(name, str) or Path(name).name != name or name in seen:
+            continue
+        seen.add(name)
+        try:
+            actual = json.loads(register_output(tools, name))
+        except (OSError, ValueError):
+            lines.append(f'{name} (unavailable in the recorded project)')
+            continue
+        label = '' if actual['sha256'] == file.get('sha256') else ' (changed since the scene was saved)'
+        lines.append(actual['artifact'] + label)
+    fence = chr(96) * max(3, 1 + max((len(m[0]) for line in lines for m in re.finditer(r'\x60+', line)), default=0))
+    return 'Last saved scene files\n\n' + fence + 'text\n' + '\n'.join(lines) + '\n' + fence
+
+
 def requests_local_generator(brief):
-    if re.search(r"\b(?:offline|without (?:an? |the )?(?:llm|model|api)|no (?:llm|model|api)|built[- ]in generator)\b", brief, re.I):
-        return True
-    return bool(re.search(r'\b(?:quick|fast)\b', brief, re.I)
-                and re.search(r'\b(?:your choice|of your choosing|anything you (?:want|like))\b', brief, re.I))
+    return bool(re.search(r"\b(?:offline|without (?:an? |the )?(?:llm|model|api)|no (?:llm|model|api)|built[- ]in generator)\b", brief, re.I))
 
 
 def local_design(brief):
@@ -64,9 +97,10 @@ def build_scene_files(tools, design, blender, emit):
         raise
     except (ImportError, OSError, ValueError) as exc:
         emit('status', 'Preview picture skipped: ' + str(exc)[:120])
-    evidence = {'status': 'passed', 'summary': verified}
+    evidence = {'status': 'passed', 'summary': verified, 'files': []}
     for name, kind, title in files:
         artifact = json.loads(register_output(tools, name, title))
+        evidence['files'].append({'name': name, 'sha256': artifact['sha256']})
         if name == files[0][0]:
             evidence['primary_output'] = {'name': name, 'sha256': artifact['sha256']}
         artifact['type'] = kind
