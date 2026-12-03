@@ -232,7 +232,7 @@ def build_linux(destination, work, release):
         launcher.chmod(0o755)
         image = destination / f'TalkToAi-Code-{release}-{platform.machine()}.AppImage'
         run([tool, appdir, image], env=dict(os.environ, ARCH=platform.machine()))
-        if os.environ.get('CI') == 'true' and shutil.which('docker'):
+        if os.environ.get('CI') == 'true':
             run(['bash', ROOT / 'scripts/check-appimage-offline.sh', image])
         made.append(image)
     return made
