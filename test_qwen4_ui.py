@@ -10,11 +10,29 @@ import model_library_dialog as ui
 import studio
 import test_chat_ui
 import test_model_library_dialog
-from providers import ProviderProfile, forget_session_api_key, store_api_key
+from providers import ProviderProfile, configure_request, forget_session_api_key, store_api_key
 from qwen4_runtime import QWEN4_FILES, QWEN4_MODEL, QWEN4_REPO, QWEN4_REVISION
 
 
 class Qwen4UITests(unittest.TestCase):
+    def test_native_progress_reports_real_processed_and_cached_token_counts(self):
+        from provider_stream import _prompt_progress
+        self.assertEqual(_prompt_progress({'prompt_progress':{'total':640,'processed':420,'cache':390}}),
+                         'Reading the conversation · 420 / 640 input tokens · 390 reused')
+        self.assertEqual(_prompt_progress({'prompt_progress':{'total':20,'processed':21,'cache':0}}), '')
+
+    def test_real_gguf_template_supports_only_off_low_high_and_xhigh(self):
+        profile = ProviderProfile('Qwen4', 'http://127.0.0.1:18291/v1', QWEN4_MODEL, engine='llama.cpp',
+                                  cost_tier='self_hosted')
+        for options, expected in [({}, 'high'), ({'reasoning_effort':'medium'}, 'low'),
+                                  ({'reasoning_effort':'max'}, 'xhigh'), ({'reasoning_effort':'off'}, 'off'),
+                                  ({'reasoning_effort':'xhigh','reasoning_ceiling':'medium'}, 'low')]:
+            with self.subTest(options=options):
+                request = configure_request(profile, {}, options)
+                self.assertEqual(request['chat_template_kwargs']['reasoning_effort'], expected)
+                if expected == 'off':
+                    self.assertIs(request['chat_template_kwargs']['enable_thinking'], False)
+
     def test_preset_verifies_selected_root_then_selects_large_without_ollama(self):
         case = test_model_library_dialog.ModelDialogTests()
         case.setUpClass()

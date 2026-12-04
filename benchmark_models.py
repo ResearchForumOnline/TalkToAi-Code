@@ -52,7 +52,10 @@ def compare_routes(config, cancel, emit=lambda *_: None, timeout_seconds=240, *,
             break
         model = str(config.get(key, ''))
         native = route == 'local_large' and model == QWEN4_MODEL
-        installed = (model if native_profile else '') if native else matching_model(inventory(port), model)
+        if native:
+            installed = model if native_profile is not None else None
+        else:
+            installed = matching_model(inventory(port), model)
         entry = {'route': route, 'model': model, 'num_ctx': 4096, 'fixtures': [],
                  'quality_pass': False, 'agent_pass': False, 'success': False}
         results.append(entry)
@@ -123,6 +126,8 @@ def compare_routes(config, cancel, emit=lambda *_: None, timeout_seconds=240, *,
                     passed = passed and fn.get('name') == 'set_player_name' and args == {'name': 'Alex'}
                 elapsed = time.monotonic() - started
                 tokens = (stats.get('api_usage') or {}).get('completion_tokens', 0) if native else stats.get('eval_count', 0)
+                if type(tokens) is not int or tokens < 0:
+                    tokens = 0
                 seconds = elapsed if native else stats.get('eval_duration', 0) / 1e9
                 entry['fixtures'].append({'kind': kind, 'passed': bool(passed),
                     'elapsed_seconds': round(elapsed, 3),

@@ -495,10 +495,12 @@ def _http_stream(url,payload,cancel):
 def stream_chat(url,payload,cancel,*,local_only=False):
     """Keep UI cancellation responsive even while Windows connect/recv is blocked."""
     provider = ACTIVE_PROVIDER
-    if local_only and provider is not None:
+    native_local = False
+    if provider is not None and getattr(provider, 'engine', '') == 'llama.cpp':
         from qwen4_runtime import owns_local_profile
-        if not owns_local_profile(provider, url, payload.get('model')):
-            provider = None
+        native_local = owns_local_profile(provider, url, payload.get('model'))
+    if local_only and not native_local:
+        provider = None
     profiles = () if local_only else ACTIVE_PROVIDER_POOL
     if provider is None and any('_openai_response' in m for m in payload.get('messages',[])):
         payload=dict(payload,messages=[{k:v for k,v in m.items() if k!='_openai_response'} for m in payload['messages']])
@@ -510,6 +512,8 @@ def stream_chat(url,payload,cancel,*,local_only=False):
         try:
             from api_router import DEFAULT_ROUTER
             for data in (DEFAULT_ROUTER.stream(provider,profiles,payload,cancel,_provider_stream) if provider else _http_stream(url,payload,cancel)):
+                if native_local and data.get('_provider_route'):
+                    data = dict(data, _provider_route=dict(data['_provider_route'], native_local=True))
                 if cancel.is_set():break
                 events.put(('data',data))
         except Exception as exc:events.put(('error',exc))
@@ -2674,7 +2678,8 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                     continue
                 if data.get('_provider_route'):
                     route=data['_provider_route']
-                    emit('status','Using API '+route['label']+' · '+route['model']+(' · fallback selected' if route['fallback'] else ''))
+                    prefix = 'Using local model ' if route.get('native_local') else 'Using API '
+                    emit('status',prefix+route['label']+' · '+route['model']+(' · fallback selected' if route['fallback'] else ''))
                     emit('api_route',route)
                     continue
                 if data.get('_provider_switch'):
@@ -2686,6 +2691,9 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                     goal_checkpoint('stopped',step)
                     emit('status', 'Stopped')
                     return
+                if data.get('_local_prompt_progress'):
+                    emit('status', data['_local_prompt_progress'])
+                    continue
                 if data.get('_heartbeat'):
                     emit('model_wait',{'step':step+1,'elapsed_seconds':round(time.monotonic()-started,1),
                                        'silent_seconds':data['silent_seconds'],

@@ -43,7 +43,7 @@ class ModelLibraryDialog(QDialog):
     def __init__(self, parent, root, select_model, model_removed, diagnose, compare, use_api, *,
                  configured_models=None, keep_alive=None, inventory_changed=None, tune=None,
                  inkling=None, inkling_removed=None, inkling_acceleration='auto', inkling_model=None, media_state=None,
-                 qwen4=None):
+                 qwen4=None, qwen4_root=None):
         super().__init__(parent)
         self.root = Path(root)
         self.reply_history_dir = self.root / '.reply-checks-v1'
@@ -53,6 +53,7 @@ class ModelLibraryDialog(QDialog):
         self.inventory_changed = inventory_changed
         self.inkling = inkling
         self.qwen4 = qwen4
+        self.qwen4_root = Path(qwen4_root) if qwen4_root and qwen4_weights(qwen4_root) else self.root
         self.inkling_removed = inkling_removed
         self.inkling_acceleration = inkling_acceleration
         self.inkling_model = inkling_model if isinstance(inkling_model, str) else None
@@ -93,13 +94,19 @@ class ModelLibraryDialog(QDialog):
         self._preset(recommended, 'Install OpenZero 1.7B', '1.1 GB Q4 for Local',
                      DEFAULT_LOCAL_MODEL, 'local')
         qwen4_row = QHBoxLayout()
-        self.qwen4_button = QPushButton('Use installed '+QWEN4_LABEL if qwen4_weights(self.root) else 'Install '+QWEN4_LABEL)
+        self.qwen4_button = QPushButton('Use installed '+QWEN4_LABEL if qwen4_weights(self.qwen4_root) else 'Install '+QWEN4_LABEL)
         self.qwen4_button.setObjectName('accent')
         self.qwen4_button.clicked.connect(self._setup_qwen4)
         qwen4_row.addWidget(self.qwen4_button)
         qwen4_row.addWidget(self._text(f'Default for Local large · 29.8 GB. Two verified GGUF files and llama.cpp. '
-                                       f'Saved to {display_path(self.root)}.'), 1)
+                                       f'Saved to {display_path(self.qwen4_root)}.'), 1)
         recommended.addLayout(qwen4_row)
+        if self.qwen4_root!=self.root:
+            copy_here=QPushButton('Install Qwen4 in the selected download folder')
+            copy_here.setToolTip(str(self.root))
+            copy_here.clicked.connect(lambda:self._setup_qwen4(folder=self.root))
+            self.presets.append(copy_here)
+            recommended.addWidget(copy_here)
         self._preset(recommended, 'Install Qwen3.6 35B A3B', 'Previous large model · about 23 GB Q4 in Ollama.',
                      QWEN_LOCAL_MODEL, 'local_large')
         self.ternary_buttons = []
@@ -613,7 +620,7 @@ class ModelLibraryDialog(QDialog):
                       f'Unfinished downloads: {format_size(sum(file.size for file in self.partials))}.')
             self._set_status(label + detail + (' Showing a partial inventory.' if capped else ''))
             if action == 'removed_export':
-                self.qwen4_button.setText(('Use installed ' if qwen4_weights(self.root) else 'Install ') + QWEN4_LABEL)
+                self.qwen4_button.setText(('Use installed ' if qwen4_weights(self.qwen4_root) else 'Install ') + QWEN4_LABEL)
             if action == 'removed_export' and self.inkling_removed:
                 try:
                     self.inkling_removed()
@@ -650,9 +657,9 @@ class ModelLibraryDialog(QDialog):
         name = name or ('Qwen3.6 35B A3B' if route == 'local_large' else 'OpenZero 1.7B')
         self._start(f'Preparing {name} · checking Ollama…', work)
 
-    def _setup_qwen4(self):
+    def _setup_qwen4(self, checked=False, *, folder=None):
         def work(cancel, notify):
-            return 'qwen4', prepare_qwen4(self.root, cancel, notify)
+            return 'qwen4', prepare_qwen4(folder or self.qwen4_root, cancel, notify)
         self._start('Preparing Qwen4 and its llama.cpp runtime…', work)
 
     def _save_preset(self, repo, commit, file):

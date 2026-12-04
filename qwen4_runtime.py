@@ -245,7 +245,7 @@ def _command(executable, weights, port, cpu):
     args = [str(executable), '-m', str(weights), '--alias', QWEN4_MODEL, '--host', '127.0.0.1',
             '--port', str(port), '--no-webui', '--no-slots', '--jinja', '--parallel', '1',
             '--ctx-size', str(QWEN4_CONTEXT), '-b', '256', '-ub', '128',
-            '--reasoning-effort', 'medium', '--no-warmup',
+            '--reasoning-effort', 'high', '--no-warmup', '--log-verbosity', '4',
             '--top-k', '20', '--top-p', '0.95', '--min-p', '0.0', '--temp', '1.0']
     # b12969 classifies per_layer_token_embd as an input-layer tensor, always on
     # the CPU. A manual override disables llama.cpp's automatic GPU fitting.
@@ -395,7 +395,8 @@ class Qwen4Runtime:
                                            profile=profile, route=route, ready=False)
         try:
             notify(f'Loading {QWEN4_LABEL} with llama.cpp {ENGINE_TAG}. The first load may take several minutes.', 0, 0)
-            deadline = time.monotonic() + 480
+            started = time.monotonic()
+            deadline, next_update = started + 480, started + 15
             while time.monotonic() < deadline:
                 check()
                 with self._guard:
@@ -420,6 +421,10 @@ class Qwen4Runtime:
                         with _profiles_lock:
                             _live_profiles[profile] = proc
                         return profile, route
+                if time.monotonic() >= next_update:
+                    seconds = int(time.monotonic() - started)
+                    notify(f'Loading {QWEN4_LABEL} · {seconds}s elapsed. Waiting for the local model server.', 0, 0)
+                    next_update = time.monotonic() + 15
                 cancel.wait(.25)
             raise TimeoutError('Qwen4 took too long to load. Free RAM or choose a smaller local model.')
         except BaseException:

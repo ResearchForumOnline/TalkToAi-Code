@@ -340,12 +340,15 @@ def configure_request(profile, request, options):
             request['reasoning_effort'] = effort
         # Leave sampling defaults alone: some reasoning models reject temperature.
     elif profile.engine == 'llama.cpp' and profile.model == QWEN4_MODEL and urlsplit(profile.base_url).hostname == '127.0.0.1':
-        effort = options.get('reasoning_effort', 'medium')
-        effort = {'minimal':'low', 'xhigh':'high', 'max':'high'}.get(effort, effort)
-        if effort not in ('off', 'low', 'medium', 'high'):
-            effort = 'medium'
-        ceiling = options.get('reasoning_ceiling')
-        levels = ('off', 'low', 'medium', 'high')
+        # This GGUF's embedded template rejects "medium". Its four effort
+        # strings differ from the levels offered by other compatible servers.
+        aliases = {'minimal':'low', 'medium':'low', 'max':'xhigh'}
+        effort = options.get('reasoning_effort', 'high')
+        effort = aliases.get(effort, effort)
+        levels = ('off', 'low', 'high', 'xhigh')
+        if effort not in levels:
+            effort = 'high'
+        ceiling = aliases.get(options.get('reasoning_ceiling'), options.get('reasoning_ceiling'))
         if ceiling in levels and levels.index(effort) > levels.index(ceiling):
             effort = ceiling
         request['chat_template_kwargs'] = {'reasoning_effort': effort}
@@ -358,6 +361,8 @@ def configure_request(profile, request, options):
         request['top_k'] = 20
         request['min_p'] = 0.0
         request['stream_options'] = {'include_usage': True}
+        request['return_progress'] = True
+        request['sse_ping_interval'] = 10
     elif profile.is_groq:
         request['max_completion_tokens']=profile.max_output_tokens
         request['temperature']=options.get('temperature',.1)

@@ -34,6 +34,19 @@ class ModelDialogTests(unittest.TestCase):
     def run_worker(self):
         self.threads.call_args.kwargs['target']()
 
+    def test_qwen4_reuses_previous_drive_when_new_downloads_move(self):
+        previous=self.root/'other-drive'
+        shard=previous/'model.gguf'
+        with patch.object(ui,'qwen4_weights',side_effect=lambda folder:shard if folder==previous else None):
+            dialog=ui.ModelLibraryDialog(None,self.root,self.selected,self.removed,Mock(),Mock(),Mock(),qwen4_root=previous)
+        self.addCleanup(dialog.close)
+        self.assertIn('Use installed',dialog.qwen4_button.text())
+        with patch.object(ui,'prepare_qwen4',return_value=shard) as prepare:
+            dialog.qwen4_button.click()
+            self.run_worker()
+        self.assertEqual(prepare.call_args.args[0],previous)
+        self.selected.assert_called_once_with(ui.QWEN4_MODEL,'local_large')
+
     def test_install_click_immediately_shows_status_then_explains_error(self):
         with patch.object(ui, 'require_model_runtime', side_effect=ConnectionError('Install Ollama using the official installer.')):
             self.dialog.presets[1].click()

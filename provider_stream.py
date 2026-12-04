@@ -7,6 +7,7 @@ import json
 import re
 import socket
 import threading
+import time
 from urllib.parse import urlsplit
 
 from api_router import ProviderHTTPError, ProviderPartialResponseError
@@ -338,6 +339,17 @@ def stream_provider(profile, payload, cancel, convert_messages):
                 request = revised
 
 
+def _prompt_progress(data):
+    progress = data.get('prompt_progress')
+    if not isinstance(progress, dict):
+        return ''
+    total, used, cached = (progress.get(k) for k in ('total','processed','cache'))
+    if any(type(n) is not int for n in (total, used, cached)) or not 0 <= cached <= used <= total or total == 0:
+        return ''
+    message = f'Reading the conversation · {used:,} / {total:,} input tokens'
+    return message + (f' · {cached:,} reused' if cached else '')
+
+
 def _stream_request(profile, request, show_reasoning, cancel, key, scope):
     parsed = urlsplit(profile.base_url)
     connection = http.client.HTTPSConnection if parsed.scheme == 'https' else http.client.HTTPConnection
@@ -384,6 +396,7 @@ def _stream_request(profile, request, show_reasoning, cancel, key, scope):
             raise ProviderHTTPError(response.status, response.getheader('Retry-After'), code,
                                     response.getheader('X-Request-ID'), parameter=parameter, replacement=replacement)
 
+        last_progress = 0.0
         for data in _wire_events(response):
             if cancel.is_set():
                 raise InterruptedError('Task stopped.')
@@ -393,6 +406,11 @@ def _stream_request(profile, request, show_reasoning, cancel, key, scope):
                 break
             if not isinstance(data, dict):
                 raise RuntimeError('API stream returned an invalid event.')
+            if managed_llama and request.get('return_progress') and time.monotonic() - last_progress >= 2:
+                progress = _prompt_progress(data)
+                if progress:
+                    last_progress = time.monotonic()
+                    yield {'_local_prompt_progress':progress}
             if data.get('error') or data.get('type') in ('error', 'response.failed'):
                 error = data.get('error') or (data.get('response') or {}).get('error') or data
                 code = error.get('code') if isinstance(error, dict) else None

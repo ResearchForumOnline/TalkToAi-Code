@@ -209,6 +209,9 @@ def conversational_reply(url, model, history, cancel, emit, performance, stream,
             for event in stream(url, payload, cancel):
                 if cancel.is_set():
                     raise InterruptedError()
+                if event.get('_local_prompt_progress'):
+                    emit('status', event['_local_prompt_progress'])
+                    continue
                 if event.get('_heartbeat'):
                     waiting(event['silent_seconds'])
                     continue

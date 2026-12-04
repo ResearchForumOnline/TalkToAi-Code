@@ -3175,6 +3175,10 @@ class Studio(QMainWindow):
             if step:self.observe_progress('Waiting for model',int(step.group(1)))
             elif str(data).lower().startswith(('retrying','repairing')):self.observe_progress('Retrying model response')
         elif kind=='api_route':
+            if data.get('native_local'):
+                self.status.setText(QWEN4_LABEL+' · local llama.cpp')
+                self.observe_progress('Using '+QWEN4_LABEL)
+                return
             if self.route.currentIndex() == MODEL_ROUTES.index('inkling'):
                 self.status.setText(self.route.currentText())
                 self.observe_progress('Using Inkling 2 Mini')
@@ -4023,7 +4027,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
                                   tune=lambda:self.start_local_tuning(preserve_draft=True),
                                   inkling=self.inkling_runtime, inkling_removed=self._on_inkling_download_removed,
                                   inkling_acceleration=self.inkling_acceleration(), inkling_model=self.config.get('inkling_model'),
-                                  media_state=STATE, qwen4=self.qwen4_runtime)
+                                  media_state=STATE, qwen4=self.qwen4_runtime, qwen4_root=self._qwen4_folder())
         try:
             if (calls or video) and dialog.media:
                 dialog.tabs.setCurrentIndex(next(i for i in range(dialog.tabs.count()) if dialog.tabs.tabText(i)=='Media'))
@@ -4040,7 +4044,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         with self.config_write_lock:
             changes = {model_setting:model,'preferred_route':route}
             if route == 'local_large' and model == QWEN4_MODEL:
-                changes['qwen4_model_root'] = str(self.model_download_folder())
+                changes['qwen4_model_root'] = str(self._qwen4_folder())
             if route == 'inkling':
                 changes['inkling_model_root'] = str(self.model_download_folder())
             original = {key:self.config.get(key) for key in changes}
