@@ -1,4 +1,6 @@
 """Match the pace of intact filmed frames to a local reply's actual audio clock."""
+from dataclasses import dataclass, replace
+from functools import lru_cache
 import json
 import math
 from pathlib import Path
@@ -6,36 +8,79 @@ from pathlib import Path
 from PySide6.QtGui import QImage
 
 
-def frame_sequence(track, openness, fps, start=None):
-    # Reflect at the ends of the footage so long replies don't jump across a cut.
-    loop = list(range(len(openness))) + list(range(len(openness) - 2, 0, -1))
+@dataclass(frozen=True)
+class FilmPlan:
+    cycle: int
+    start: int
+    steps: tuple
+
+    def sequence(self, start=None):
+        position = self.start if start is None else start % self.cycle
+        path = [position]
+        held = False
+        for row in self.steps:
+            choice = row[position]
+            step = (1 + (choice >> 2)) if held else (choice & 3)
+            position = (position + step) % self.cycle
+            path.append(position)
+            held = step == 0
+        return path
+
+
+def plan_frames(track, openness, fps):
+    if not track.frames or len(openness) < 2:
+        return None
+    # Reflect at the edge of the take. The actor can advance one or two
+    # frames, or hold one frame once. Neither teleports nor long freezes fit.
+    loop = tuple(openness) + tuple(openness[-2:0:-1])
     cycle = len(loop)
     count = math.ceil(len(track.frames) * (track.interval * fps))
-    if not count:
-        return []
-    widths = {'rest': 0., 'teeth': .4, 'wide': .65, 'round': .8, 'open': 1.}
+    widths = {'rest': .73, 'teeth': .69, 'wide': .94, 'round': .88, 'open': 1.}
     targets = []
     for tick in range(count):
-        shape, level = track.pose(tick / fps)
-        targets.append(widths.get(shape, .6) * level)
+        index = min(len(track.frames)-1, int((tick+.5)/(fps*track.interval)))
+        shape, level = track.frames[index]
+        energy = track.envelope[index] if track.envelope else level
+        targets.append(energy * widths.get(shape, .9))
 
-    def cost(position, tick, stride):
-        lookahead = min(12, count - tick)
-        error = 0.
-        for offset in range(lookahead):
-            idx = loop[(position + round(offset * stride / 4)) % cycle]
-            error += (targets[tick + offset] - openness[idx]) ** 2
-        return error / lookahead + .008 * abs(4 - stride)
+    # Work backwards through the actual phrase. Keep both the best next step
+    # and the best moving step, for use if the previous frame already held.
+    free = locked = [(value-targets[-1])**2 for value in loop]
+    rows = []
+    for target in reversed(targets[:-1]):
+        wrap = free + free[:2]
+        next_free = []
+        next_locked = []
+        row = bytearray(cycle)
+        for pos, value in enumerate(loop):
+            step, moving_cost = 1, wrap[pos+1]
+            if wrap[pos+2]+.055 < moving_cost:
+                step, moving_cost = 2, wrap[pos+2]+.055
+            hold_cost = locked[pos]+.055
+            hold = hold_cost < moving_cost
+            error = (value-target)**2
+            next_locked.append(error+moving_cost)
+            next_free.append(error+(hold_cost if hold else moving_cost))
+            row[pos] = (0 if hold else step) | ((step-1) << 2)
+        free, locked = next_free, next_locked
+        rows.append(bytes(row))
+    start = min(range(cycle), key=free.__getitem__)
+    return FilmPlan(cycle, start, tuple(reversed(rows)))
 
-    position = start if start is not None else min(range(len(openness)), key=lambda i: cost(i, 0, 4))
-    path = []
-    for tick in range(0, count, 4):
-        # Within each four-frame interval progress by three, four or five source
-        # frames. Even during a vowel change the actor's eyes and head keep moving.
-        stride = min((4, 3, 5), key=lambda step: cost(position, tick, step))
-        path.extend((position + round(i * stride / 4)) % cycle for i in range(min(4, count - tick)))
-        position += stride
-    return path
+
+@lru_cache(maxsize=1)
+def _bundled_index():
+    meta = json.loads((Path(__file__).parent/'assets/zero-avatar/speaking-frames.json').read_text(encoding='utf-8'))
+    return meta['openness'], float(meta['fps'])
+
+
+def prepare_film_track(track):
+    # Called on the voice worker before it tells the GUI the audio is ready.
+    try:
+        openness, fps = _bundled_index()
+        return replace(track, film_plan=plan_frames(track, openness, fps))
+    except (OSError, ValueError, TypeError, KeyError):
+        return track
 
 
 class RecordedSpeech:
@@ -66,8 +111,9 @@ class RecordedSpeech:
                 self.stopped = now
             self.path = ()
         elif self.openness:
-            self.path = frame_sequence(track, self.openness, self.fps,
-                                       self.cursor if now - self.stopped < .45 else None)
+            plan = track.film_plan or plan_frames(track, self.openness, self.fps)
+            start = self.cursor if now - self.stopped < .45 else None
+            self.path = plan.sequence(start) if plan else ()
             self.started = now
 
     def picture(self, now):

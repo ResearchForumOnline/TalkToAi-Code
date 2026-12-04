@@ -134,6 +134,8 @@ def speech_units(text):
 class SpeechTrack:
     frames: tuple
     interval: float
+    envelope: tuple = ()
+    film_plan: object = None
 
     def pose(self, seconds):
         index = int(max(0., seconds) / self.interval)
@@ -161,10 +163,12 @@ class SpeechTrack:
         voiced = max(1, sum(level > floor for level, _ in levels))
         units = speech_units(text)
         result = []
+        envelope = []
         position = 0
         for level, frequency in levels:
             if level <= floor:
                 result.append(('rest', 0.))
+                envelope.append(0.)
                 continue
             shape = units[min(len(units) - 1, position * len(units) // voiced)]
             if frequency > 2900:
@@ -172,4 +176,7 @@ class SpeechTrack:
             position += 1
             opening = min(1., (level / upper) ** .65)
             result.append((shape, opening if shape != 'rest' else 0.))
-        return cls(tuple(result), interval)
+            # Keep the measured energy even when the text estimate places a
+            # closed consonant here. A spelling estimate must not mute a vowel.
+            envelope.append(opening)
+        return cls(tuple(result), interval, tuple(envelope))

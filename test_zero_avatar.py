@@ -83,6 +83,23 @@ class ZeroAvatarTests(unittest.TestCase):
 
 
 class LivePersonTests(unittest.TestCase):
+    def test_film_matches_measured_pauses_without_freezing_or_jumping(self):
+        from recorded_speech import plan_frames
+        from person_audio import SpeechTrack
+        openness = (0., .12, .45, .8, 1., .85, .5, .15, 0., 0.)
+        energy = ((0.,) * 5 + (.9,) * 4 + (.25,) * 3) * 9
+        track = SpeechTrack((('open', 1.),) * len(energy), .04, energy)
+        plan = plan_frames(track, openness, 25)
+        path = plan.sequence()
+        loop = openness + openness[-2:0:-1]
+        held = [(b-a) % len(loop) for a,b in zip(path,path[1:])]
+        self.assertLessEqual(max(held), 2)
+        self.assertTrue(all(a or b for a,b in zip(held,held[1:])))
+        silent = [loop[p] for p,v in zip(path,energy) if v == 0.]
+        vowels = [loop[p] for p,v in zip(path,energy) if v == .9]
+        self.assertGreater(sum(vowels)/len(vowels)-sum(silent)/len(silent), .45)
+        self.assertEqual(plan.sequence(6)[0], 6)
+
     def test_speech_uses_whole_actor_frames_in_continuous_order(self):
         from person_audio import SpeechTrack
         from PySide6.QtGui import QImage

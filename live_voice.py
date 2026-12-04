@@ -182,6 +182,9 @@ class Renderer(threading.Thread):
                             if one.returncode:
                                 raise OSError('Piper could not render this phrase.')
                         track = SpeechTrack.from_wav(file, text)
+                        if self.owner.persona and not self.cancel.is_set():
+                            from recorded_speech import prepare_film_track
+                            track = prepare_film_track(track)
                         if not self.cancel.is_set():
                             self.owner.rendered.emit(self, identifier, (file, track))
                 finally:
