@@ -511,6 +511,12 @@ class LiveVoice(QObject):
             return
         if self.responding and self.headphones:
             self.interrupt(keep_mic=True)
+        if self.headphones:
+            # Recognition can return the interrupted audio tail with the fresh request.
+            text = re.sub(r'^\s*stop[\s,]+zero\b[\s,!.:;-]*','',text,flags=re.I).strip()
+            if not text:
+                QTimer.singleShot(0,self.listen)
+                return
         serial = self.serial
         def submit():
             if self.active and self.serial == serial:

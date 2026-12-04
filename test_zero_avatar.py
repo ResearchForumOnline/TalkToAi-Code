@@ -83,6 +83,35 @@ class ZeroAvatarTests(unittest.TestCase):
 
 
 class LivePersonTests(unittest.TestCase):
+    def test_recorded_mouth_tracks_the_audio_inside_the_face_bounds(self):
+        from unittest.mock import Mock
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QImage, QPainter
+        from person_stage import PersonStage
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            stage = PersonStage(Path(folder))
+            self.addCleanup(stage.close)
+            self.assertFalse(stage.recorded_mouths.isNull())
+            self.assertEqual(len(stage.recorded_index['boxes']), 250)
+            stage.track = Mock()
+            def render(shape, level):
+                stage.track.pose.return_value = (shape, level)
+                stage.aperture = level
+                image = QImage(960, 540, QImage.Format_ARGB32)
+                image.fill(0)
+                painter = QPainter(image)
+                try:
+                    stage._recorded_lips(painter, 1200, stage.last + .04)
+                finally:
+                    painter.end()
+                return image
+            closed, opened = render('rest', 0.), render('open', 1.)
+            bounds = QRect(*stage.recorded_index['boxes'][30])
+            self.assertNotEqual(closed.copy(bounds), opened.copy(bounds))
+            self.assertEqual(opened.pixel(bounds.left()-1, bounds.center().y()), 0)
+            stage.close()
+
     def test_windows_rgb_frame_survives_decoder_buffer_reuse(self):
         from unittest.mock import Mock, patch
         from PySide6.QtMultimedia import QVideoFrameFormat

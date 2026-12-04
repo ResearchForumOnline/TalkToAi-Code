@@ -198,7 +198,7 @@ class VoiceUITests(unittest.TestCase):
             live._partial(live.capture.sequence,'these purposes our in england')
             self.assertTrue(live.responding)
             live._partial(live.capture.sequence,'stop zero')
-            live._heard('change the subject')
+            live._heard('Stop Zero, change the subject')
             self.app.processEvents()
             self.assertFalse(live.responding)
             self.assertEqual(received,['change the subject'])

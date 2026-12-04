@@ -1,6 +1,8 @@
 """Live performance-video display. Speech follows playback time independently of the model."""
 import math
+import json
 import time
+from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter
@@ -37,6 +39,13 @@ class PersonStage(QWidget):
         self.motion=motion
         self.live_gpu=True
         self.original_speech=True
+        art = Path(__file__).resolve().parent/'assets'/'zero-avatar'
+        self.recorded_mouths = QImage(str(art/'speaking-mouths.webp'))
+        try:
+            self.recorded_index = json.loads((art/'speaking-mouths.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            self.recorded_index = {}
+        self.aperture = 0.
         self.mood,self.phase,self.label='neutral','ready','Ready to call'
         self.priority=False
         self.track=None
@@ -156,6 +165,8 @@ class PersonStage(QWidget):
 
     def playback(self,track):
         self.track,self.track_start=track,time.monotonic()
+        if track is None:
+            self.aperture = 0.
         self.neural.playback(track)
         self.word_text=''
 
@@ -176,6 +187,10 @@ class PersonStage(QWidget):
     def _lips(self,p,now):
         moving=self.deck.current
         if self.original_speech:
+            if (self.track and moving.key=='speaking' and moving.fresh
+                    and self.deck.path('speaking')==LIBRARY/'speaking.mp4'
+                    and self.recorded_index and not self.recorded_mouths.isNull()):
+                self._recorded_lips(p,moving.msec,now)
             return
         matrix=self.deck.face_matrix()
         if matrix is None or (self.track is None and (not self.word_text or now-self.word_at>.42)):
@@ -210,6 +225,28 @@ class PersonStage(QWidget):
                     if self.strength[name]>.012:
                         p.setOpacity(min(1.,self.strength[name]))
                         p.drawImage(MOUTH,bank[i][j])
+        p.restore()
+
+    def _recorded_lips(self,p,msec,now):
+        index = self.recorded_index
+        boxes = index['boxes']
+        frame = min(len(boxes)-1,max(0,round(msec*index['fps']/1000)))
+        if not boxes[frame]:
+            return
+        shape,level = self.track.pose(now-self.track_start)
+        target = level * {'rest':0.,'teeth':.38,'wide':.62,'round':.82,'open':1.}.get(shape,0.)
+        self.aperture += (1-math.exp(-24*max(0.,min(now-self.last,.12))))*(target-self.aperture)
+        position = max(0.,min(2.,2*self.aperture))
+        low = int(position)
+        tw,th = index['tile']
+        col = frame%index['columns']
+        row = 3*(frame//index['columns'])
+        dest = QRectF(*boxes[frame])
+        p.save()
+        p.drawImage(dest,self.recorded_mouths,QRectF(col*tw,(row+low)*th,tw,th))
+        if low<2 and position>low:
+            p.setOpacity(position-low)
+            p.drawImage(dest,self.recorded_mouths,QRectF(col*tw,(row+low+1)*th,tw,th))
         p.restore()
 
     def paintEvent(self,event):
