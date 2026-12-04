@@ -83,34 +83,25 @@ class ZeroAvatarTests(unittest.TestCase):
 
 
 class LivePersonTests(unittest.TestCase):
-    def test_recorded_mouth_tracks_the_audio_inside_the_face_bounds(self):
-        from unittest.mock import Mock
-        from PySide6.QtCore import QRect
-        from PySide6.QtGui import QImage, QPainter
-        from person_stage import PersonStage
-        app = QApplication.instance() or QApplication([])
-        with tempfile.TemporaryDirectory() as folder:
-            stage = PersonStage(Path(folder))
-            self.addCleanup(stage.close)
-            self.assertFalse(stage.recorded_mouths.isNull())
-            self.assertEqual(len(stage.recorded_index['boxes']), 250)
-            stage.track = Mock()
-            def render(shape, level):
-                stage.track.pose.return_value = (shape, level)
-                stage.aperture = level
-                image = QImage(960, 540, QImage.Format_ARGB32)
-                image.fill(0)
-                painter = QPainter(image)
-                try:
-                    stage._recorded_lips(painter, 1200, stage.last + .04)
-                finally:
-                    painter.end()
-                return image
-            closed, opened = render('rest', 0.), render('open', 1.)
-            bounds = QRect(*stage.recorded_index['boxes'][30])
-            self.assertNotEqual(closed.copy(bounds), opened.copy(bounds))
-            self.assertEqual(opened.pixel(bounds.left()-1, bounds.center().y()), 0)
-            stage.close()
+    def test_speech_uses_whole_actor_frames_in_continuous_order(self):
+        from person_audio import SpeechTrack
+        from PySide6.QtGui import QImage
+        from recorded_speech import RecordedSpeech
+        film = RecordedSpeech(ASSETS)
+        track = SpeechTrack((('open', 1.), ('wide', .6), ('rest', 0.)) * 170, .04)
+        film.playback(track, 0.)
+        self.assertEqual(len(film.path), len(track.frames))
+        self.assertEqual(len(film.openness), 250)
+        cycle = 2 * (len(film.openness) - 1)
+        self.assertTrue(all((b-a) % cycle <= 2 for a, b in zip(film.path, film.path[1:])))
+        self.assertGreater(len(set(film.path)), 200)
+        picture = film.picture(1.)
+        start, end = film.offsets[film.frame:film.frame+2]
+        self.assertEqual(picture.width(), 960)
+        self.assertEqual(picture.height(), 540)
+        self.assertEqual(picture, QImage.fromData(film.data[start:end], 'JPEG'))
+        film.playback(None, 1.1)
+        self.assertTrue(film.picture(1.2).isNull())
 
     def test_windows_rgb_frame_survives_decoder_buffer_reuse(self):
         from unittest.mock import Mock, patch
@@ -196,8 +187,10 @@ class LivePersonTests(unittest.TestCase):
         QTest.qWait(280)
         self.assertNotEqual(initial,stage.deck.idle.image)
         self.assertEqual(stage.perform(['wave','one']),['wave','one'])
-        wait_for(lambda: stage.deck.current.key=='wave')
-        stage.deck.performance.player.setPosition(9850)
+        player = stage.deck.performance.player
+        wait_for(lambda: stage.deck.current.key=='wave' and stage.deck.performance.fresh
+                 and player.isSeekable() and player.duration() > 0)
+        player.setPosition(max(0, player.duration() - 180))
         wait_for(lambda: stage.deck.current.key=='one')
         wait_for(lambda: stage.deck.performance.fresh and stage.deck.performance.msec<4000)
         self.assertFalse(stage.deck.current.image.isNull())
@@ -216,8 +209,14 @@ class LivePersonTests(unittest.TestCase):
         stage.interrupt()
         self.assertIs(stage.deck.current, stage.deck.idle)
         stage.status('speaking','Speaking')
-        from PySide6.QtMultimedia import QMediaPlayer
-        self.assertEqual(stage.deck.performance.player.loops(),QMediaPlayer.Infinite)
+        self.assertFalse(stage.deck.performance.key)
+        from person_audio import SpeechTrack
+        stage.playback(SpeechTrack((('wide', .6),) * 20, .04))
+        self.assertTrue(stage.film.path)
+        self.assertFalse(stage.deck.performance.key)
+        stage.status('waiting_audio','Preparing speech…')
+        stage.playback(None)
+        self.assertIs(stage.deck.current,stage.deck.idle)
         stage.hide()
         self.assertFalse(stage.timer.isActive())
 
@@ -358,6 +357,11 @@ class LivePersonTests(unittest.TestCase):
         self.assertTrue(gate.started and gate.complete)
         self.assertIn(voice*18,gate.samples)
         self.assertLess(len(gate.samples),len(raw))
+        soft = TurnGate(16000, 1, 'Int16')
+        soft.feed(quiet * 50)
+        soft.feed(struct.pack('<hh', 128, -128) * (soft.frame_bytes//4) * 18)
+        soft.feed(quiet * 50)
+        self.assertTrue(soft.started and soft.complete)
 
     def test_speech_track_follows_audio_pauses(self):
         import math, struct, wave

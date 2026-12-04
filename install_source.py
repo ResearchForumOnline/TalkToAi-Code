@@ -19,6 +19,14 @@ shutil.copy2(ROOT / 'assets/store/talktoai-code-icon-master.png', target / 'app-
 avatar_source = ROOT / 'assets' / 'zero-avatar'
 if avatar_source.is_dir():
     shutil.copytree(avatar_source, target / 'assets' / 'zero-avatar', dirs_exist_ok=True)
+video_source = ROOT / 'assets' / 'zero-video'
+if video_source.is_dir():
+    shutil.copytree(video_source, target / 'assets' / 'zero-video', dirs_exist_ok=True)
+for worker in ('person-video-worker.py', 'media-voice-worker.py'):
+    source = ROOT / 'scripts' / worker
+    if source.is_file():
+        (target / 'scripts').mkdir(exist_ok=True)
+        shutil.copy2(source, target / 'scripts' / worker)
 for relative in ('project.godot','main.gd','main.gd.uid','main.tscn','tests/score_test.gd'):
     source=ROOT/'samples'/'score-arena'/relative
     destination=target/'samples'/'score-arena'/relative

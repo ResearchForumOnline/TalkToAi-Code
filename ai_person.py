@@ -11,6 +11,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QSplitter, QTextBrowser, QVBoxLayout, QWidget, QFileDialog, QInputDialog, QMenu, QToolButton)
 from live_voice import LiveVoice
+from chat_intent import media_request, requests_new_blender_scene
 from model_library import DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL
 from qwen4_runtime import QWEN4_LABEL, QWEN4_MODEL
 from person_stage import MOODS, PersonStage
@@ -204,12 +205,13 @@ class PersonPage(QWidget):
     setup = Signal()
     setupVideo = Signal()
 
-    def __init__(self, state, parent=None, *, motion=True, native_profile=None, native_ready=None, native_release=None):
+    def __init__(self, state, parent=None, *, motion=True, native_profile=None, native_ready=None, native_release=None, create_in_studio=None):
         super().__init__(parent)
         self.state = Path(state)
         self.native_profile = native_profile
         self.native_ready = native_ready or (lambda:False)
         self.native_release = native_release
+        self.create_in_studio = create_in_studio
         self.file = self.state/'ai-person'/'conversation.json'
         self.history = []
         self.serial = 0
@@ -343,7 +345,7 @@ class PersonPage(QWidget):
 
     def _video_menu(self):
         self.video_menu.clear()
-        original=self.video_menu.addAction('Use original speaking performance')
+        original=self.video_menu.addAction('Use audio-paced filmed performance')
         original.setCheckable(True)
         original.setChecked(self.stage.original_speech)
         original.toggled.connect(self.stage.set_original_speech)
@@ -452,8 +454,6 @@ class PersonPage(QWidget):
     def toggle_call(self):
         if self.voice.active:
             self.leave()
-            if self.stage.motion:
-                self.stage.perform(['goodbye'])
         else:
             self.cancel_reply()
             self.warn('')
@@ -462,7 +462,6 @@ class PersonPage(QWidget):
             self.voice.start()
             if self.stage.motion:
                 self.stage.warm_video()
-                self.stage.perform(['hello'])
 
     def send_input(self):
         text = self.input.text().strip()
@@ -472,9 +471,25 @@ class PersonPage(QWidget):
 
     def _capture_status(self,phase,message):
         if self.voice.active and phase=='idle' and message.startswith('No speech was recognized'):
-            self.stage.perform(['clarify'])
+            self.controls.status.setToolTip('No words recognized. Watch the microphone level and try again.')
 
     def submit(self, text):
+        if self.create_in_studio:
+            brief = re.sub(r'^\s*(?:hey\s+)?zero[\s,:!–—-]+', '', text, flags=re.I).strip()
+            # Voice recognizers may spell the format out rather than returning "3D".
+            brief = re.sub(r'\b(?:three[ -]d|3 d)\b', '3D', brief, flags=re.I)
+            if media_request(brief) or requests_new_blender_scene(brief):
+                if self.stop_event or self.voice.responding:
+                    self.cancel_reply()
+                    self.voice.interrupt()
+                self.history.append({'role':'user','content':text})
+                detail = self.create_in_studio(brief)
+                self.history.append({'role':'assistant','content':detail})
+                self.save()
+                self.draw_transcript()
+                if self.voice.active:
+                    QTimer.singleShot(0, self.voice.listen)
+                return
         if self.stop_event or self.voice.responding:
             self.cancel_reply()
             self.voice.output.stop()
@@ -483,9 +498,11 @@ class PersonPage(QWidget):
         self.select_expression()
         actions=self.actions=actions_for(text)
         from person_stage import MOOD_CLIPS
-        gestures=[key for key in GESTURES if key not in ('idle','thinking','speaking') and self.stage.deck.available(key)]
+        gestures=[key for key in GESTURES if key not in ('idle','thinking','speaking','hello','goodbye','clarify') and self.stage.deck.available(key)]
         moods=[key for key in MOODS if key=='neutral' or MOOD_CLIPS.get(key,key) in gestures]
         performance_note = ('Voice call is active.' if self.voice.active else 'This turn is typed. Voice call is off.')
+        if self.create_in_studio:
+            performance_note += ' A direct request for an image, video or Blender 3D scene opens a creation task in Studio.'
         if self.voice.active:
             performance_note += ' Microphone is muted.' if self.voice.muted else ' Microphone input is enabled.'
         if self.stage.motion:
@@ -532,9 +549,9 @@ class PersonPage(QWidget):
     def take(self, mood, content):
         if mood and not self.explicit and not self.actions and self.mood.currentData()=='auto':
             if mood in MOODS:
-                self.stage.expression(mood)
-            elif self.stage.motion and self.stage.deck.available(mood):
-                self.stage.perform([mood])
+                self.stage.expression(mood,brief=True)
+            elif self.stage.motion and mood not in ('speaking','hello','goodbye','clarify','thinking','idle') and self.stage.deck.available(mood):
+                self.stage.perform([mood],brief=True)
         if content:
             self.part += content
             self.voice.feed(content)

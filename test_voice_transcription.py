@@ -30,6 +30,15 @@ class VoiceTranscriptionTests(unittest.TestCase):
         self.cancel = threading.Event()
         write_wav(self.wav, struct.pack('<h', 900) * 160)
 
+    def test_live_gain_lifts_quiet_speech_and_preserves_silence_and_normal_levels(self):
+        normalized = self.root / 'normalized.wav'
+        for value, expected in ((0, 0), (200, 2400), (-200, -2400), (7000, 7000)):
+            with self.subTest(value=value):
+                write_wav(self.wav, struct.pack('<h', value) * 160)
+                voice.normalize_wav(self.wav, normalized, self.cancel, boost_quiet=True)
+                with wave.open(str(normalized), 'rb') as handle:
+                    self.assertEqual(struct.unpack('<h', handle.readframes(1))[0], expected)
+
     def test_normalizes_stereo_pcm_to_16k_mono(self):
         write_wav(self.wav, struct.pack('<hhhhhh', 400, 600, 800, 1000, 1200, 1400),
                   rate=48000, channels=2)

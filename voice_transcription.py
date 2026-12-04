@@ -149,13 +149,25 @@ def _resample(samples, rate, stop_event):
     return result
 
 
-def normalize_wav(wav_path, output_path, stop_event):
+def normalize_wav(wav_path, output_path, stop_event, *, boost_quiet=False):
     """Write a verified 16 kHz mono PCM16 WAV from an ordinary integer PCM WAV."""
     _check_stop(stop_event)
     data, channels, width, rate = _wave_data(Path(wav_path))
     if (channels, width, rate) != (1, 2, SAMPLE_RATE):
         samples = _resample(_mono_samples(data, channels, width), rate, stop_event)
         data = samples.tobytes()
+    if boost_quiet and data:
+        samples = array('h')
+        samples.frombytes(data)
+        if sys.byteorder == 'big':
+            samples.byteswap()
+        peak = max(abs(min(samples)), abs(max(samples)))
+        if 0 < peak < 4096:
+            gain = min(12., 8192. / peak)
+            boosted = array('h', (round(sample * gain) for sample in samples))
+            if sys.byteorder == 'big':
+                boosted.byteswap()
+            data = boosted.tobytes()
     _check_stop(stop_event)
     with wave.open(str(output_path), 'wb') as output:
         output.setparams((1, 2, SAMPLE_RATE, 0, 'NONE', 'not compressed'))
@@ -309,7 +321,7 @@ def transcribe_audio(wav_path, state, stop_event, status=lambda _message: None, 
     with tempfile.TemporaryDirectory(prefix='talktoai-voice-', ignore_cleanup_errors=True) as directory:
         root = Path(directory)
         normalized, transcript = root / 'input.wav', root / 'transcript.txt'
-        normalize_wav(wav_path, normalized, stop_event)
+        normalize_wav(wav_path, normalized, stop_event, boost_quiet=live)
         if whisper:
             binary, model = whisper
             from voice_engines import settings

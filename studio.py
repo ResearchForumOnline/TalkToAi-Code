@@ -1345,7 +1345,7 @@ class Studio(QMainWindow):
             self.person = PersonPage(STATE, self, motion=self.config.get('zero_avatar_motion', True) is not False,
                                      native_profile=lambda cancel,notify:self.qwen4_profile(cancel,notify),
                                      native_ready=lambda:bool(installed_weights(self._qwen4_folder())),
-                                     native_release=self._release_person_qwen4)
+                                     native_release=self._release_person_qwen4, create_in_studio=self.create_from_person)
             self.person.back.connect(lambda: self.pages.setCurrentIndex(0))
             self.person.models.connect(self.models_dialog)
             self.person.setup.connect(self.setup_call_models)
@@ -1353,6 +1353,18 @@ class Studio(QMainWindow):
             self.pages.addWidget(self.person)
         self.pages.setCurrentWidget(self.person)
         self.person.input.setFocus()
+
+    def create_from_person(self, brief):
+        if self.busy:
+            return 'Studio is running a task. Your design brief is here in the conversation.'
+        if self.attachments or self.attachment_read:
+            return 'Studio has an unsent attachment. Your design brief is saved here so you can return to that draft.'
+        self.person.leave()
+        self.pages.setCurrentIndex(0)
+        self.new_task()
+        self.prompt.setPlainText(brief)
+        self.send()
+        return 'I opened your design brief in Studio. Its task shows progress, setup messages and generated files.'
 
     def setup_call_models(self):
         self.end_live_call()

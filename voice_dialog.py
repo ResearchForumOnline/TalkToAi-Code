@@ -231,6 +231,8 @@ class VoiceController(QObject):
         self.state_dir = Path(state)
         self.phase = 'idle'
         self.hands_free = False
+        self.refine_calls = False
+        self.stream_fallback = ''
         self.stream = self.pending_stream = None
         self.sequence = 0
         self.microphone = self.speaker = self.cancelled = None
@@ -317,6 +319,18 @@ class VoiceController(QObject):
         if sequence!=self.sequence or self.pending_stream is None:
             return
         capture, self.pending_stream = self.pending_stream, None
+        if self.refine_calls and not (self.stream and self.stream.cue_enabled):
+            # Keep fast live captions, but let the installed Whisper model hear
+            # the complete utterance, including quiet syllables and accents.
+            from voice_transcription import find_whisper
+            try:
+                refine = find_whisper(self.state_dir) is not None
+            except (OSError, ValueError):
+                refine = False
+            if refine:
+                self.stream_fallback = text
+                self._start_job(capture=capture)
+                return
         if text:
             self._transcribed(sequence,text,'')
         else:
@@ -345,6 +359,10 @@ class VoiceController(QObject):
         if sequence != self.sequence or self.phase != 'transcribing':
             return
         self._end_job()
+        if self.stream_fallback:
+            if error:
+                result, error = self.stream_fallback, ''
+            self.stream_fallback = ''
         if error or not result:
             self._set('idle', error or 'No speech was recognized. Try recording again.')
         else:
@@ -372,6 +390,7 @@ class VoiceController(QObject):
 
     def stop(self, message='Stopped.'):
         self.sequence += 1
+        self.stream_fallback = ''
         self.pending_stream = None
         if self.stream:
             self.stream.reset()

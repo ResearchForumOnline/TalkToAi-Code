@@ -6,7 +6,6 @@ from pathlib import Path
 import re
 import sys
 import tempfile
-import time
 
 from PySide6.QtCore import QObject, QUrl, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QPainter, QTransform
@@ -112,7 +111,6 @@ class _Stream(QObject):
         self.image=QImage()
         self.msec=0
         self.fresh=False
-        self.first=QImage()
 
 
 def performance_image(frame):
@@ -153,8 +151,6 @@ class VideoDeck(QObject):
         self.current=self.idle
         self.upcoming=deque()
         self.enabled=False
-        self.previous=QImage()
-        self.transition=0.
         self.idle.player.setLoops(QMediaPlayer.Infinite)
         for stream in (self.idle,self.performance):
             stream.sink.videoFrameChanged.connect(lambda frame,s=stream:self._frame(s,frame))
@@ -184,7 +180,6 @@ class VideoDeck(QObject):
             except (ValueError,OSError):
                 pass
         stream.fresh=False
-        stream.first=QImage()
         stream.player.setSource(QUrl.fromLocalFile(str(path)))
         stream.player.play()
 
@@ -237,8 +232,6 @@ class VideoDeck(QObject):
 
     def _switch(self,target):
         if self.current is not target:
-            self.previous=self.current.image
-            self.transition=time.monotonic()
             self.current=target
             self.changed.emit()
 
@@ -248,12 +241,7 @@ class VideoDeck(QObject):
         image=performance_image(frame)
         if image.isNull():
             return
-        if stream is self.current and not stream.fresh and not stream.image.isNull():
-            self.previous=stream.image
-            self.transition=time.monotonic()
         stream.image=image
-        if stream.first.isNull():
-            stream.first=image
         stream.msec=frame.startTime()/1000 if frame.startTime()>=0 else stream.player.position()
         if stream is self.performance and not stream.fresh:
             self._switch(stream)
@@ -292,18 +280,4 @@ class VideoDeck(QObject):
         if image.isNull():
             return False
         p.drawImage(target,image)
-        stream=self.current
-        if stream.player.loops()==QMediaPlayer.Infinite and not stream.first.isNull():
-            remaining=stream.player.duration()-stream.msec
-            if 0<=remaining<200:
-                p.setOpacity(1-remaining/200)
-                p.drawImage(target,stream.first)
-                p.setOpacity(1.)
-        blend=1-(time.monotonic()-self.transition)/.15
-        if blend>0 and not self.previous.isNull():
-            p.setOpacity(min(1.,blend))
-            p.drawImage(target,self.previous)
-            p.setOpacity(1.)
-        elif not self.previous.isNull():
-            self.previous=QImage()
         return True

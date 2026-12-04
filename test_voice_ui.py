@@ -59,6 +59,30 @@ class VoiceUITests(unittest.TestCase):
             time.sleep(.01)
         self.assertTrue(predicate())
 
+    def test_zero_routes_designs_to_a_new_studio_task_and_preserves_drafts(self):
+        w = self.w
+        original = w.task
+        w.prompt.setPlainText('Keep this unfinished draft')
+        for request, expected in (
+                ('Hey Zero, make an image of a glass fox.', 'make an image of a glass fox.'),
+                ('Zero, create a three D scene of an orbital sculpture in Blender.', 'create a 3D scene of an orbital sculpture in Blender.')):
+            w.open_person()
+            with patch.object(w, 'send') as send:
+                w.person.submit(request)
+                send.assert_called_once_with()
+            self.assertEqual(w.pages.currentIndex(), 0)
+            self.assertEqual(w.prompt.toPlainText(), expected)
+            self.assertNotEqual(w.task['id'], original['id'])
+            self.assertEqual(w.person.history[-2]['content'], request)
+        self.assertEqual(original['draft'], 'Keep this unfinished draft')
+        w.open_person()
+        w.attachments.append({'name': 'pending.txt'})
+        with patch.object(w, 'send') as send:
+            w.person.submit('Draw a glass fox.')
+            send.assert_not_called()
+        self.assertIs(w.pages.currentWidget(), w.person)
+        self.assertIn('unsent attachment', w.person.history[-1]['content'])
+
     def test_native_wave_completion_releases_controls_and_ignores_a_stopped_reply(self):
         from voice_engines import PiperSpeaker
         from PySide6.QtTextToSpeech import QTextToSpeech
@@ -167,6 +191,8 @@ class VoiceUITests(unittest.TestCase):
             live.capture.phase='recording'
             live._onset()
             live._heard('[BLANK_AUDIO]')
+            live._heard('(clears throat)')
+            live._heard('[Music] (breathing)')
             self.assertTrue(live.responding)
             live._heard('another question')
             self.assertFalse(live.responding)

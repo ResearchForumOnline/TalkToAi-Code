@@ -1,6 +1,5 @@
 """Live performance-video display. Speech follows playback time independently of the model."""
 import math
-import json
 import time
 from pathlib import Path
 
@@ -11,6 +10,7 @@ from PySide6.QtWidgets import QWidget
 
 from neural_video import NeuralVideo, feather
 from person_video import LIBRARY, VideoDeck
+from recorded_speech import RecordedSpeech
 
 
 MOODS=('neutral','happy','sad','angry','mardy','curious','sympathetic','smile','smirk')
@@ -40,12 +40,7 @@ class PersonStage(QWidget):
         self.live_gpu=True
         self.original_speech=True
         art = Path(__file__).resolve().parent/'assets'/'zero-avatar'
-        self.recorded_mouths = QImage(str(art/'speaking-mouths.webp'))
-        try:
-            self.recorded_index = json.loads((art/'speaking-mouths.json').read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            self.recorded_index = {}
-        self.aperture = 0.
+        self.film = RecordedSpeech(art)
         self.mood,self.phase,self.label='neutral','ready','Ready to call'
         self.priority=False
         self.track=None
@@ -60,6 +55,9 @@ class PersonStage(QWidget):
         self.thinking=QTimer(self)
         self.thinking.setSingleShot(True)
         self.thinking.timeout.connect(lambda:self._automatic('thinking') if self.phase=='thinking' else None)
+        self.reaction = QTimer(self)
+        self.reaction.setSingleShot(True)
+        self.reaction.timeout.connect(self._finish_reaction)
 
     def _clock(self):
         if self.isVisible() and self.motion:
@@ -78,6 +76,7 @@ class PersonStage(QWidget):
     def hideEvent(self,event):
         self.timer.stop()
         self.thinking.stop()
+        self.reaction.stop()
         self.deck.pause()
         self.neural.close()
         super().hideEvent(event)
@@ -98,8 +97,12 @@ class PersonStage(QWidget):
         self.original_speech=enabled
         if enabled:
             self.neural.close()
+            self.film.playback(self.track, self.track_start)
         else:
+            self.film.playback(None, time.monotonic())
             self.warm_video()
+        if self.phase=='speaking':
+            self._automatic('speaking')
         self.update()
 
     def use_live_gpu(self,enabled):
@@ -109,16 +112,28 @@ class PersonStage(QWidget):
         else:
             self.neural.close()
 
-    def perform(self,keys):
+    def perform(self,keys,*,brief=False):
+        self.reaction.stop()
         self.priority=True
         accepted=self.deck.perform(keys)
         self.priority=bool(accepted)
+        if accepted and brief:
+            self.reaction.start(2400)
         return accepted
+
+    def _finish_reaction(self):
+        self.priority = False
+        self.deck.interrupt()
+        self._after_action()
 
     def _automatic(self,role):
         if self.priority or not self.motion or not self.deck.enabled:
             return
-        if role=='idle':
+        if role=='speaking' and self.film.path and self.original_speech and self.deck.path('speaking')==LIBRARY/'speaking.mp4':
+            if self.deck.performance.key:
+                self.deck.interrupt()
+            self.deck.idle.player.pause()
+        elif role=='idle':
             self.deck.interrupt()
         elif self.deck.performance.key!=role and self.deck.available(role):
             self.deck.perform([role])
@@ -130,16 +145,17 @@ class PersonStage(QWidget):
 
     def interrupt(self):
         self.priority=False
+        self.reaction.stop()
         self.deck.interrupt()
         self.neural.reset()
         self.playback(None)
 
-    def expression(self,name):
+    def expression(self,name,*,brief=False):
         if name not in MOODS:
             return
         self.mood=name
         if name!='neutral':
-            self.perform([MOOD_CLIPS.get(name,name)])
+            self.perform([MOOD_CLIPS.get(name,name)],brief=brief)
         else:
             self.interrupt()
 
@@ -149,10 +165,9 @@ class PersonStage(QWidget):
             self.thinking.start(1100)
         elif phase=='speaking':
             self.thinking.stop()
-            self._automatic('speaking')
-        elif phase in ('listening','ready','muted','typed','idle'):
+        elif phase in ('listening','ready','muted','typed','idle','waiting_audio','transcribing'):
             self.thinking.stop()
-            if not self.priority and self.deck.performance.key:
+            if not self.priority and (self.deck.performance.key or old=='speaking'):
                 self._automatic('idle')
         self.update()
 
@@ -165,8 +180,10 @@ class PersonStage(QWidget):
 
     def playback(self,track):
         self.track,self.track_start=track,time.monotonic()
-        if track is None:
-            self.aperture = 0.
+        if self.original_speech:
+            self.film.playback(track, self.track_start)
+        if self.phase=='speaking':
+            self._automatic('speaking')
         self.neural.playback(track)
         self.word_text=''
 
@@ -187,10 +204,6 @@ class PersonStage(QWidget):
     def _lips(self,p,now):
         moving=self.deck.current
         if self.original_speech:
-            if (self.track and moving.key=='speaking' and moving.fresh
-                    and self.deck.path('speaking')==LIBRARY/'speaking.mp4'
-                    and self.recorded_index and not self.recorded_mouths.isNull()):
-                self._recorded_lips(p,moving.msec,now)
             return
         matrix=self.deck.face_matrix()
         if matrix is None or (self.track is None and (not self.word_text or now-self.word_at>.42)):
@@ -227,28 +240,6 @@ class PersonStage(QWidget):
                         p.drawImage(MOUTH,bank[i][j])
         p.restore()
 
-    def _recorded_lips(self,p,msec,now):
-        index = self.recorded_index
-        boxes = index['boxes']
-        frame = min(len(boxes)-1,max(0,round(msec*index['fps']/1000)))
-        if not boxes[frame]:
-            return
-        shape,level = self.track.pose(now-self.track_start)
-        target = level * {'rest':0.,'teeth':.38,'wide':.62,'round':.82,'open':1.}.get(shape,0.)
-        self.aperture += (1-math.exp(-24*max(0.,min(now-self.last,.12))))*(target-self.aperture)
-        position = max(0.,min(2.,2*self.aperture))
-        low = int(position)
-        tw,th = index['tile']
-        col = frame%index['columns']
-        row = 3*(frame//index['columns'])
-        dest = QRectF(*boxes[frame])
-        p.save()
-        p.drawImage(dest,self.recorded_mouths,QRectF(col*tw,(row+low)*th,tw,th))
-        if low<2 and position>low:
-            p.setOpacity(position-low)
-            p.drawImage(dest,self.recorded_mouths,QRectF(col*tw,(row+low+1)*th,tw,th))
-        p.restore()
-
     def paintEvent(self,event):
         now=time.monotonic()
         p=QPainter(self)
@@ -264,9 +255,16 @@ class PersonStage(QWidget):
         p.save()
         p.translate((w-sw*scale)/2,(h-sh*scale)/2)
         p.scale(scale,scale)
-        self.deck.paint(p,QRectF(0,0,sw,sh))
-        if self.motion:
-            self._lips(p,now)
+        target = QRectF(0,0,sw,sh)
+        filmed = (self.motion and self.original_speech and self.phase=='speaking'
+                  and not self.priority and self.deck.path('speaking')==LIBRARY/'speaking.mp4')
+        picture = self.film.picture(now) if filmed else QImage()
+        if picture.isNull():
+            self.deck.paint(p,target)
+            if self.motion:
+                self._lips(p,now)
+        else:
+            p.drawImage(target,picture)
         p.restore()
         gradient=QLinearGradient(0,h-94,0,h)
         gradient.setColorAt(0,QColor(5,12,16,0))

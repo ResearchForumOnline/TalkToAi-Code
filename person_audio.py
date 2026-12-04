@@ -68,7 +68,8 @@ class TurnGate:
         self.lead = deque(maxlen=15)
         self.pending = bytearray()
         self.samples = bytearray()
-        self.noise = .002
+        self.noise = .001
+        self.peak = 0.
         self.level = 0.
         self.onset = self.silence = self.recorded = 0
         self.started = self.complete = False
@@ -84,7 +85,7 @@ class TurnGate:
             self.level, _ = pcm_stats(frame, self.format, self.channels, self.rate)
             if not self.started:
                 self.lead.append(frame)
-                if self.level > max(.009, self.noise * 3.2):
+                if self.level > max(.0018, self.noise * 2.7):
                     self.onset += 1
                 else:
                     self.onset = max(0, self.onset - 2)
@@ -97,7 +98,9 @@ class TurnGate:
                 continue
             self.samples.extend(frame)
             self.recorded += 1
-            self.silence = self.silence + 1 if self.level < max(.005, self.noise * 1.8) else 0
+            self.peak = max(self.level, self.peak * .993)
+            release = max(.0011, self.noise * 1.8, min(.018, self.peak * .09))
+            self.silence = self.silence + 1 if self.level < release else 0
             if self.silence >= self.pause_frames or self.recorded >= self.max_frames:
                 self.complete = True
                 # Leave a short speech tail for the recognizer, not the entire turn-taking pause.

@@ -252,6 +252,18 @@ class SceneKitTests(unittest.TestCase):
                              for a, b, c in triangles for i in range(3))/6
                 self.assertGreater(volume, 0)
 
+    def test_gold_orbital_sculpture_builds_editable_metal_rings(self):
+        key, scene = kit.template_scene('create a 3D scene of an abstract gold orbital sculpture in Blender')
+        self.assertEqual(key, 'sculpture')
+        self.assertEqual(scene['title'], 'Orbital study')
+        rings = [item for item in scene['objects'] if item['shape'] == 'torus']
+        self.assertEqual(len(rings), 6)
+        for ring in rings:
+            material = scene['materials'][ring['material']]
+            self.assertEqual(material['color'], [0.894, 0.702, 0.306])
+            self.assertGreater(material['metallic'], .8)
+        self.assertEqual(len({tuple(item['rotate']) for item in rings}), 3)
+
     def test_built_in_designs_fit_the_request_and_their_limits(self):
         cases = {'winter scene in nottingham with snow': 'winter', 'a glowing magic portal': 'portal',
                  'neon cyberpunk city at night': 'city', 'tropical island with palm trees': 'island',

@@ -396,6 +396,7 @@ class LiveVoice(QObject):
     def __init__(self, state, parent=None, *, persona=False):
         super().__init__(parent)
         self.capture = VoiceController(state, self)
+        self.capture.refine_calls = persona
         self.output = SpeechOutput(state, self, persona=persona)
         self.capture.dictated.connect(self._heard)
         self.capture.speechStarted.connect(self._onset)
@@ -416,6 +417,8 @@ class LiveVoice(QObject):
 
     def _quiet(self):
         self.quiet_at = time.monotonic()
+        if self.active and self.responding and self.phase == 'speaking':
+            self.set_phase('waiting_audio', 'Preparing speech…')
         self.playback.emit(None)
 
     def _stop_cue(self, sequence):
@@ -504,7 +507,9 @@ class LiveVoice(QObject):
     def _heard(self, text):
         near_output = self.overlap or self.headphones and self._playback_nearby()
         self.overlap = False
-        if text.strip().casefold() in ('[blank_audio]', '[blank audio]', '[silence]', '(silence)', '[music]'):
+        # Whisper can caption a cough, a breath or room noise in brackets.
+        # Those captions are observations, never new conversation turns.
+        if not text.strip() or re.fullmatch(r'(?:\s*(?:\[[^\]\n]*\]|\([^()\n]*\)|[♪♫….,!?*-]))+\s*', text):
             QTimer.singleShot(0, self.listen)
             return
         if near_output:
@@ -553,6 +558,8 @@ class LiveVoice(QObject):
     def _started(self, track):
         if self.active and self.responding:
             self.speech_played = True
+            if self.headphones and self.capture.phase in ('recording', 'transcribing'):
+                self.overlap = True
             if self.capture.stream:
                 self.capture.stream.listen_for_stop(self.headphones)
             self.set_phase('speaking', 'Speaking · say “Stop Zero” to interrupt' if self.headphones else 'Speaking')
@@ -565,10 +572,22 @@ class LiveVoice(QObject):
         if self.capture.stream:
             self.capture.stream.listen_for_stop(False)
         self.set_phase('muted' if self.muted else 'ready', 'Microphone muted' if self.muted else 'Ready')
-        if self.capture.phase=='recording':
+        if self.speech_played and not self.muted:
+            # Drop any unfinished capture of our loudspeaker (also invalidates
+            # pending recognition). Reopen after the short acoustic tail.
+            self.capture.stop('')
+            self.overlap = False
+            serial = self.serial
+            QTimer.singleShot(300, lambda: self._resume_after_playback(serial))
+        elif self.capture.phase=='recording':
             self.set_phase('listening', 'Listening')
         else:
             QTimer.singleShot(0, self.listen)
+
+    def _resume_after_playback(self, serial):
+        if self.active and self.serial == serial and not self.responding:
+            self.speech_played = False
+            self.listen()
 
     def interrupt(self, *, keep_mic=False):
         if not self.active:

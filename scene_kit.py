@@ -1348,6 +1348,27 @@ def _island(text, source):
 
 
 def _sculpture(text, source):
+    if re.search(r'\b(?:orbital|armillary|gyroscopic|interlocking rings?)\b', text, re.I):
+        metal = '#e4b34e' if re.search(r'\bgold(?:en)?\b', text, re.I) else '#aaaeba'
+        objects = [
+            _shape('plane', (0, 0, -.66), '#46494f', size=[60, 60, 0], name='Gallery floor'),
+            _shape('box', (0, 0, -.30), '#171a1c', size=[5.4, 4.2, .70], roughness=.19, name='Polished stone plinth'),
+            _shape('box', (0, 0, .07), metal, size=[4.85, 3.65, .055], metallic=.94, roughness=.25, name='Inset metal reveal'),
+            _shape('cylinder', (0, 0, .62), metal, radius=.16, height=1.08, metallic=.90, roughness=.23, name='Mount'),
+        ]
+        center = (0, 0, 3.75)
+        for label, radius, tilt in (('Meridian', 2.70, [84, -8, -22]),
+                                    ('Inclined orbit', 2.28, [46, 27, 31]),
+                                    ('Polar orbit', 1.83, [76, -47, 70])):
+            objects.append(_shape('torus', center, metal, radius=radius, tube=.115,
+                                  rotate=tilt, metallic=.94, roughness=.20, name=label))
+            objects.append(_shape('torus', center, metal, radius=radius-.16, tube=.025,
+                                  rotate=tilt, metallic=.88, roughness=.32, name=label+' inner fillet'))
+        objects.append(_shape('sphere', center, metal, radius=.39, metallic=.91, roughness=.16, name='Suspended nucleus'))
+        return {'title':'Orbital study', 'background':'#20252d', 'objects':objects,
+                'camera':{'at':[7, -10, 6.1], 'look_at':[0, 0, 3]},
+                'lights':[{'type':'sun', 'at':[-6, -8, 10], 'color':'#fff1d9', 'power':2.2},
+                          {'type':'point', 'at':[3, 4, 7], 'color':'#acdce2', 'power':1400}]}
     hue = source.random()
     def tone(shift, light=0.56, sat=0.9):
         red, green, blue = colorsys.hls_to_rgb((hue + shift) % 1.0, light, sat)

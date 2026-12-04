@@ -1,7 +1,8 @@
 """Shared call controls for AI Person, Chat and Code."""
+import math
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QActionGroup
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QToolButton, QPushButton
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QProgressBar, QToolButton, QPushButton
 
 
 class CallBar(QFrame):
@@ -25,6 +26,12 @@ class CallBar(QFrame):
         self.mic.setCheckable(True)
         self.mic.toggled.connect(lambda value: self.call.set_muted(value) if self.call and self.call.active else None)
         layout.addWidget(self.mic)
+        self.meter = QProgressBar()
+        self.meter.setAccessibleName('Microphone input level')
+        self.meter.setRange(0, 60)
+        self.meter.setTextVisible(False)
+        self.meter.setFixedSize(52, 8)
+        layout.addWidget(self.meter)
         self.interrupt = QPushButton('Interrupt')
         self.interrupt.clicked.connect(lambda: self.call.interrupt() if self.call else None)
         layout.addWidget(self.interrupt)
@@ -62,6 +69,7 @@ class CallBar(QFrame):
         self.call = call
         call.changed.connect(self.show_state)
         call.micChanged.connect(self._microphone)
+        call.capture.levelChanged.connect(self._level)
         call.headphones = self.headset.isChecked()
         call.output.preference = self.voices.checkedAction().data()
 
@@ -81,14 +89,24 @@ class CallBar(QFrame):
                 self.call.capture.stop('')
 
     def _microphone(self, live):
+        self.meter.setVisible(live)
+        if not live:
+            self.meter.setValue(0)
+        elif self.call.capture.microphone is not None:
+            self.meter.setToolTip(self.call.capture.microphone.device.description())
         self.mic.setText('●  Mic on' if live else 'Unmute mic' if self.mic.isChecked() else 'Mute mic')
         self.mic.setToolTip('Mute the live microphone' if live else 'Toggle microphone mute')
+
+    def _level(self, rms):
+        self.meter.setValue(max(0, min(60, round(60 + 20 * math.log10(max(rms, .000001))))))
 
     def show_state(self, phase, label):
         active = bool(self.call and self.call.active)
         self.button.setText('End call' if active else '☎  '+self.title)
         self.button.setAccessibleName('End call' if active else self.title)
         self.mic.setVisible(active)
+        if not active:
+            self.meter.hide()
         self.interrupt.setVisible(active)
         self.interrupt.setEnabled(bool(active and self.call.responding))
         self.status.setText(label)
