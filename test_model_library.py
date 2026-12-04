@@ -31,6 +31,36 @@ class ModelLibraryTests(unittest.TestCase):
         self.cancel = threading.Event()
         self.notify = Mock()
 
+    def test_parallel_ranges_resume_and_hash_bytes_in_file_order(self):
+        chunk = 8 * 1024**2
+        prefix = b'partial prefix'
+        payload = prefix + b'a' * chunk + b'b' * chunk + b'c' * 91
+        target = self.root / 'weights.part'
+        target.write_bytes(prefix)
+        sizes = []
+        def response(request, timeout):
+            start, end = map(int, request.get_header('Range').removeprefix('bytes=').split('-'))
+            if start == len(prefix):
+                time.sleep(.02)
+            return _Response(payload[start:end+1], 206, {'Content-Range':f'bytes {start}-{end}/{len(payload)}'})
+        digest = hashlib.sha256(prefix)
+        with patch.object(library, 'urlopen', side_effect=response):
+            finish = library._fetch_parallel_ranges('https://huggingface.co/model?download=true',
+                library.ModelFile('weights.gguf', len(payload)), target, '', self.cancel,
+                lambda _, n, total:sizes.append(n), len(prefix), digest)
+        self.assertEqual(finish, len(payload))
+        self.assertEqual(sizes, [len(prefix)+chunk, len(prefix)+2*chunk, len(payload)])
+        self.assertEqual(target.read_bytes(), payload)
+        self.assertEqual(digest.hexdigest(), hashlib.sha256(payload).hexdigest())
+
+    def test_parallel_range_rejects_mismatched_origin_range_before_writing(self):
+        target = self.root / 'weights.part'
+        with patch.object(library, 'urlopen', return_value=_Response(b'data', 206, {'Content-Range':'bytes 4-7/8'})):
+            with self.assertRaisesRegex(ValueError, 'incorrect byte range'):
+                library._fetch_parallel_ranges('https://huggingface.co/model?download=true',
+                    library.ModelFile('weights.gguf', 4), target, '', self.cancel, self.notify, 0, hashlib.sha256())
+        self.assertEqual(target.read_bytes(), b'')
+
     def test_repository_returns_immutable_revision_and_file_metadata(self):
         raw = json.dumps({'sha': self.revision, 'siblings': [
             {'rfilename': 'weights/Q4.gguf', 'size': 123, 'lfs': {'sha256': 'b' * 64}},
@@ -294,6 +324,15 @@ class ModelLibraryTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, 'Insufficient disk space'):
                 library.download_files(self.repo, self.revision, [entry], self.root, '', self.cancel, self.notify)
         net.assert_not_called()
+
+
+def load_tests(loader, tests, pattern):
+    # The release suite selects test_model_library explicitly. Normal discovery
+    # already visits these two modules separately.
+    if pattern is None:
+        for module in ('test_qwen4_review', 'test_qwen4_ui'):
+            tests.addTests(loader.loadTestsFromName(module))
+    return tests
 
 
 if __name__ == '__main__':

@@ -1,0 +1,429 @@
+"""Verified Qwen4 split GGUFs and a private, app-owned llama.cpp server."""
+import atexit
+from contextlib import contextmanager
+import ctypes.util
+from http.client import HTTPException
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+from weakref import WeakKeyDictionary
+import zipfile
+
+from inkling_models import _usable
+from inkling_runtime import _choose_port, _digest, _download_pinned_archive, _log_tail, _request_local_json
+from model_library import DownloadCancelled, ModelFile, QWEN4_MODEL, download_files
+from model_storage import _plain, display_path, library_root, storage_lock
+from providers import ProviderProfile, forget_session_api_key, store_api_key
+
+
+QWEN4_LABEL = 'Qwen4 35B A3B'
+QWEN4_REPO = 'unsloth/Qwen4-35B-A3B-GGUF'
+QWEN4_REVISION = 'a1d33fca9a3f7cab8a959f600ff3afb9a02d3aa3'
+QWEN4_CONTEXT = 8192
+ENGINE_TAG = 'b12969'
+ENGINE_RELEASE = f'https://github.com/ggml-org/llama.cpp/releases/download/{ENGINE_TAG}'
+# Official release asset lengths and digests published by ggml-org.
+ENGINES = {
+    'win-vulkan-x64': (38_595_017, '3fee05b4c7123a20a4a4c314b117ad87c31191565ed5baf84af90ee0766a344f'),
+    'win-cpu-x64': (25_598_165, 'c0a96cbe0db84bcaf9f7cd3d45b564320a33b5cfb44f3ddd258faa57fb0fe0e7'),
+    'win-cpu-arm64': (13_533_041, '904ac36a348feb6d2be5f3c58b0251d37fd3245f6ef18e658499cf8841952df5'),
+    'macos-arm64': (17_066_056, 'e0cc727cd259ab9d6019c42fac923bada1ea6b99399922ee80b0ade3f4ed61f9'),
+    'macos-x64': (12_778_284, '4f721762584e9b7d237e82dbec634aad57b80c05ac9723948316ad5f413c3185'),
+    'ubuntu-vulkan-x64': (36_504_277, '0c2a4668bb8d1dc2cf968796620966e73faaae23dc652b279cc718fa538e3da0'),
+    'ubuntu-x64': (23_769_842, '12681bb29e1691d88f2687f7aaed3fae4a22195fa47c395335b12ec57c0dec86'),
+    'ubuntu-arm64': (19_312_648, 'fb1c8c29ffc6c9caa23ada6b3c0263179e74f49a79f6332195ac2c9a6e159a0a'),
+}
+QWEN4_FILES = (
+    ModelFile('UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf', 18_288_935_008,
+              '63ad2e3c3a7c34cc35d68f94e57a9de3b809831f869510fc2a31663874f21f74'),
+    ModelFile('UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf', 11_520_258_240,
+              '419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4'),
+)
+QWEN4_EXPORTS = frozenset(f'{QWEN4_REPO}/{QWEN4_REVISION}/{file.name}' for file in QWEN4_FILES)
+_live_profiles = WeakKeyDictionary()
+_profiles_lock = threading.Lock()
+
+
+def _first_shard(root):
+    return _usable(root / QWEN4_REPO / QWEN4_REVISION / QWEN4_FILES[0].name)
+
+
+def owns_local_profile(profile, url, model):
+    """Only a live native server started by this app is eligible for local-only workers."""
+    if not isinstance(profile, ProviderProfile) or model != QWEN4_MODEL or profile.base_url != url:
+        return False
+    with _profiles_lock:
+        process = _live_profiles.get(profile)
+        return process is not None and process.poll() is None
+
+
+def download_qwen4(root, cancel, notify):
+    """Both GGUF shards must stay together. The second holds the n-gram table."""
+    _, paths = download_files(QWEN4_REPO, QWEN4_REVISION, QWEN4_FILES, root, '', cancel,
+                              notify, bounded='parallel', on_verified=lambda folder: _save_receipt(folder, cancel))
+    return paths[0]
+
+
+def _platform_engine(cpu=False):
+    machine = platform.machine().lower()
+    arch = {'aarch64': 'arm64', 'arm64': 'arm64', 'x86_64': 'x64', 'amd64': 'x64'}.get(machine)
+    if sys.platform == 'win32':
+        vulkan = not cpu and arch == 'x64' and (Path(os.environ.get('SystemRoot', 'C:/Windows')) /
+                                                 'System32' / 'vulkan-1.dll').is_file()
+        name = f'win-{"vulkan" if vulkan else "cpu"}-{arch}'
+    elif sys.platform == 'darwin':
+        name = f'macos-{arch}'
+    else:
+        vulkan = sys.platform.startswith('linux') and not cpu and arch == 'x64' and ctypes.util.find_library('vulkan')
+        name = f'ubuntu-{"vulkan-" if vulkan else ""}{arch}' if sys.platform.startswith('linux') else ''
+    if name not in ENGINES:
+        raise RuntimeError('Qwen4 one-click setup supports Windows, macOS and Linux on x64 or ARM64.')
+    return name
+
+
+def _check(cancel):
+    if cancel.is_set():
+        raise DownloadCancelled('Qwen4 setup stopped.')
+
+
+def _stamps(root):
+    records = []
+    for file in QWEN4_FILES:
+        path = _plain(root.joinpath(*QWEN4_REPO.split('/'), QWEN4_REVISION, file.name))
+        if not path.is_file():
+            return None
+        info = path.stat()
+        if info.st_size != file.size:
+            return None
+        records.append([file.sha256, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino])
+    return records
+
+
+def installed_weights(folder):
+    """A receipt from verified setup covers both shards; detect replaced or edited weights."""
+    try:
+        root = library_root(folder)
+        receipt = _plain(root / '.qwen4-verified.json')
+        if not receipt.is_file() or receipt.stat().st_size > 4096:
+            return None
+        stamps = _stamps(root)
+        if stamps and json.loads(receipt.read_text(encoding='utf-8')) == stamps:
+            return _first_shard(root)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _runtime_member(name):
+    # Select only plain basenames. Archive directory names never become local paths.
+    return bool(re.fullmatch(r'llama-server(?:\.exe)?|(?:lib)?(?:ggml|llama(?:-common|-server-impl)?|mtmd|omp|ggml-[\w-]+)'
+                             r'(?:[.\d]*\.dylib|\.dll|\.so(?:\.[\d.]+)?)', name))
+
+
+@contextmanager
+def _members(archive, windows):
+    if windows:
+        with zipfile.ZipFile(archive) as package:
+            selected = [(item.filename, item.file_size, item) for item in package.infolist()
+                        if _runtime_member(item.filename) and not item.is_dir()]
+            yield selected, package.open
+    else:
+        with tarfile.open(archive, 'r:gz') as package:
+            prefix = f'llama-{ENGINE_TAG}/'
+            entries = {m.name.removeprefix(prefix): m for m in package.getmembers()
+                       if m.name.startswith(prefix) and _runtime_member(m.name.removeprefix(prefix))}
+            selected = []
+            for name, item in entries.items():
+                seen = set()
+                while item.issym():
+                    if item.linkname in seen or item.linkname not in entries:
+                        raise ValueError('Invalid shared library link in the Qwen4 runtime archive.')
+                    seen.add(item.linkname)
+                    item = entries[item.linkname]
+                if not item.isfile():
+                    raise ValueError('Invalid shared library in the Qwen4 runtime archive.')
+                selected.append((name, item.size, item))
+            yield selected, package.extractfile
+
+
+def ensure_engine(folder, cancel, notify, *, cpu=False):
+    variant = _platform_engine(cpu)
+    size, sha = ENGINES[variant]
+    windows = variant.startswith('win-')
+    name = f'llama-{ENGINE_TAG}-bin-{variant}.' + ('zip' if windows else 'tar.gz')
+    root = _plain(library_root(folder) / f'runtime-{ENGINE_TAG}')
+    server_name = 'llama-server.exe' if windows else 'llama-server'
+    with storage_lock(root), tempfile.TemporaryDirectory(dir=root, prefix='.prepare-') as tmp:
+        stage = Path(tmp)
+        archive = _plain(root / name)
+        verified = False
+        if archive.is_file() and archive.stat().st_size == size:
+            with archive.open('rb') as existing:
+                verified = _digest(existing, cancel) == sha
+        if not verified:
+            transfer = stage / 'archive'
+            _download_pinned_archive(transfer, name, size, sha, cancel, notify, 'Downloading Qwen4 llama.cpp ' + ENGINE_TAG,
+                                     release_url=ENGINE_RELEASE, label='Qwen4')
+            transfer.replace(archive)
+        engine = _plain(root / variant)
+        engine.mkdir(exist_ok=True)
+        with _members(archive, windows) as (entries, opener):
+            names = {name for name, _, _ in entries}
+            if server_name not in names or len(names) != len(entries) or sum(n for _, n, _ in entries) > 512 * 1024**2:
+                raise ValueError('The Qwen4 runtime archive has unexpected contents.')
+            if any(p.name not in names for p in engine.iterdir()):
+                raise ValueError('Unexpected files in the Qwen4 engine directory. Choose a clean model library.')
+            for name, length, entry in entries:
+                _check(cancel)
+                path = _plain(engine / name)
+                with opener(entry) as src:
+                    if path.is_file() and path.stat().st_size == length:
+                        with path.open('rb') as local:
+                            if _digest(src, cancel) == _digest(local, cancel):
+                                continue
+                with opener(entry) as src, (stage / name).open('xb') as out:
+                    shutil.copyfileobj(src, out, 1024**2)
+                (stage / name).chmod(0o755)
+                (stage / name).replace(path)
+    return _usable(engine / server_name)
+
+
+def _check_version(exe):
+    try:
+        version = subprocess.run([str(exe), '--version'], cwd=exe.parent, env=_environment(exe.parent, ''),
+                                 capture_output=True, timeout=20, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError('The Qwen4 llama.cpp runner could not start on this operating system. ' + str(exc)) from exc
+    output = (version.stdout + version.stderr).decode(errors='replace')
+    if version.returncode or not re.search(r'\bbuild 12969\b', output):
+        raise RuntimeError('The Qwen4 llama.cpp runner could not start on this operating system. '+output.strip()[-300:])
+
+
+def prepare_qwen4(folder, cancel, notify):
+    # Validate the operating system and runner before downloading either model shard.
+    exe = ensure_engine(folder, cancel, notify)
+    try:
+        _check_version(exe)
+    except RuntimeError:
+        _check(cancel)
+        if _platform_engine() == _platform_engine(cpu=True):
+            raise
+        notify('The GPU runner could not start. Checking the Qwen4 CPU runner.', 0, 0)
+        _check_version(ensure_engine(folder, cancel, notify, cpu=True))
+    _check(cancel)
+    current = installed_weights(folder)
+    if current is not None:
+        return current
+    return download_qwen4(folder, cancel, notify)
+
+
+def _save_receipt(root, cancel):
+    stamps = _stamps(root)
+    if not stamps:
+        raise ValueError('A verified Qwen4 shard moved during installation. Retry setup.')
+    with tempfile.NamedTemporaryFile(dir=root, prefix='.qwen4-', delete=False) as out:
+        temp = Path(out.name)
+    try:
+        temp.write_text(json.dumps(stamps), encoding='utf-8')
+        _check(cancel)
+        temp.replace(_plain(root / '.qwen4-verified.json'))
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _command(executable, weights, port, cpu):
+    args = [str(executable), '-m', str(weights), '--alias', QWEN4_MODEL, '--host', '127.0.0.1',
+            '--port', str(port), '--no-webui', '--no-slots', '--jinja', '--parallel', '1',
+            '--ctx-size', str(QWEN4_CONTEXT), '-b', '256', '-ub', '128',
+            '--reasoning-effort', 'medium', '--no-warmup',
+            '--top-k', '20', '--top-p', '0.95', '--min-p', '0.0', '--temp', '1.0']
+    # b12969 classifies per_layer_token_embd as an input-layer tensor, always on
+    # the CPU. A manual override disables llama.cpp's automatic GPU fitting.
+    return args + (['--device', 'none', '-ngl', '0'] if cpu else ['--fit', 'on', '--fit-target', '1024'])
+
+
+def _environment(folder, key):
+    keep = {'systemroot', 'systemdrive', 'windir', 'home', 'userprofile', 'localappdata',
+            'appdata', 'tmp', 'temp', 'lang', 'lc_all', 'xdg_runtime_dir'}
+    env = {k: v for k, v in os.environ.items() if k.lower() in keep}
+    if os.name == 'nt':
+        from inkling_runtime import _engine_environment
+        env.update(_engine_environment(key))
+    else:
+        env['PATH'] = os.defpath
+        env['LD_LIBRARY_PATH' if sys.platform != 'darwin' else 'DYLD_LIBRARY_PATH'] = str(folder)
+    env['LLAMA_API_KEY'] = key
+    return env
+
+
+def _healthy(port, key):
+    try:
+        health = _request_local_json(port, '/health', key)
+        if not isinstance(health, dict) or health.get('status') != 'ok':
+            return False
+        listing = _request_local_json(port, '/v1/models', key)
+        models = listing.get('data') if isinstance(listing, dict) else None
+        return isinstance(models, list) and any(isinstance(m, dict) and m.get('id') == QWEN4_MODEL for m in models)
+    except (OSError, ValueError, HTTPException):
+        return False
+
+
+class Qwen4Runtime:
+    """Keep one local server across turns, reclaim it on route changes or exit."""
+    def __init__(self):
+        self._launch = threading.Lock()
+        self._guard = threading.RLock()
+        self._epoch = 0
+        self._session = None
+        self._starting_weights = None
+        atexit.register(self.stop)
+
+    def stop_for_library(self, folder):
+        """Release the exact model being removed, including a launch still in progress."""
+        weights = _first_shard(library_root(folder))
+        with self._guard:
+            if self._starting_weights == weights or (self._session and self._session['weights'] == weights):
+                self.stop()
+
+    def diagnostic(self, folder):
+        weights = installed_weights(folder)
+        state = 'Ready to load' if weights else 'Setup required in Models and setup'
+        with self._guard:
+            session = self._session
+            if session and session['process'].poll() is None:
+                state = 'Listening on '+session['route']['url'] if session['ready'] else 'Loading'
+                if session['ready']:
+                    state += '\n'+session['route']['reason']
+        return (f'{QWEN4_LABEL} · llama.cpp {ENGINE_TAG}\n{state}\n'
+                f'Model library: {display_path(folder)}\n'
+                f'UD-IQ3_S · two GGUF shards · 29.8 GB · {QWEN4_CONTEXT:,} tokens per session.')
+
+    def running(self):
+        with self._guard:
+            return bool(self._session and self._session['ready'] and self._session['process'].poll() is None)
+
+    def stop(self):
+        with self._guard:
+            self._epoch += 1
+            self._stop_locked()
+
+    def _stop_locked(self):
+        session, self._session = self._session, None
+        if not session:
+            return
+        process = session['process']
+        try:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=3)
+        finally:
+            session['log'].close()
+            with _profiles_lock:
+                _live_profiles.pop(session['profile'], None)
+            forget_session_api_key(session['profile'])
+
+    def profile(self, folder, cancel, notify):
+        """Return a ready ProviderProfile plus route; caller selects it for the turn."""
+        with self._guard:
+            epoch = self._epoch
+        def check():
+            _check(cancel)
+            if self._epoch != epoch:
+                raise DownloadCancelled('Qwen4 startup stopped.')
+        while not self._launch.acquire(timeout=.2):
+            check()
+        try:
+            with self._guard:
+                check()
+                self._starting_weights = _first_shard(library_root(folder))
+            weights = installed_weights(folder)
+            if weights is None:
+                raise ValueError('Open Models and setup and choose Install Qwen4 35B A3B to verify both model files.')
+            with self._guard:
+                session = self._session
+                if session and session['weights'] == weights and session['ready'] and session['process'].poll() is None:
+                    return session['profile'], session['route']
+                self._stop_locked()
+            try:
+                return self._start(folder, weights, cancel, notify, check, cpu=False)
+            except (OSError, RuntimeError) as exc:
+                check()
+                if _platform_engine() == _platform_engine(cpu=True) and sys.platform != 'darwin':
+                    raise
+                notify('GPU startup did not finish. Trying Qwen4 on the CPU. ' + str(exc), 0, 0)
+                return self._start(folder, weights, cancel, notify, check, cpu=True)
+        finally:
+            with self._guard:
+                self._starting_weights = None
+            self._launch.release()
+
+    def _start(self, folder, weights, cancel, notify, check, *, cpu):
+        exe = ensure_engine(folder, cancel, notify, cpu=cpu)
+        port, key = _choose_port(), secrets.token_urlsafe(32)
+        env = _environment(exe.parent, key)
+        hidden = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        url = f'http://127.0.0.1:{port}/v1'
+        profile = ProviderProfile(QWEN4_LABEL, url, QWEN4_MODEL, engine='llama.cpp', api_mode='chat_completions',
+                                  cost_tier='self_hosted', max_output_tokens=4096)
+        route = {'route': 'local_large', 'url': url, 'model': QWEN4_MODEL, 'display_model': QWEN4_LABEL,
+                 'engine': 'llama.cpp', 'reason': f'Local llama.cpp {ENGINE_TAG} · UD-IQ3_S'}
+        with self._guard:
+            check()
+            log = tempfile.TemporaryFile(dir=exe.parent.parent)
+            try:
+                proc = subprocess.Popen(_command(exe, weights, port, cpu), cwd=exe.parent, env=env,
+                                        stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                        creationflags=hidden)
+            except BaseException:
+                log.close()
+                raise
+            session = self._session = dict(weights=weights, port=port, key=key, process=proc, log=log,
+                                           profile=profile, route=route, ready=False)
+        try:
+            notify(f'Loading {QWEN4_LABEL} with llama.cpp {ENGINE_TAG}. The first load may take several minutes.', 0, 0)
+            deadline = time.monotonic() + 480
+            while time.monotonic() < deadline:
+                check()
+                with self._guard:
+                    check()
+                    if proc.poll() is not None:
+                        log.seek(0, 2)
+                        log.seek(max(0, log.tell() - 3200))
+                        tail = log.read().decode(errors='replace').replace(key, '[private]')
+                        raise RuntimeError('Qwen4 could not start. ' + ' '.join(tail.strip().splitlines()[-3:])[-600:])
+                if _healthy(port, key):
+                    with self._guard:
+                        check()
+                        try:
+                            output = _log_tail(log, 256_000)
+                            offload = re.search(rb'offloaded (\d+)/(\d+) layers to GPU', output)
+                            if offload:
+                                route['reason'] += ' · '+ '/'.join(n.decode() for n in offload.groups())+' GPU layers'
+                        except OSError:
+                            pass
+                        session['ready'] = True
+                        store_api_key(profile, key)
+                        with _profiles_lock:
+                            _live_profiles[profile] = proc
+                        return profile, route
+                cancel.wait(.25)
+            raise TimeoutError('Qwen4 took too long to load. Free RAM or choose a smaller local model.')
+        except BaseException:
+            with self._guard:
+                if self._session is session:
+                    self._stop_locked()
+            raise

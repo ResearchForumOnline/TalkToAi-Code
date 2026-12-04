@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$BuildName = '9.1.6', [string]$OutputDirectory = '', [string]$AssetCollection = '')
+param([string]$BuildName = '9.2.0', [string]$OutputDirectory = '', [string]$AssetCollection = '')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($BuildName -notmatch '^\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+)?$') { throw 'BuildName must identify the source release.' }
@@ -9,6 +9,13 @@ $destination = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) 
 $payload = Join-Path $destination 'TalkToAiCode'
 if (Test-Path -LiteralPath $payload) { throw 'Store payload already exists. Preserve and review it before building again.' }
 $samples = @()
+$samples += '--add-data', ((Join-Path $root 'assets\zero-video') + ';assets/zero-video')
+$samples += '--add-data', ((Join-Path $root 'scripts\person-video-worker.py') + ';scripts')
+$samples += '--add-data', ((Join-Path $root 'scripts\call-voice-windows.ps1') + ';scripts')
+$signalFolder = Join-Path $work 'person-native'
+python (Join-Path $root 'scripts/build-person-signal.py') $signalFolder
+if ($LASTEXITCODE -ne 0) { throw 'Native voice analysis build failed.' }
+$samples += '--add-binary', ((Join-Path $signalFolder 'person_signal.dll') + ';native')
 foreach ($relative in @('project.godot','main.gd','main.gd.uid','main.tscn','tests/score_test.gd')) {
     $folder = if ($relative.StartsWith('tests/')) { 'samples/score-arena/tests' } else { 'samples/score-arena' }
     $sampleSource = Join-Path $root ('samples\score-arena\' + $relative)

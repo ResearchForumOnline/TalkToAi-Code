@@ -105,7 +105,25 @@ class MediaPanel:
             return None
         return Path(text).expanduser().resolve()
 
-    def run_setup(self, keys):
+    def setup_calls(self):
+        from voice_engines import settings
+        config = settings(self.state)
+        has_recognizer = any(Path(config.get(key) or '.').is_file() for key in ('whisper_cli','whisper_python'))
+        has_model = Path(config.get('whisper_model') or '.').is_file()
+        multilingual = has_recognizer and has_model and '.en' not in Path(config['whisper_model']).name.lower()
+        keys = ('kokoro',) if multilingual else ('kokoro', 'whisper-call')
+        self.run_setup(keys, for_calls=True)
+
+    def setup_person_video(self):
+        from person_video_models import setup
+        root=self.directory()
+        if root:
+            def install(cancel,notify):
+                location=setup(self.state,root,cancel,notify)
+                return ('media','Local MuseTalk ready in AI Person.',str(location),True)
+            self.dialog._start('Setting up local video · about 3.9 GB of model weights…',install)
+
+    def run_setup(self, keys, *, for_calls=False):
         root = self.directory()
         if not root:
             return
@@ -113,8 +131,21 @@ class MediaPanel:
         def work(cancel, notify):
             outcomes = []
             for key in keys:
-                paths = setup(self.state, root, key, cancel, notify, accent=accent)
+                if for_calls:
+                    paths = setup(self.state, root, key, cancel, notify, accent=accent, for_calls=True)
+                else:
+                    paths = setup(self.state, root, key, cancel, notify, accent=accent)
                 outcomes.extend([PRESETS[key].name] + [str(path) for path in paths])
+            if for_calls and 'whisper-call' in keys:
+                from media_setup import setup_stream_dictation
+                try:
+                    model = setup_stream_dictation(self.state, root, cancel, notify)
+                except (OSError, RuntimeError) as exc:
+                    if cancel.is_set():
+                        raise
+                    outcomes.append('Using Whisper for calls. Live captions could not be installed. '+str(exc))
+                else:
+                    outcomes.append('English live captions · '+str(model))
             return ('media', 'Ready in Chat and Code.', '\n'.join(outcomes), True)
         self.dialog._start('Setting up media models…', work)
 

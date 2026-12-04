@@ -1,0 +1,112 @@
+"""Exercise the large-model button and both native composer paths."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+import agent_core
+import model_library_dialog as ui
+import studio
+import test_chat_ui
+import test_model_library_dialog
+from providers import ProviderProfile, forget_session_api_key, store_api_key
+from qwen4_runtime import QWEN4_FILES, QWEN4_MODEL, QWEN4_REPO, QWEN4_REVISION
+
+
+class Qwen4UITests(unittest.TestCase):
+    def test_preset_verifies_selected_root_then_selects_large_without_ollama(self):
+        case = test_model_library_dialog.ModelDialogTests()
+        case.setUpClass()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        with patch.object(ui, 'prepare_qwen4', return_value=case.root / 'first.gguf') as setup, \
+                patch.object(ui, 'require_model_runtime') as ollama:
+            case.dialog.qwen4_button.click()
+            case.run_worker()
+            self.assertEqual(setup.call_args.args[0], case.root)
+            case.selected.assert_called_once_with(QWEN4_MODEL, 'local_large')
+            ollama.assert_not_called()
+            self.assertEqual(case.dialog.progress.value(), 100)
+            case.dialog._finished(('files', QWEN4_REPO, QWEN4_REVISION, list(QWEN4_FILES), QWEN4_FILES[0].name))
+            case.dialog.install.setChecked(True)
+            with patch.object(case.dialog, '_setup_qwen4') as from_hub:
+                case.dialog.download.click()
+                from_hub.assert_called_once()
+
+    def test_real_composers_dispatch_and_replay_code_evidence_through_the_native_profile(self):
+        requests = []
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                requests.append((self.path, self.headers.get('Authorization'), body))
+                if body.get('tools') and not any(m.get('role') == 'tool' for m in body['messages']):
+                    message = {'role':'assistant', 'content':'', 'tool_calls':[{'id':'read-1', 'type':'function',
+                               'function':{'name':'read_file', 'arguments':json.dumps({'path':'evidence.txt'})}}]}
+                else:
+                    message = {'role':'assistant', 'content':'Read Qwen4 fixture evidence.' if body.get('tools') else '5'}
+                data = json.dumps({'choices':[{'message':message, 'finish_reason':'tool_calls' if message.get('tool_calls') else 'stop'}]}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, kwargs={'poll_interval':.05}, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        case = test_chat_ui.ChatUITests()
+        case.setUpClass()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        window = case.w
+        self.assertEqual(window.config['local_large_model'], QWEN4_MODEL)
+        self.assertEqual(window.config['local_model'], studio.DEFAULT_LOCAL_MODEL)
+        url = f'http://127.0.0.1:{server.server_port}/v1'
+        profile = ProviderProfile('Qwen4', url, QWEN4_MODEL, engine='llama.cpp', cost_tier='self_hosted')
+        store_api_key(profile, 'fixture-private-key')
+        self.addCleanup(forget_session_api_key, profile)
+        case.enterContext(patch.object(studio, 'qwen4_weights', return_value=case.root/'installed.gguf'))
+        native = case.enterContext(patch.object(window, 'qwen4_profile', return_value=(profile,
+                                  {'url':url, 'model':QWEN4_MODEL, 'route':'local_large', 'engine':'llama.cpp', 'reason':'fixture'})))
+        window._select_downloaded_model(QWEN4_MODEL, 'local_large')
+        case.submit('What is 2 + 3?')
+        case.wait_for(lambda: not window.busy, timeout=15)
+        self.assertEqual(window.task['messages'][-1]['content'], '5')
+        window.switch_workspace('code')
+        window.task['project'] = str(case.root)
+        (case.root/'evidence.txt').write_text('Qwen4 fixture evidence', encoding='utf-8')
+        case.enterContext(patch.object(window, 'prepare_task_target', return_value=True))
+        case.enterContext(patch.object(studio, 'run_agent', agent_core.run_agent_zero))
+        case.enterContext(patch.object(agent_core, 'load_project_instructions', return_value=''))
+        case.submit('Inspect the project and report the contents of the evidence file.')
+        case.wait_for(lambda: not window.busy, timeout=15)
+        self.assertIn('Read Qwen4 fixture evidence.', window.transcript.toPlainText())
+        self.assertTrue(any(any(m.get('role') == 'tool' and 'Qwen4 fixture evidence' in str(m.get('content'))
+                                for m in req['messages']) for _, _, req in requests))
+        self.assertTrue(all(path == '/v1/chat/completions' and key == 'Bearer fixture-private-key'
+                            and req['model'] == QWEN4_MODEL for path, key, req in requests))
+        self.assertEqual(native.call_count, 2)
+        self.assertIsNone(agent_core.ACTIVE_PROVIDER)
+        case.local.assert_not_called()
+
+    def test_read_only_workers_only_accept_an_app_owned_native_session(self):
+        from qwen4_runtime import _live_profiles, owns_local_profile
+        url = 'http://127.0.0.1:18290/v1'
+        trusted = ProviderProfile('Qwen4', url, QWEN4_MODEL, engine='llama.cpp', cost_tier='self_hosted')
+        other = ProviderProfile('Another endpoint', url, QWEN4_MODEL, engine='llama.cpp', cost_tier='self_hosted')
+        self.assertFalse(owns_local_profile(other, url, QWEN4_MODEL))
+        process = Mock()
+        process.poll.return_value = None
+        _live_profiles[trusted] = process
+        self.addCleanup(_live_profiles.pop, trusted, None)
+        self.assertTrue(owns_local_profile(trusted, url, QWEN4_MODEL))
+        self.assertFalse(owns_local_profile(trusted, url+'/mistyped', QWEN4_MODEL))
+        self.assertFalse(owns_local_profile(trusted, url, 'unrelated-model'))
+        self.assertFalse(owns_local_profile(other, url, QWEN4_MODEL))
+        process.poll.return_value = 1
+        self.assertFalse(owns_local_profile(trusted, url, QWEN4_MODEL))

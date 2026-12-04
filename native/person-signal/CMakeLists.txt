@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.15)
+project(talktoai_person_signal LANGUAGES CXX)
+add_library(person_signal SHARED person_signal.cpp)
+target_compile_features(person_signal PRIVATE cxx_std_11)
+set_target_properties(person_signal PROPERTIES PREFIX "" CXX_VISIBILITY_PRESET hidden)
+install(TARGETS person_signal RUNTIME DESTINATION . LIBRARY DESTINATION .)

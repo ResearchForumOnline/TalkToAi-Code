@@ -1,6 +1,6 @@
 import json, os, pathlib, subprocess, urllib.request
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-from model_library import DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL
+from model_library import DEFAULT_LOCAL_MODEL, QWEN4_MODEL
 from ollama_retention import keep_alive_for
 
 ROOT = pathlib.Path(__file__).resolve().parent
@@ -11,7 +11,7 @@ def load_config():
     try: return json.loads(CONFIG.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return {'project': str(DEFAULT_PROJECT), 'local_model': DEFAULT_LOCAL_MODEL,
-                'local_large_model': QWEN_LOCAL_MODEL,
+                'local_large_model': QWEN4_MODEL,
                 'server_model': 'openzero-qwen3-coder-30b-a3b-q3', 'backend': 'local'}
 
 def safe_path(project, rel):

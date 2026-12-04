@@ -89,60 +89,38 @@ def choose_engines(parent, state):
     return dialog.exec()
 
 
-class PiperSpeaker(QObject):
-    """Give the voice controller the same completion signals as a system speech engine."""
+class WavePlayer(QObject):
+    """Play a local WAV and notify the face when sound actually starts."""
     stateChanged = Signal(object)
     nativeFinished = Signal(int, bool)
+    nativeStarting = Signal(int)
+    playbackStarted = Signal(object)
 
-    def __init__(self, executable, model, parent, *, kokoro_voice=None):
+    def __init__(self, parent):
         super().__init__(parent)
-        self.executable, self.model = str(executable), str(model)
-        self.kokoro_voice = kokoro_voice
+        self.track = None
         self.native_playback = None
         self.playback_id = 0
         self.player = None
         if os.name == 'nt':
             self.nativeFinished.connect(self._native_finished)
+            self.nativeStarting.connect(self._announce)
         else:
             from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
             self.player = QMediaPlayer(self)
             self.audio = QAudioOutput(self)
             self.player.setAudioOutput(self.audio)
             self.player.mediaStatusChanged.connect(self._media_status)
+            self.player.playbackStateChanged.connect(self._player_state)
             self.player.errorOccurred.connect(lambda *_: self._finish(False))
         self.deadline = QTimer(self)
         self.deadline.setSingleShot(True)
         self.deadline.timeout.connect(lambda: self._finish(False))
-        self.process = QProcess(self)
-        self.process.finished.connect(self._generated)
-        self.process.errorOccurred.connect(lambda *_: self._finish(False))
-        self.folder = None
         self.active = False
 
-    def say(self, text):
-        self.stop()
-        self.folder = QTemporaryDir()
-        if not self.folder.isValid():
-            raise OSError('A temporary folder for the spoken reply is unavailable.')
+    def play_file(self, file, track=None):
         self.active = True
-        self.deadline.start(max(60000, min(300000, len(text) * 100)))
-        output = self.folder.filePath('reply.wav')
-        if self.kokoro_voice:
-            worker = Path(__file__).resolve().parent / 'scripts' / 'media-voice-worker.py'
-            arguments = [str(worker), 'speak', self.model, self.kokoro_voice, output]
-        else:
-            arguments = ['--model', self.model, '--output-file', output]
-        self.process.start(self.executable, arguments)
-        self.process.write((text + '\n').encode('utf-8'))
-        self.process.closeWriteChannel()
-
-    def _generated(self, code, _status):
-        if not self.active:
-            return
-        file = Path(self.folder.filePath('reply.wav'))
-        if code or not file.is_file():
-            self._finish(False)
-            return
+        self.track = track
         try:
             with wave.open(str(file)) as recording:
                 duration = recording.getnframes() / recording.getframerate()
@@ -157,6 +135,15 @@ class PiperSpeaker(QObject):
         except (OSError, EOFError, ValueError, wave.Error):
             self._finish(False)
 
+    def _player_state(self, state):
+        if state.name == 'PlayingState':
+            self._announce(self.playback_id)
+
+    def _announce(self, playback_id):
+        if self.active and playback_id == self.playback_id and self.track is not None:
+            track, self.track = self.track, None
+            self.playbackStarted.emit(track)
+
     def _play_windows(self, recording):
         # Piper produces PCM. PlaySound reports completion without a media-codec backend.
         import winsound
@@ -166,6 +153,7 @@ class PiperSpeaker(QObject):
             if stopped.is_set():
                 return
             try:
+                self.nativeStarting.emit(current)
                 winsound.PlaySound(recording, winsound.SND_MEMORY | winsound.SND_NODEFAULT)
                 success = True
             except (RuntimeError, OSError):
@@ -194,6 +182,7 @@ class PiperSpeaker(QObject):
 
     def stop(self):
         self.active = False
+        self.track = None
         self.playback_id += 1
         self.deadline.stop()
         if self.native_playback is not None:
@@ -204,12 +193,52 @@ class PiperSpeaker(QObject):
                 winsound.PlaySound(None, 0)
             except (RuntimeError, OSError):
                 pass
-        if self.process.state() != QProcess.ProcessState.NotRunning:
-            self.process.kill()
-            self.process.waitForFinished(1000)
         if self.player is not None:
             self.player.stop()
             self.player.setSource(QUrl())
+
+
+class PiperSpeaker(WavePlayer):
+    def __init__(self, executable, model, parent, *, kokoro_voice=None):
+        super().__init__(parent)
+        self.executable, self.model = str(executable), str(model)
+        self.kokoro_voice = kokoro_voice
+        self.process = QProcess(self)
+        self.process.finished.connect(self._generated)
+        self.process.errorOccurred.connect(lambda *_: self._finish(False))
+        self.folder = None
+
+    def say(self, text):
+        self.stop()
+        self.folder = QTemporaryDir()
+        if not self.folder.isValid():
+            raise OSError('A temporary folder for the spoken reply is unavailable.')
+        self.active = True
+        self.deadline.start(max(60000, min(300000, len(text) * 100)))
+        output = self.folder.filePath('reply.wav')
+        if self.kokoro_voice:
+            worker = Path(__file__).resolve().parent / 'scripts' / 'media-voice-worker.py'
+            arguments = [str(worker), 'speak', self.model, self.kokoro_voice, output]
+        else:
+            arguments = ['--model', self.model, '--output-file', output]
+        self.process.start(self.executable, arguments)
+        self.process.write((text + '\n').encode('utf-8'))
+        self.process.closeWriteChannel()
+
+    def _generated(self, code, _status):
+        if not self.active:
+            return
+        file = Path(self.folder.filePath('reply.wav'))
+        if code or not file.is_file():
+            self._finish(False)
+            return
+        self.play_file(file)
+
+    def stop(self):
+        super().stop()
+        if self.process.state() != QProcess.ProcessState.NotRunning:
+            self.process.kill()
+            self.process.waitForFinished(1000)
         self.folder = None
 
 

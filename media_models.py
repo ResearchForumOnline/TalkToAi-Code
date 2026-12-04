@@ -63,6 +63,12 @@ PRESETS = {
             (ModelFile('en/en_GB/alba/medium/en_GB-alba-medium.onnx.json', 6_295,
                        git_sha1='c565ce4419b62f4fa428215b8cdc6793b432cc21'), 'voice'),
         )),
+    'whisper-call': MediaPreset(
+        'Whisper Base Q5 · English calls', 'dictation', 'A compact English recognizer for quick voice turns on a CPU.',
+        'ggerganov/whisper.cpp', '5359861c739e955e79d9a303bcbc70fb988958b1', (
+            (ModelFile('ggml-base.en-q5_1.bin', 59_721_011,
+                       '4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f'), 'voice'),
+        )),
     'whisper-small': MediaPreset(
         'Whisper Small · English', 'dictation', 'English dictation with a balance of accuracy and speed.',
         'ggerganov/whisper.cpp', '5359861c739e955e79d9a303bcbc70fb988958b1', (
@@ -84,6 +90,8 @@ PRESETS = {
                        'd583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b'), 'voice/kokoro'),
             (ModelFile('voices/bf_emma.bin', 522_240,
                        '669fe0647f9dd04fcab92f1439a40eeb4c8b4ab1f82e4996fe3d918ce4a63b73'), 'voice/kokoro'),
+            (ModelFile('voices/bm_george.bin', 522_240,
+                       'c4b235a4c1f2cd3b939fed08b899ce9385638b763f7b73a59616c4fc9bd6c9bc'), 'voice/kokoro'),
         )),
 }
 

@@ -106,6 +106,37 @@ class _Microphone(QObject):
         self.source.stop()
 
 
+class TurnMicrophone(_Microphone):
+    levelChanged = Signal(float)
+    speechStarted = Signal()
+    packet = Signal(object,int,int,str)
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        from person_audio import TurnGate
+        self.gate = TurnGate(self.format.sampleRate(), self.format.channelCount(), self.format.sampleFormat().name)
+        self.samples = self.gate.samples
+        self.sent = 0
+
+    def _drain(self):
+        if self.input is not None:
+            self.gate.feed(bytes(self.input.readAll()))
+
+    def _read(self):
+        was_started = self.gate.started
+        self._drain()
+        self.levelChanged.emit(self.gate.level)
+        if self.gate.started and not was_started:
+            self.speechStarted.emit()
+        if self.gate.started and (self.gate.complete or len(self.samples)-self.sent >= self.gate.frame_bytes*4):
+            chunk = bytes(self.samples[self.sent:])
+            self.sent = len(self.samples)
+            if chunk:
+                self.packet.emit(chunk,self.gate.rate,self.gate.channels,self.gate.format)
+        if self.gate.complete and self.input is not None:
+            self.full.emit()
+
+
 def _write_capture(path, samples, rate, channels, sample_format):
     # Qt exposes native-endian PCM. Preserve the device rate/channels; the speech
     # backend resamples the WAV for both recorded and imported audio.
@@ -141,20 +172,26 @@ class _JobSignals(QObject):
     finished = Signal(int, str, str)
 
 
-def _transcribe(signals, sequence, state, cancelled, path, capture):
+def _transcribe(signals, sequence, state, cancelled, path, capture, hands_free=False):
     def status(message):
         if not cancelled.is_set():
             signals.progress.emit(sequence, message)
     result = error = ''
+    if hands_free:
+        from functools import partial
+        from voice_transcription import transcribe_audio
+        recognize = partial(transcribe_audio, live=True)
+    else:
+        recognize = _recognize
     try:
         if capture is not None:
             with tempfile.TemporaryDirectory(prefix='talktoai-dictation-') as private:
                 path = Path(private) / 'recording.wav'
                 _write_capture(path, *capture)
                 if not cancelled.is_set():
-                    result = _recognize(path, state, cancelled, status)
+                    result = recognize(path, state, cancelled, status)
         elif not cancelled.is_set():
-            result = _recognize(path, state, cancelled, status)
+            result = recognize(path, state, cancelled, status)
     except Exception as exc:
         error = str(exc) or 'Voice transcription failed. Please try again.'
     if not cancelled.is_set():
@@ -185,11 +222,15 @@ class VoiceController(QObject):
     """Runs one voice action at a time; stale callbacks cannot modify a new draft."""
     changed = Signal(str, str)
     dictated = Signal(str)
+    levelChanged = Signal(float)
+    speechStarted = Signal()
 
     def __init__(self, state, parent=None):
         super().__init__(parent)
         self.state_dir = Path(state)
         self.phase = 'idle'
+        self.hands_free = False
+        self.stream = self.pending_stream = None
         self.sequence = 0
         self.microphone = self.speaker = self.cancelled = None
         self.started = 0.
@@ -205,9 +246,10 @@ class VoiceController(QObject):
         self.phase = phase
         self.changed.emit(phase, message)
 
-    def record(self):
+    def record(self, *, hands_free=False):
         if self.phase != 'idle':
             return
+        self.hands_free = hands_free
         if _uses_keyboard_dictation():
             self._set('idle', 'Use your Mac’s keyboard Dictation shortcut in the message box, or choose More → Transcribe WAV.')
             return
@@ -226,13 +268,18 @@ class VoiceController(QObject):
             self.stop('Microphone access was denied. ' + MIC_HELP)
             return
         try:
-            self.microphone = _Microphone(self)
+            self.microphone = TurnMicrophone(self) if self.hands_free else _Microphone(self)
+            if self.hands_free:
+                self.microphone.levelChanged.connect(self.levelChanged)
+                self.microphone.speechStarted.connect(self.speechStarted)
+                if self.stream:
+                    self.microphone.packet.connect(lambda *pkt: self.stream.audio(sequence,*pkt) if self.stream and sequence==self.sequence else None)
             self.microphone.failed.connect(self.stop)
             self.microphone.full.connect(self.finish)
             self.started = time.monotonic()
-            self._set('recording', 'Recording · 0:00 / 1:30')
+            self._set('recording', 'Listening…' if self.hands_free else 'Recording · 0:00 / 1:30')
             self.microphone.start()
-            if self.phase == 'recording':
+            if self.phase == 'recording' and not self.hands_free:
                 self.timer.start()
         except Exception as exc:
             self.stop(str(exc) or MIC_HELP)
@@ -255,12 +302,24 @@ class VoiceController(QObject):
             except Exception as exc:
                 self.stop(str(exc) or MIC_HELP)
             else:
-                if capture[0]:
+                if capture[0] and self.stream and self.stream.finish(self.sequence):
+                    self.pending_stream = capture
+                    self._set('transcribing','Finishing your words…')
+                elif capture[0]:
                     self._start_job(capture=capture)
                 else:
                     self._set('idle', 'No audio was recorded. Select Record and speak before finishing.')
             finally:
                 mic.deleteLater()
+
+    def stream_finished(self, sequence, text):
+        if sequence!=self.sequence or self.pending_stream is None:
+            return
+        capture, self.pending_stream = self.pending_stream, None
+        if text:
+            self._transcribed(sequence,text,'')
+        else:
+            self._start_job(capture=capture)
 
     def transcribe_file(self, path):
         if self.phase == 'idle':
@@ -272,7 +331,7 @@ class VoiceController(QObject):
         self._cancel_on_destroy = self.destroyed.connect(lambda *_, stop=self.cancelled: stop.set())
         self._set('transcribing', 'Transcribing on this computer…')
         worker = threading.Thread(target=_transcribe,
-            args=(self.signals, self.sequence, self.state_dir, self.cancelled, path, capture), daemon=True)
+            args=(self.signals, self.sequence, self.state_dir, self.cancelled, path, capture, self.hands_free), daemon=True)
         worker.start()
 
     @Slot(int, str)
@@ -312,6 +371,9 @@ class VoiceController(QObject):
 
     def stop(self, message='Stopped.'):
         self.sequence += 1
+        self.pending_stream = None
+        if self.stream:
+            self.stream.reset()
         self.phase = 'idle'
         self.timer.stop()
         self._end_job()

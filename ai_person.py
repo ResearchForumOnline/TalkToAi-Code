@@ -1,0 +1,592 @@
+"""Zero's local AI Person workspace. Video, speech and the conversation run independently."""
+from functools import partial
+from html import escape
+import json
+from pathlib import Path
+import re
+import threading
+import time
+
+from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
+                               QPushButton, QSplitter, QTextBrowser, QVBoxLayout, QWidget, QFileDialog, QInputDialog, QMenu, QToolButton)
+from live_voice import LiveVoice
+from model_library import DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL
+from qwen4_runtime import QWEN4_LABEL, QWEN4_MODEL
+from person_stage import MOODS, PersonStage
+from person_video import GESTURES, actions_for, import_clip, imported
+from session_store import atomic_write
+from voice_call_bar import CallBar
+
+
+PROMPT = ("You are Zero, the conversational AI in TalkToAi Code. You are in a live, private conversation. "
+          "Speak directly to the other person. Keep most turns to one or two natural sentences unless asked for detail. "
+          "Respond in the user's language. You may start a reply with one silent expression cue: "
+          "[neutral], [happy], [sad], [angry], [mardy], [curious], [sympathetic], [smile] or [smirk]. "
+          "In Nottingham, mardy means sulky or grumpy. If local speech sounds like Mardi, clarify the spelling when needed. "
+          "Ask when a dictated name or word is ambiguous. Match the tone and explicit requests. Avoid stage directions in the words you speak. "
+          "You receive the conversation as text including transcribed speech; do not claim you can see the caller.")
+MOOD_WORDS = {'happy':r'happy|joyful|delighted|beam', 'smile':r'smile|smiling', 'sad':r'sad|sorrowful|downcast',
+              'angry':r'angry|furious|cross', 'mardy':r'mardy|sulky|grumpy|pout', 'curious':r'curious|inquisitive',
+              'sympathetic':r'sympathetic|thoughtful|concerned', 'smirk':r'smirk', 'neutral':r'neutral|relaxed|normal'}
+
+
+def requested_mood(text):
+    for mood, words in MOOD_WORDS.items():
+        if re.search(r'\b(?:look|act|be|seem|feel|go|appear|sound|show|give|make|do|try|pull|turn)\s+(?:(?:me|us|a|an|your|the|bit|really|very|more|little|best|most)\s+){0,4}(?:'+words+r')\b|\b(?:'+words+r')\s+(?:face|expression|look)\b',text,re.I):
+            return mood
+    return None
+
+
+class Direction:
+    def __init__(self):
+        self.buffer = ''
+        self.complete = False
+
+    def feed(self, chunk, *, final=False):
+        if self.complete:
+            return None, chunk
+        self.buffer += chunk
+        value = self.buffer.lstrip()
+        if not final and (not value or (value.startswith('[') and ']' not in value and len(value)<23)):
+            return None, ''
+        self.complete = True
+        match = re.match(r'^\[([a-z]+)\]\s*', value, re.I)
+        if match and match[1].lower() in MOODS:
+            return match[1].lower(), value[match.end():]
+        return None, self.buffer
+
+
+def pick_model(choice, records, hardware, residency, *, qwen4_ready=False):
+    from routing import matching_model
+    from runtime_diagnostics import resident_model
+    if choice in (DEFAULT_LOCAL_MODEL,QWEN_LOCAL_MODEL,QWEN4_MODEL):
+        return choice
+    vram = max((int(g.get('vram_bytes') or 0) for g in hardware.get('gpus', [])), default=0)
+    unified = hardware.get('unified_memory') and (hardware.get('ram_bytes') or 0)>=48*1024**3
+    if qwen4_ready and (vram>=32*1024**3 or unified):
+        return QWEN4_MODEL
+    names = [r['name'] for r in records if not any(v in r['name'].lower() for v in ('embed','rerank','whisper',':cloud','-cloud'))]
+    qwen = matching_model(names, QWEN_LOCAL_MODEL)
+    if qwen:
+        item = resident_model(residency, qwen) or {}
+        if (item.get('size') and (item.get('size_vram') or 0)>=item['size']*.95) or vram>=24*1024**3 or unified:
+            return qwen
+    return matching_model(names, DEFAULT_LOCAL_MODEL) or min(names, key=lambda n: next((r.get('size') or 10**15 for r in records if r['name']==n), 10**15), default=DEFAULT_LOCAL_MODEL)
+
+
+def installed_choice(state, choice, qwen4_ready=False):
+    from hardware_probe import cached
+    from routing import LOCAL_PORT, installed_model_records, matching_model
+    from runtime_diagnostics import running_probe, resident_model
+    if choice==QWEN4_MODEL:
+        return choice,qwen4_ready,{}
+    try:
+        records = installed_model_records(timeout=2)
+    except ConnectionError:
+        records = []
+    residency = running_probe(LOCAL_PORT) if records else {}
+    model = pick_model(choice, records, cached(state), residency, qwen4_ready=qwen4_ready)
+    if model==QWEN4_MODEL:
+        return model,True,{}
+    return model, matching_model([r['name'] for r in records], model), resident_model(residency, model) or {}
+
+
+def preload(state, choice, stop, native_ready=False):
+    from agent_core import stream_chat
+    from routing import LOCAL_PORT
+    try:
+        model, installed, resident = installed_choice(state, choice, native_ready)
+        if model==QWEN4_MODEL or not installed or resident or stop.is_set():
+            return
+        payload = {'model':model, 'messages':[], 'stream':True, 'keep_alive':'15m', 'options':{'num_ctx':4096}}
+        for _ in stream_chat(f'http://127.0.0.1:{LOCAL_PORT}',payload,stop,local_only=True):
+            if stop.is_set():
+                break
+    except (ConnectionError, OSError, ValueError, RuntimeError):
+        pass  # A real turn reports runtime/installation errors with its recovery action.
+
+
+class _EchoGuard:
+    """Hold a matching prefix until the model starts answering or finishes echoing."""
+    def __init__(self,question,emit):
+        self.question=self.words(question)
+        self.emit=emit
+        self.buffer=''
+        self.checking=len(self.question.split())>=5 and not re.search(r'\b(?:repeat|echo|quote|say after me)\b',question,re.I)
+        self.echo=False
+
+    @staticmethod
+    def words(text):
+        text=re.sub(r'^\s*\[(?:'+ '|'.join(MOODS) +r')\]\s*','',text,flags=re.I)
+        return ' '.join(re.findall(r'\w+',text.casefold()))
+
+    def __call__(self,kind,value):
+        if self.checking and kind=='delta':
+            self.buffer+=value
+            if self.buffer.lstrip().startswith('[') and ']' not in self.buffer and len(self.buffer)<23:
+                return
+            if self.question.startswith(self.words(self.buffer)):
+                return
+            self.checking=False
+            self.emit('delta',self.buffer)
+        elif self.checking and kind=='message':
+            if self.words(value.get('content',''))==self.question:
+                self.echo=True
+                return
+            if self.buffer:
+                self.emit('delta',self.buffer)
+            self.emit(kind,value)
+        else:
+            self.emit(kind,value)
+
+
+def reply(state, history, choice, stop, emit, *, native_profile=None, native_ready=False, performance_note=''):
+    from agent_core import stream_chat
+    from conversation import conversational_reply
+    from routing import LOCAL_PORT, ensure_local_model
+    question=history[-1]['content']
+    previous=next((m['content'] for m in reversed(history[:-1]) if m.get('role')=='user'),'')
+    if previous and re.search(r'\bwhat (?:I|I had) just asked(?: about)?[?.!\s]*$|\bwhat did I (?:just|last) ask(?: (?:you|about)){0,2}[?.!\s]*$',question,re.I):
+        if not stop.is_set():
+            emit('message',{'role':'assistant','content':'You asked, “'+previous.strip()+'”'})
+        return
+    model, installed, resident = installed_choice(state, choice, native_ready)
+    if stop.is_set():
+        return
+    emit('model', model)
+    stream=partial(stream_chat, local_only=True)
+    url=f'http://127.0.0.1:{LOCAL_PORT}'
+    if model==QWEN4_MODEL:
+        if not native_profile:
+            raise ValueError('Open Models → Recommended and install Qwen4 35B A3B to use it for this call.')
+        from agent_core import provider_messages
+        from provider_stream import stream_provider
+        profile,_=native_profile(stop,lambda label,*_:emit('status',label))
+        url=profile.base_url
+        def stream(url, payload, cancel):
+            options=dict(payload.get('options') or {})
+            detailed=re.search(r'\b(?:detail(?:ed)?|in depth|step by step|think (?:deeply|hard)|at length)\b',history[-1]['content'],re.I)
+            if not detailed:
+                options.update(reasoning_effort='off',num_predict=min(options.get('num_predict') or 384,384))
+            return stream_provider(profile,dict(payload,options=options),cancel,provider_messages)
+    elif not installed:
+        ensure_local_model(model, emit=emit, cancel=stop, allow_default_download=model==DEFAULT_LOCAL_MODEL)
+    if stop.is_set():
+        return
+    performance = {'num_ctx':8192, 'resident_context':resident.get('context_length'),
+                   'show_thinking':False, 'effort':'balanced'}
+    prompt=PROMPT+' '+performance_note if performance_note else PROMPT
+    guard=_EchoGuard(question,emit)
+    conversational_reply(url,model,history,stop,guard,performance,stream,system_prompt=prompt)
+    if guard.echo and not stop.is_set():
+        emit('status','Trying your question again…')
+        retry=_EchoGuard(question,emit)
+        conversational_reply(url,model,history,stop,retry,performance,stream,
+                             system_prompt=prompt+' Answer the latest request in your own words. Your previous attempt only repeated it.')
+        if retry.echo and not stop.is_set():
+            raise ValueError('The model repeated the question twice. Rephrase it or select another local model.')
+
+
+class _Events(QObject):
+    event = Signal(int, str, object)
+    imported = Signal(str, str)
+
+
+class PersonPage(QWidget):
+    back = Signal()
+    models = Signal()
+    setup = Signal()
+    setupVideo = Signal()
+
+    def __init__(self, state, parent=None, *, motion=True, native_profile=None, native_ready=None, native_release=None):
+        super().__init__(parent)
+        self.state = Path(state)
+        self.native_profile = native_profile
+        self.native_ready = native_ready or (lambda:False)
+        self.native_release = native_release
+        self.file = self.state/'ai-person'/'conversation.json'
+        self.history = []
+        self.serial = 0
+        self.stop_event = None
+        self.preload_stop = None
+        self.part = ''
+        self.direction = Direction()
+        self.explicit = None
+        self.actions=[]
+        self.voice = LiveVoice(state, self, persona=True)
+        self.events = _Events(self)
+        self.events.event.connect(self._event, Qt.QueuedConnection)
+        self.events.imported.connect(self._clip_imported, Qt.QueuedConnection)
+        self.flush = QTimer(self)
+        self.flush.setSingleShot(True)
+        self.flush.setInterval(65)
+        self.flush.timeout.connect(self.draw_transcript)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(24, 16, 24, 16)
+        outer.setSpacing(12)
+        header = QHBoxLayout()
+        back = QPushButton('‹  Studio')
+        back.clicked.connect(self.back)
+        header.addWidget(back)
+        heading = QLabel('AI Person')
+        heading.setStyleSheet('font-size:25px;font-weight:650;padding-left:12px;')
+        header.addWidget(heading, 1)
+        self.choice = QComboBox()
+        self.choice.setAccessibleName('Conversation model')
+        for title, model in [('Auto · local model', 'auto'), ('OpenZero 1.7B',DEFAULT_LOCAL_MODEL),
+                             (QWEN4_LABEL+' · Local large',QWEN4_MODEL),('Qwen3.6 35B A3B',QWEN_LOCAL_MODEL)]:
+            self.choice.addItem(title, model)
+        header.addWidget(self.choice)
+        models = QPushButton('Models')
+        models.clicked.connect(self.models)
+        header.addWidget(models)
+        outer.addLayout(header)
+        split = QSplitter(Qt.Horizontal)
+        outer.addWidget(split, 1)
+        left = QWidget()
+        video = QVBoxLayout(left)
+        video.setContentsMargins(0,0,9,0)
+        self.stage = PersonStage(state,motion=motion)
+        video.addWidget(self.stage, 1)
+        controls = QHBoxLayout()
+        controls.addWidget(QLabel('Expression'))
+        self.mood = QComboBox()
+        self.mood.setAccessibleName('Facial expression')
+        self.mood.addItem('Automatic','auto')
+        for name in MOODS:
+            self.mood.addItem(name.title(),name)
+        self.mood.currentIndexChanged.connect(self.select_expression)
+        controls.addWidget(self.mood)
+        self.videos = QToolButton()
+        self.videos.setText('Video options')
+        self.videos.setPopupMode(QToolButton.InstantPopup)
+        self.video_menu=QMenu(self.videos)
+        self.video_menu.aboutToShow.connect(self._video_menu)
+        self.videos.setMenu(self.video_menu)
+        controls.addWidget(self.videos)
+        controls.addStretch()
+        self.motion = QCheckBox('Motion')
+        self.motion.setChecked(motion)
+        self.motion.toggled.connect(self.stage.set_motion)
+        controls.addWidget(self.motion)
+        video.addLayout(controls)
+        split.addWidget(left)
+        right = QFrame()
+        side = QVBoxLayout(right)
+        side.setContentsMargins(15,0,0,0)
+        title = QHBoxLayout()
+        subtitle = QLabel('Conversation')
+        subtitle.setStyleSheet('font-size:18px;font-weight:600;')
+        title.addWidget(subtitle,1)
+        new = QPushButton('New chat')
+        new.clicked.connect(self.new_chat)
+        title.addWidget(new)
+        side.addLayout(title)
+        self.info = QLabel('On this device')
+        self.info.setTextFormat(Qt.PlainText)
+        self.info.setWordWrap(True)
+        self.info.setObjectName('muted')
+        side.addWidget(self.info)
+        self.transcript = QTextBrowser()
+        self.transcript.setAccessibleName('Conversation with Zero')
+        self.transcript.setPlaceholderText('Your conversation with Zero appears here.')
+        self.transcript.setStyleSheet('QTextBrowser { background:#101c24; border-radius:10px; padding:12px; }')
+        side.addWidget(self.transcript,1)
+        self.notice = QLabel()
+        self.notice.setTextFormat(Qt.PlainText)
+        self.notice.setWordWrap(True)
+        self.notice.setStyleSheet('color:#ffdaa0;')
+        self.notice.hide()
+        side.addWidget(self.notice)
+        compose = QHBoxLayout()
+        self.input = QLineEdit()
+        self.input.setPlaceholderText('Message Zero…')
+        self.input.setAccessibleName('Message Zero')
+        self.send_button = QPushButton('Send')
+        self.input.returnPressed.connect(self.send_input)
+        self.send_button.clicked.connect(self.send_input)
+        compose.addWidget(self.input,1)
+        compose.addWidget(self.send_button)
+        side.addLayout(compose)
+        split.addWidget(right)
+        split.setSizes([640,420])
+        self.controls = CallBar(title='Call Zero')
+        self.controls.bind(self.voice)
+        self.controls.toggle.connect(self.toggle_call)
+        self.controls.configure.connect(self.setup)
+        outer.addWidget(self.controls)
+        self.voice.changed.connect(self.stage.status)
+        self.voice.capture.changed.connect(self._capture_status)
+        self.voice.utterance.connect(self.submit)
+        self.voice.playback.connect(self.stage.playback)
+        self.voice.word.connect(self.stage.word)
+        self.voice.output.prepared.connect(self.stage.prepare)
+        self.voice.output.ready_for_playback = self.stage.neural.ready_for_audio
+        self.stage.warning.connect(self.warn)
+        self.stage.engineStatus.connect(self.controls.status.setToolTip)
+        self.voice.interruptRequested.connect(self.cancel_reply)
+        self.voice.warning.connect(self.warn)
+        self.load()
+        self.choice.currentIndexChanged.connect(self.save)
+        self.controls.headset.toggled.connect(self.save)
+        self.controls.voices.triggered.connect(self.save)
+        self.motion.toggled.connect(self.save)
+        self.draw_transcript()
+
+    def _video_menu(self):
+        self.video_menu.clear()
+        self.video_menu.addAction('Set up local MuseTalk video…',self.setupVideo)
+        gpu=self.video_menu.addAction('Use live GPU lip sync when installed')
+        gpu.setCheckable(True)
+        gpu.setChecked(self.stage.live_gpu)
+        gpu.toggled.connect(self.stage.use_live_gpu)
+        gpu.toggled.connect(self.save)
+        self.video_menu.addAction('Import a performance video…',self.choose_clip)
+        self.video_menu.addSeparator()
+        for key,title in GESTURES.items():
+            if key!='idle' and self.stage.deck.available(key):
+                self.video_menu.addAction(title,lambda checked=False,k=key:self.stage.perform([k]))
+
+    def choose_clip(self):
+        self.leave()
+        roles=list(GESTURES)
+        label,ok=QInputDialog.getItem(self,'Performance video','When should Zero play this clip?',list(GESTURES.values()),0,False)
+        if not ok:
+            return
+        path,_=QFileDialog.getOpenFileName(self,'Choose a performance video','','Video (*.mp4 *.webm *.mov *.m4v)')
+        if not path:
+            return
+        key=roles[list(GESTURES.values()).index(label)]
+        self.videos.setEnabled(False)
+        self.warn('Importing performance video…')
+        def copy():
+            try:
+                import_clip(self.state,key,path)
+            except (OSError,ValueError) as exc:
+                self.events.imported.emit(key,str(exc))
+            else:
+                self.events.imported.emit(key,'')
+        threading.Thread(target=copy,daemon=True).start()
+
+    @Slot(str,str)
+    def _clip_imported(self,key,error):
+        self.videos.setEnabled(True)
+        self.warn(error)
+        if error:
+            return
+        self.stage.deck.custom=imported(self.state)
+        self.stage.mouths.pop(key,None)
+        if self.stage.isVisible() and self.stage.motion:
+            self.stage.deck.start()
+            if key!='idle':
+                self.stage.perform([key])
+
+    def load(self):
+        try:
+            data = json.loads(self.file.read_text(encoding='utf-8'))
+            if not isinstance(data,dict) or not isinstance(data.get('messages'),list):
+                raise ValueError('Invalid conversation')
+            self.history = [m for m in data['messages'] if isinstance(m,dict) and m.get('role') in ('user','assistant') and isinstance(m.get('content'),str)]
+            self.choice.setCurrentIndex(max(0,self.choice.findData(data.get('model','auto'))))
+            self.controls.headset.setChecked(data.get('headphones') is True)
+            for action in self.controls.voices.actions():
+                if action.data()==data.get('voice','auto'):
+                    action.setChecked(True)
+                    self.voice.output.preference = action.data()
+            if isinstance(data.get('motion'), bool):
+                self.motion.setChecked(data['motion'])
+            self.stage.use_live_gpu(data.get('live_gpu',True) is not False)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, UnicodeError):
+            self.warn('The saved conversation could not be read. The previous file will be kept.')
+            if self.file.is_file():
+                self.file = self.file.with_name(f'conversation-recovered-{time.time_ns()}.json')
+
+    def save(self, *_):
+        data = dict(messages=self.history,model=self.choice.currentData(),headphones=self.controls.headset.isChecked(),
+                    voice=self.voice.output.preference,motion=self.motion.isChecked(),live_gpu=self.stage.live_gpu)
+        try:
+            atomic_write(self.file,json.dumps(data,ensure_ascii=False).encode('utf-8'))
+        except OSError as exc:
+            self.warn('Could not save this conversation. '+str(exc))
+
+    def warn(self, text):
+        self.notice.setText(text)
+        self.notice.setVisible(bool(text))
+
+    def new_chat(self):
+        self.leave()
+        if self.history:
+            try:
+                self.file.rename(self.file.with_name(f'conversation-{time.time_ns()}.json'))
+            except OSError as exc:
+                self.warn('Could not archive the previous conversation. '+str(exc))
+                return
+        self.history = []
+        self.file = self.state/'ai-person'/'conversation.json'
+        self.input.clear()
+        self.warn('')
+        self.stage.expression('neutral')
+        self.draw_transcript()
+        self.save()
+
+    def select_expression(self):
+        self.stage.expression(self.mood.currentData() if self.mood.currentData()!='auto' else self.explicit or 'neutral')
+
+    def toggle_call(self):
+        if self.voice.active:
+            self.leave()
+            if self.stage.motion:
+                self.stage.perform(['goodbye'])
+        else:
+            self.cancel_reply()
+            self.warn('')
+            self.preload_stop = threading.Event()
+            threading.Thread(target=preload,args=(self.state,self.choice.currentData(),self.preload_stop,self.native_ready()),daemon=True).start()
+            self.voice.start()
+            if self.stage.motion:
+                self.stage.warm_video()
+                self.stage.perform(['hello'])
+
+    def send_input(self):
+        text = self.input.text().strip()
+        if text:
+            self.input.clear()
+            self.submit(text)
+
+    def _capture_status(self,phase,message):
+        if self.voice.active and phase=='idle' and message.startswith('No speech was recognized'):
+            self.stage.perform(['clarify'])
+
+    def submit(self, text):
+        if self.stop_event or self.voice.responding:
+            self.cancel_reply()
+            self.voice.output.stop()
+        self.warn('')
+        self.explicit = requested_mood(text)
+        self.select_expression()
+        actions=self.actions=actions_for(text)
+        performance_note=''
+        if actions:
+            actual=self.stage.perform(actions)
+            missing=[GESTURES[a] for a in actions if a not in actual]
+            if actual:
+                performance_note='The video player accepted these visible actions: '+', '.join(GESTURES[a] for a in actual)+'.'
+            if missing:
+                performance_note+=' The video could not perform '+', '.join(missing)+'.'
+                self.warn('Add a performance under Video options for '+', '.join(missing)+'.')
+        self.direction = Direction()
+        self.part = ''
+        self.history.append({'role':'user','content':text})
+        self.save()
+        self.draw_transcript()
+        self.serial += 1
+        serial = self.serial
+        stop = self.stop_event = threading.Event()
+        if self.voice.active:
+            self.voice.begin_reply()
+        else:
+            self.stage.status('thinking','Thinking')
+        events = self.events
+        def publish(kind, data):
+            if not stop.is_set() and kind in ('status','model','delta','message'):
+                events.event.emit(serial, kind, data)
+        history, selection = list(self.history), self.choice.currentData()
+        def work():
+            try:
+                reply(self.state,history,selection,stop,publish,native_profile=self.native_profile,
+                      native_ready=self.native_ready(),performance_note=performance_note)
+            except Exception as exc:
+                if not stop.is_set():
+                    events.event.emit(serial,'error',str(exc) or type(exc).__name__)
+            finally:
+                if not stop.is_set():
+                    events.event.emit(serial,'finished',None)
+        threading.Thread(target=work,daemon=True).start()
+
+    def take(self, mood, content):
+        if mood and not self.explicit and not self.actions and self.mood.currentData()=='auto':
+            self.stage.expression(mood)
+        if content:
+            self.part += content
+            self.voice.feed(content)
+            if not self.flush.isActive():
+                self.flush.start()
+
+    @Slot(int,str,object)
+    def _event(self, serial, kind, data):
+        if serial!=self.serial:
+            return
+        if kind=='delta':
+            self.take(*self.direction.feed(data))
+        elif kind=='message':
+            if not self.part and not self.direction.buffer:
+                self.take(*self.direction.feed(data.get('content',''),final=True))
+            self.take(*self.direction.feed('',final=True))
+        elif kind=='model':
+            title = {DEFAULT_LOCAL_MODEL:'OpenZero 1.7B',QWEN_LOCAL_MODEL:'Qwen3.6 35B A3B',QWEN4_MODEL:QWEN4_LABEL}.get(data,data)
+            self.info.setText('On this device  ·  '+title)
+        elif kind=='status':
+            self.controls.status.setText(str(data))
+        elif kind=='error':
+            self.warn(data)
+        elif kind=='finished':
+            self.stop_event = None
+            self.take(*self.direction.feed('',final=True))
+            if self.part.strip():
+                self.history.append({'role':'assistant','content':self.part.strip()})
+            self.part = ''
+            self.save()
+            self.draw_transcript()
+            if self.voice.active:
+                self.voice.finish()
+            else:
+                self.stage.status('ready','Ready to call')
+
+    def cancel_reply(self):
+        self.serial += 1
+        self.stage.interrupt()
+        if self.stop_event:
+            self.stop_event.set()
+        self.stop_event = None
+        if self.part.strip():
+            self.history.append({'role':'assistant','content':self.part.strip(),'interrupted':True})
+            self.save()
+        self.part = ''
+        self.draw_transcript()
+
+    def leave(self):
+        if self.preload_stop:
+            self.preload_stop.set()
+            self.preload_stop = None
+        self.cancel_reply()
+        self.voice.end()
+        self.stage.neural.close()
+        self.stage.playback(None)
+        if self.native_release:
+            self.native_release()
+
+    def hideEvent(self, event):
+        if self.voice.active or self.stop_event:
+            self.leave()
+        elif self.native_release:
+            self.native_release()
+        super().hideEvent(event)
+
+    def draw_transcript(self):
+        bar = self.transcript.verticalScrollBar()
+        bottom = bar.value() >= bar.maximum()-3
+        pos = bar.value()
+        entries = self.history[-80:] + ([{'role':'assistant','content':self.part}] if self.part else [])
+        html = []
+        for entry in entries:
+            mine = entry['role']=='user'
+            title, color = ('You','#acdacf') if mine else ('Zero','#e4bb82')
+            text = escape(entry['content']).replace('\n','<br>')
+            interrupted = ' · interrupted' if entry.get('interrupted') else ''
+            html.append(f'<p style="margin-top:12px;color:{color}"><b>{title}</b>{interrupted}</p><p style="color:#edf0ed">{text}</p>')
+        self.transcript.setHtml(''.join(html))
+        bar.setValue(bar.maximum() if bottom else pos)

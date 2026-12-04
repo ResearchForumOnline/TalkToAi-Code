@@ -29,3 +29,11 @@ The 8.5.0 Windows installer and portable archive bundle Python and the required 
 ## Kenney game assets
 
 The Windows app includes 25 game asset packs created by Kenney under CC0 1.0. The bundled collection contains the original archives, individual license notices and a catalog linking each pack to its creator page. Project imports include the creator notice and source receipt. [Kenney assets](https://kenney.nl/assets) · [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)
+
+## Local conversation and video
+
+The optional Qwen4 installation uses Unsloth’s GGUF conversion of Qwen4-35B-A3B and the llama.cpp runtime. The app downloads them to the model library you select. [Qwen model](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [Unsloth GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) · [llama.cpp release](https://github.com/ggml-org/llama.cpp/releases/tag/b12969)
+
+Zero’s video performances were supplied for TalkToAi Code. The bundled speech shapes were prepared using MuseTalk. Optional live lip sync uses MuseTalk, Whisper and pretrained autoencoders. Component licenses and model cards are available from their publishers. [MuseTalk](https://github.com/TMElyralab/MuseTalk) · [Whisper](https://huggingface.co/openai/whisper-tiny) · [SD VAE](https://huggingface.co/stabilityai/sd-vae-ft-mse) · [TAESD](https://huggingface.co/madebyollin/taesd)
+
+English streaming dictation uses Vosk. Optional natural speech uses Kokoro with its selected voice. [Vosk models](https://alphacephei.com/vosk/models) · [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M)

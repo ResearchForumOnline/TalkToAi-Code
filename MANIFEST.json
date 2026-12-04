@@ -45,7 +45,7 @@
   },
   {
     "path": "README.md",
-    "sha256": "8e3888da385969d26db7b6238a8c85939da39bca7fc56af184548159d78676b3"
+    "sha256": "143d22fe348c97225482a807c82d6cbd3f36822bddc6312c26d86d73949c60d7"
   },
   {
     "path": "RELEASE-NOTES.md",
@@ -57,11 +57,11 @@
   },
   {
     "path": "THIRD-PARTY-NOTICES.md",
-    "sha256": "a461464e6de3a4d7cb6b20a9a9985a85c770f20dabc11589d4e0a7b6e121c973"
+    "sha256": "9b49de30b5cf055267977e0453e07d280e71ef5291d493b93da6855ad13ceee1"
   },
   {
     "path": "TalkToAi-Code.iss",
-    "sha256": "036488407f9c080af59841cbb2d54f5c753861e81424a0dce4a9c4684875a360"
+    "sha256": "608002aac58fc443db7eeb57b8699e98ceaa5d0d8a2c231b480d6c1ab97e1782"
   },
   {
     "path": "activity_bar.py",
@@ -69,7 +69,7 @@
   },
   {
     "path": "agent_core.py",
-    "sha256": "9595c784ed3646b140d6aed060165fd46f19d6adc57caee0645f533497a842e1"
+    "sha256": "faf74bfc068bc8e2ec4a6d5079a53d061b884076ab73f35459646d112194f46a"
   },
   {
     "path": "agent_focus.py",
@@ -78,6 +78,10 @@
   {
     "path": "agent_workflow.py",
     "sha256": "40125308b773b8e401ecdf81c66bf5af34ff4f20ad2830180dea75c06042d850"
+  },
+  {
+    "path": "ai_person.py",
+    "sha256": "aab0f7cab4548fe9d7f3756bd2e72b81e2ec8844d70f4a72eea8844eec2bb6bb"
   },
   {
     "path": "amd_runtime.py",
@@ -93,7 +97,7 @@
   },
   {
     "path": "app.py",
-    "sha256": "6ebbf1c45f9556d009967411f6e38df6844ff0eca64715a0bde786ec03cc1462"
+    "sha256": "a7da44a6b2eee5accfc47e2ec1143b8665a1f64ae081e2a1f4cb2c0f77b4bccd"
   },
   {
     "path": "app_preferences.py",
@@ -272,6 +276,286 @@
     "sha256": "3b89e478cf7a447ccd69a2a746bbefd9417ba2bea725ece697b7f3bf087f0c6a"
   },
   {
+    "path": "assets/zero-video/angry-faces.jpg",
+    "sha256": "a98d2d8589f1f9e3f95a17d5319cbe08500421f2c0a7c0073adac7e33b66bca7"
+  },
+  {
+    "path": "assets/zero-video/angry-lips.webp",
+    "sha256": "4dd646cd898838d6a85b73be4d51e715ca0abd2324aca0725d5ac0d473060edd"
+  },
+  {
+    "path": "assets/zero-video/angry-poster.jpg",
+    "sha256": "19f8f4ce42a290fbbe4ec8da8d28395fb277ac309c70d67b877116b698cbae64"
+  },
+  {
+    "path": "assets/zero-video/angry.json",
+    "sha256": "c240161c4c667c499bb5c096caa2043ec210b075fab419e8de2a8885abe98e41"
+  },
+  {
+    "path": "assets/zero-video/angry.mp4",
+    "sha256": "1bbf24f71a053251eda22451b384b80bff668e7cf4959ff664173b5615b476ee"
+  },
+  {
+    "path": "assets/zero-video/clarify-faces.jpg",
+    "sha256": "97e26f300495b005c0468a5476267307380067095b983da236657a71985740ad"
+  },
+  {
+    "path": "assets/zero-video/clarify-lips.webp",
+    "sha256": "ecbf3031515cb0e52bf284053d3991d569927eb6a600f6f901eeeb397bbc4fcb"
+  },
+  {
+    "path": "assets/zero-video/clarify-poster.jpg",
+    "sha256": "32f2fcd449425d3fabc953038fedac79fb1af268326ef9273539356e99ba7528"
+  },
+  {
+    "path": "assets/zero-video/clarify.json",
+    "sha256": "2a80c47cd5b62def9ff97b437234cd040d3763b5ce11d6e8e631568e34537657"
+  },
+  {
+    "path": "assets/zero-video/clarify.mp4",
+    "sha256": "fb6730b37b5e2b1dde46c7cbd799a9186119df603085b8d14514cf4c66d3dc3d"
+  },
+  {
+    "path": "assets/zero-video/dance-faces.jpg",
+    "sha256": "a76dc6123df90df77d248c4368b2805d830e6a32b7c4e23908d6532eb3158731"
+  },
+  {
+    "path": "assets/zero-video/dance-lips.webp",
+    "sha256": "fe4baed79fcce09e34538c0634e76180076ed7ef4e5b51f76ded5050ef085e18"
+  },
+  {
+    "path": "assets/zero-video/dance-poster.jpg",
+    "sha256": "d470726e99d5f4abef5f80f8ddd82205bb7af5c6c965a00f900b4891d065ef59"
+  },
+  {
+    "path": "assets/zero-video/dance.json",
+    "sha256": "a5462a210bc6b946c74b1add00688b87bb6b72b17afb409c36a5af8b41727ecf"
+  },
+  {
+    "path": "assets/zero-video/dance.mp4",
+    "sha256": "3c1aea093e088b899213b86e2e256849473537bedf7d5f1a0d399e6d4d18fa3b"
+  },
+  {
+    "path": "assets/zero-video/goodbye-faces.jpg",
+    "sha256": "3de4500467603f49ff55f2f9528c2d38cc90a3f8b5f55b8503a62ff080d81798"
+  },
+  {
+    "path": "assets/zero-video/goodbye-lips.webp",
+    "sha256": "fad96cc7864191320cdd42907234f464ed580c8acd4fffd412bb7c49b628fa22"
+  },
+  {
+    "path": "assets/zero-video/goodbye-poster.jpg",
+    "sha256": "7478278ed7595f8158c21ba71507f40eadfd4f68b1e96828f31250c987e7b67c"
+  },
+  {
+    "path": "assets/zero-video/goodbye.json",
+    "sha256": "0729a62dec5cc0691a90d726c9f044432404d829f58227633919ac5cdf1bdcea"
+  },
+  {
+    "path": "assets/zero-video/goodbye.mp4",
+    "sha256": "6c3d2a18fa97069286424695324ab5e28506c94b53e0bf68987ca36f2b3f1f4d"
+  },
+  {
+    "path": "assets/zero-video/happy-faces.jpg",
+    "sha256": "0d967c552a43fa6bf56b6905f7e3d0cf86cf3187e92388a07c9489783c325374"
+  },
+  {
+    "path": "assets/zero-video/happy-lips.webp",
+    "sha256": "f3251d915ae54379d3d52780f41a34330720a9644ff9dab2c94269db98532804"
+  },
+  {
+    "path": "assets/zero-video/happy-poster.jpg",
+    "sha256": "bad40475b34a1adea31442cde7129fa4abeacd6892c8098f7514912816942c2d"
+  },
+  {
+    "path": "assets/zero-video/happy.json",
+    "sha256": "e9acddec1bb68f3a54db9799d1511a1a682ae530556f5c8fd602201ab52449ab"
+  },
+  {
+    "path": "assets/zero-video/happy.mp4",
+    "sha256": "1d69e4a7f9bf15a431c8bca409528fad1f255cd9b901aa4ddc1083dd3a58da9e"
+  },
+  {
+    "path": "assets/zero-video/hello-faces.jpg",
+    "sha256": "d7c4c8209e6aece4a096f0813f2d3f2e0cb7f98c0af3d6a06315980c867dea3e"
+  },
+  {
+    "path": "assets/zero-video/hello-lips.webp",
+    "sha256": "3b999d1f68c8f7aa5af6acb23ba449726375c3e939dfaa47487c87be5711c8a0"
+  },
+  {
+    "path": "assets/zero-video/hello-poster.jpg",
+    "sha256": "6bee22ec9dab6eb08f5a5cc5b964d9bd6d69ef7a8e5519534e0e38a5fa221489"
+  },
+  {
+    "path": "assets/zero-video/hello.json",
+    "sha256": "d3385068a8572c015e14de5a50b72864210bef39f131ca2cb1cfc6682d953d9c"
+  },
+  {
+    "path": "assets/zero-video/hello.mp4",
+    "sha256": "7cc266856858a3a875affa9862d1be95b92be3752ac6a980e7ac2d1685e3c702"
+  },
+  {
+    "path": "assets/zero-video/idle-faces.jpg",
+    "sha256": "95fe48f5401bc85042bad731dc75a0461c00f5eaa66b7ceffde445efe91a1cc5"
+  },
+  {
+    "path": "assets/zero-video/idle-lips.webp",
+    "sha256": "077f6c9644a7548f9bc36e0f1cd283bce31a40b31bee42f8a830f516d24e2c4a"
+  },
+  {
+    "path": "assets/zero-video/idle-poster.jpg",
+    "sha256": "ac655917a5e4dc3dca778529ccd9adb034bc18345fe9150e1ecf84ac43d80a76"
+  },
+  {
+    "path": "assets/zero-video/idle.json",
+    "sha256": "ee83c15b4495d1d563aae7098d04efc363de2e379dd2ae0b2d18e8d0b1d8ebaa"
+  },
+  {
+    "path": "assets/zero-video/idle.mp4",
+    "sha256": "d732a53ece4227104ff9bac453188d713d09dbc2d65e19544d12e487732ff17e"
+  },
+  {
+    "path": "assets/zero-video/mardy-faces.jpg",
+    "sha256": "5305acc4a2939ed11cb24a963fbdaa875aa6ebe418b7fcc9780e5fc2ade18ed5"
+  },
+  {
+    "path": "assets/zero-video/mardy-lips.webp",
+    "sha256": "bd1839ce9ab3d121d5d9933ccbd4a790c29c741f69a621d713df144b8a09abda"
+  },
+  {
+    "path": "assets/zero-video/mardy-poster.jpg",
+    "sha256": "b95f27577906b69e544ba3136f215e686c345cc01f7f6cb4be8562404cf01193"
+  },
+  {
+    "path": "assets/zero-video/mardy.json",
+    "sha256": "f0fb2201474682270a0a217c7a3d75391ee585506547f324bc5344dcd454ea03"
+  },
+  {
+    "path": "assets/zero-video/mardy.mp4",
+    "sha256": "622c8ffc0af815048c9ee25799ec0c6f90a9046d664266099f25bc28c2e9a8cd"
+  },
+  {
+    "path": "assets/zero-video/nod-faces.jpg",
+    "sha256": "c7d671dfdd74d6af1ecc8cfce2265a732eb71aed55a28404611fa0584b4fad52"
+  },
+  {
+    "path": "assets/zero-video/nod-lips.webp",
+    "sha256": "a75b12e99b138bf742e3d35d7af028bafb148a42b2d062ab076cf69bf177254c"
+  },
+  {
+    "path": "assets/zero-video/nod-poster.jpg",
+    "sha256": "f3e5096b7a34f39d070e898828741ba7bcbe6fe53030e1ee099aada5d1760a1a"
+  },
+  {
+    "path": "assets/zero-video/nod.json",
+    "sha256": "dcc3d03eaaca609fedb0f7944613a2e7823a2566a6341ee6de982406cd7e4c14"
+  },
+  {
+    "path": "assets/zero-video/nod.mp4",
+    "sha256": "4cee8665d063a9aa9c307859fa2da99db1c659eab891803db1aceb557a9a5101"
+  },
+  {
+    "path": "assets/zero-video/one-faces.jpg",
+    "sha256": "ad00480a23369289aa26368917cd7407aa1048eb825d1bc02371f00384eb5d3a"
+  },
+  {
+    "path": "assets/zero-video/one-lips.webp",
+    "sha256": "757102413ca363d3731cde5bede9bd3664d4d3eede8c0ccfa13a51630af589a8"
+  },
+  {
+    "path": "assets/zero-video/one-poster.jpg",
+    "sha256": "6e0d28ac652a8e574e82a0ac4b95d000cc0b596332d44d6eb6a7dff72d6d7f6c"
+  },
+  {
+    "path": "assets/zero-video/one.json",
+    "sha256": "0485bc9706c463a8d44a9e2de3b82370ca9845aa751ae3e891d05ac45cff4368"
+  },
+  {
+    "path": "assets/zero-video/one.mp4",
+    "sha256": "4c007d032f5cfe28c4c0ffca1d97431ee2dc5630546ece2275630f78f2b821a3"
+  },
+  {
+    "path": "assets/zero-video/sad-faces.jpg",
+    "sha256": "51dd6a6c4e4b82941a7a0c100ae2af24ed22221c67b50c03c636d7a6571745d1"
+  },
+  {
+    "path": "assets/zero-video/sad-lips.webp",
+    "sha256": "778547c02f42aaa41f5839c8971b529fab5b1ab6bf2908af0756e7bb7218f056"
+  },
+  {
+    "path": "assets/zero-video/sad-poster.jpg",
+    "sha256": "aa949eafcaf16aa9f85551c798b401a84515a08c1c22aa655b62534523c6eddf"
+  },
+  {
+    "path": "assets/zero-video/sad.json",
+    "sha256": "1851abf63bd26111d1c179d8c566bc0ce35e4a49b37951893da660ba6edead82"
+  },
+  {
+    "path": "assets/zero-video/sad.mp4",
+    "sha256": "468b17180b5559a8ba7c1f01aefe003b8201b61bdeecd5accbc74d91b72294e3"
+  },
+  {
+    "path": "assets/zero-video/speaking-faces.jpg",
+    "sha256": "910575210855c5b3bff63d37f1b714032ed623ef624e9153b30e233562a622f4"
+  },
+  {
+    "path": "assets/zero-video/speaking-lips.webp",
+    "sha256": "73b14772202aa0965321e4a716815ec2f35abb7e9d7eb6b513f012c22c90854c"
+  },
+  {
+    "path": "assets/zero-video/speaking-poster.jpg",
+    "sha256": "f5a739276580f93c7a327e8a83c5276d11e649dc31d174c516672f38c9351b61"
+  },
+  {
+    "path": "assets/zero-video/speaking.json",
+    "sha256": "68287120ac96c82c843ac178c2ed18aa8a8c0f12da611952f8dac81d5afa4865"
+  },
+  {
+    "path": "assets/zero-video/speaking.mp4",
+    "sha256": "f4bd2054efbe9cd68b077dec1bb5cd21f0cdbc002394aa35ebd35563c57444c6"
+  },
+  {
+    "path": "assets/zero-video/thinking-faces.jpg",
+    "sha256": "a3c2e422b8554f1ae38c2af2f0d9971142cb58702073cda0899611706c18c339"
+  },
+  {
+    "path": "assets/zero-video/thinking-lips.webp",
+    "sha256": "00193cc7a3c7908eaedbc56c2dabcf5172f3782616bbb98a3d31db7cd9a48a4f"
+  },
+  {
+    "path": "assets/zero-video/thinking-poster.jpg",
+    "sha256": "7539c140292af7cf0c31f7fce41a37cae272e438d54d98ad8647dcd01067d4c5"
+  },
+  {
+    "path": "assets/zero-video/thinking.json",
+    "sha256": "8a91e172ace996991c054fceb500067b1494ca2fa9e39f04d53affbe01b19e69"
+  },
+  {
+    "path": "assets/zero-video/thinking.mp4",
+    "sha256": "ccf13965908a9c502a17ac9015765fe62318c664de1827745594e52edeaaefa9"
+  },
+  {
+    "path": "assets/zero-video/wave-faces.jpg",
+    "sha256": "3cb3d73da1cb788c9d3ee086c52ea7c0770e5497871598fc7a3e02247b055c36"
+  },
+  {
+    "path": "assets/zero-video/wave-lips.webp",
+    "sha256": "77aa50d31fcab00eaf4fca3cb7732b5fb8a22248a170a0e898a1b339270bb6b7"
+  },
+  {
+    "path": "assets/zero-video/wave-poster.jpg",
+    "sha256": "7e0a03ede5e721d94b95d857ab14600614d16504793e4bbdbfd14c50b9157a01"
+  },
+  {
+    "path": "assets/zero-video/wave.json",
+    "sha256": "78018936a527c8069e5b0c5c67e0f2c7509a522f1d1ac5de9c85333b6cd3fb2a"
+  },
+  {
+    "path": "assets/zero-video/wave.mp4",
+    "sha256": "3e477f5d8f019d84b657e21aa13c63139d58c99fd024885dd51510abaf5138cc"
+  },
+  {
     "path": "attachment_ingest.py",
     "sha256": "76a72460bc6a3d1f4e9ad48d99e318c183e49cb2de90dbc2ac106b877a7d7a3a"
   },
@@ -285,7 +569,7 @@
   },
   {
     "path": "benchmark_models.py",
-    "sha256": "ec262c7d439ef3f7972cf51d4459390df60d06a56f84d5faff0e64eb1ab40f21"
+    "sha256": "4af67d0ef8a1f697d5442f482ec715d1a6a72624ef2ccfee954e773cc8524879"
   },
   {
     "path": "browser_tools.py",
@@ -317,7 +601,7 @@
   },
   {
     "path": "conversation.py",
-    "sha256": "d889b0b4fe2cb2b1e60cab9a3a17ef50dda070886fc7709be50f9339095c4692"
+    "sha256": "b7ef8a6c557277e0ef608bc4359e01f9d38ef82c2033ceb79cff803665aabbe4"
   },
   {
     "path": "conversation_export.py",
@@ -701,7 +985,7 @@
   },
   {
     "path": "inkling_runtime.py",
-    "sha256": "f0e29aa986c4c1032a492939af9aa343e9eb3f01dc001d994e90e617dec444f7"
+    "sha256": "f4dd8e3bcda0a522d2b9c7f7f40dc49d62a5022f306097e43f75669b408705cc"
   },
   {
     "path": "install-linux.sh",
@@ -728,6 +1012,10 @@
     "sha256": "b156994476748bafc535e1af7f5b9a02527627baddb1ef18e3a19ae701e65216"
   },
   {
+    "path": "live_voice.py",
+    "sha256": "e0bc327ca95dda86f8c75ade95e8f25954bfa9743a42183ab9ae8f59615dce1e"
+  },
+  {
     "path": "local_tuning.py",
     "sha256": "9e1521a7c32b1073a0a3544717d9f873f66f2a671d6f7b17da16d9ef76252d9c"
   },
@@ -745,11 +1033,11 @@
   },
   {
     "path": "media_models.py",
-    "sha256": "12700c966577c1ba225482bd525cefd50508871d5e48cde21567f1e9eab08f56"
+    "sha256": "6e0b13d2b3cb9c87d9aae0463acb284d17bfdb0a2a7c1b0e5ddda668c235c69a"
   },
   {
     "path": "media_panel.py",
-    "sha256": "32f8bbe7f37a6f5e8266fdbb564cb314be7f46a5e74da3a4e91209651728a8c8"
+    "sha256": "561771148e4a14ecdccc8cd2becdd9e8e3580d929f3ba278bfc2f61af0de7dfd"
   },
   {
     "path": "media_runtime.py",
@@ -757,31 +1045,59 @@
   },
   {
     "path": "media_setup.py",
-    "sha256": "f059d24e21fe7cd5ebaf1f488b18d682b57bd351fa988141e11a319f27acc8a1"
+    "sha256": "7a1d3a93c86efd4fcaf36cb40ca444de211bd48f5024a27501354fbde5f2617c"
   },
   {
     "path": "model_library.py",
-    "sha256": "b410fa6785f0290d442a05918cb9b219771e27b536c67ee7606ee980bbb45587"
+    "sha256": "e3b4518b99d0a4154243105b070c9ee91573a23069155964312126f755031305"
   },
   {
     "path": "model_library_dialog.py",
-    "sha256": "f4a391b39a0ad9a473b23810753add0453a9f2f0aac02a8db8edf8e0895cb268"
+    "sha256": "a5ba1f1c800449c883a55693263a70f46a77cc7d03c31fd66c9b313acb1501c2"
   },
   {
     "path": "model_storage.py",
     "sha256": "87c31bc86cd8bfe8e80a35fc68380cbe836a87efd4d142370def20a7880ef894"
   },
   {
+    "path": "native/person-signal/CMakeLists.txt",
+    "sha256": "4a5cfae7458ed1e0f8e605581abd7bac3652a09cee25ea8617e38ed24abaa5c2"
+  },
+  {
+    "path": "native/person-signal/person_signal.cpp",
+    "sha256": "fb017998cfff74281cdd1f809c16baf3f6d49646ff5dce9c876841adb9d8483f"
+  },
+  {
+    "path": "neural_video.py",
+    "sha256": "890f8c13ca83a5fc9c9f2a52c09fa5c63a2a212340c03d79909c4949be7e848f"
+  },
+  {
     "path": "offline_assistant.py",
-    "sha256": "32ceacadcc2f1ee264b91953e4a4aac9eeffc0e4c7fac7046e2d0a2e2caf4c19"
+    "sha256": "a9005dbb02a21ca5cfb58b5ed644375fdebe5f3d8f90512da0aadff1b864610d"
   },
   {
     "path": "offline_workbench.py",
-    "sha256": "5fcc5bbd936549a2b4eaea4f33b76c2aa0b410e81f25a651b44cd4705446c716"
+    "sha256": "43b75b4b5708fbc0e04f7df16d5657a5d205c3a6ea71400d747acf34310781a3"
   },
   {
     "path": "ollama_retention.py",
     "sha256": "9ecae76ccc61437742d7e20c2329932015c523fe8e17f08761f8b96f16f9ed1c"
+  },
+  {
+    "path": "person_audio.py",
+    "sha256": "b44393f34ac11cad1f3799315ab7c832a30703b1d870e36547052c8434a69104"
+  },
+  {
+    "path": "person_stage.py",
+    "sha256": "818fa231c37665ecc13e6179fedf5c177f14c465b440a1a86ff731de858f3d06"
+  },
+  {
+    "path": "person_video.py",
+    "sha256": "2ef80cfa99f46ab5b772d83a859e966fb329ca531bbb7e2d4cd1446c3b6f24c3"
+  },
+  {
+    "path": "person_video_models.py",
+    "sha256": "9cc0e28cc8c5e71e5439e48a2351652cf18f89276b13201084b577040ee9f459"
   },
   {
     "path": "platform_paths.py",
@@ -841,7 +1157,11 @@
   },
   {
     "path": "providers.py",
-    "sha256": "f85e7c2599f89bf0f3b39ef0e7caa57e6e68015d4d4a08320d7223c60c91b6f7"
+    "sha256": "57ad9a79a7aef0ceff86066a5ab13bc6321b77777866d102b2ae8c9ba13a4e2f"
+  },
+  {
+    "path": "qwen4_runtime.py",
+    "sha256": "e278d412e5dd665f6a0241606a71ac7c7c38efa70e6dd174eaea51add84b9367"
   },
   {
     "path": "reasoning_stream.py",
@@ -849,7 +1169,7 @@
   },
   {
     "path": "release_checks.py",
-    "sha256": "85ed4244df5cd7c393d9248e24d5e2fe461e866388375737a7ac14a23519f8b0"
+    "sha256": "a91b2af15714d42af0c748b81bdda43e9e92a5d3ab1d86a761e9a1515af7f222"
   },
   {
     "path": "remote_intent.py",
@@ -873,7 +1193,7 @@
   },
   {
     "path": "routing.py",
-    "sha256": "7a91fdf5bc20579206bdfea9bdfea97409ea05582066b0226caec43605594088"
+    "sha256": "3abde166b07f8368d190f83d01cdfa639f01e0890d4fa293ba9954c5122ce79c"
   },
   {
     "path": "routing_evaluation.py",
@@ -937,11 +1257,19 @@
   },
   {
     "path": "scripts/build-desktop-app.py",
-    "sha256": "60f45f6003c010dc99195ffc55b9057eebd0309cdbb5e3190b90d2a98fd154b5"
+    "sha256": "1a67d079db96f39e9193f6426182e047afd209e52f7b90844a0c511dec444493"
+  },
+  {
+    "path": "scripts/build-person-signal.py",
+    "sha256": "f5a3aaa39bcbe267c367308c529a29935c8b9157515760ab4c63f14b79b72821"
   },
   {
     "path": "scripts/build-portable-kit.py",
     "sha256": "cfe61f463c405a8f4e44a3e49f34e15f3ae8c5d1f3d384b890e25b69e143f198"
+  },
+  {
+    "path": "scripts/call-voice-windows.ps1",
+    "sha256": "2975e5ef69e4bc9a7ecadf9ab16ec8c048030b5b78366ee9aa7c1ebc9b5284c1"
   },
   {
     "path": "scripts/check-appimage-offline.sh",
@@ -953,7 +1281,7 @@
   },
   {
     "path": "scripts/media-voice-worker.py",
-    "sha256": "d6f1298868c76fdcb515ebebef528dae8ca33c1a078a53983d3a8198e300cfb9"
+    "sha256": "993ed0c397e9503ea2a82727516eb7e1c4ab02108b96d0e1d7dd4a1ca9865fff"
   },
   {
     "path": "scripts/package-game-assets.py",
@@ -966,6 +1294,14 @@
   {
     "path": "scripts/package-runtime-notices.py",
     "sha256": "58469932be9438cb5261b9683cdfcbc67e9bddc55d4a618785ae4abdc2fd7ae2"
+  },
+  {
+    "path": "scripts/person-video-worker.py",
+    "sha256": "b1da50feeff613c411298a91fe63159b05cb276f6623370bdc508b8a3dc5b11a"
+  },
+  {
+    "path": "scripts/prepare-person-video.py",
+    "sha256": "fe57ef8b8d357adbbc405c14678d9249e038b9cf098dc3240753cbbf72d6b540"
   },
   {
     "path": "scripts/self-heal.py",
@@ -985,7 +1321,7 @@
   },
   {
     "path": "skynet_mode.py",
-    "sha256": "102739a742a9b0536d0cf1c6f922cca80f7245ea2d0c75e19e022ce7d5ff66d0"
+    "sha256": "065a15d03400417f4bc9c986f9696b876400ee033198c362192277b72bed0c8c"
   },
   {
     "path": "ssh_tools.py",
@@ -1008,20 +1344,28 @@
     "sha256": "fbe5a6749012861654047529c129fb07614632602d620f12e4006cd18724a6ca"
   },
   {
+    "path": "store/RELEASE_NOTES_1.11.0.0.md",
+    "sha256": "b1cc6023c7260043ce0822112684fce4dc9ceea4706bf19c0391645a3880ec89"
+  },
+  {
     "path": "store/TalkToAiCode.manifest",
     "sha256": "c9f3692376e279cf2fe7e4634a7a91bf24dcb9bc24e3451885955f6a7ac6c836"
   },
   {
     "path": "store/build-msix.ps1",
-    "sha256": "b3b91fddb9468658d827db0ab3dee69605af6827b7ef406a0755fc9bf8cb24be"
+    "sha256": "a02c170d624464a9b0d00d97f2bae6bfdf71737ccb880ec48a36daddb47834d2"
   },
   {
     "path": "store/build-payload.ps1",
-    "sha256": "d57fa7bed5469b1cedc4c27fd0f6c03e23e9a42dd385b6e4a3d3493c23178b74"
+    "sha256": "fa912e09c2ab4d1b126db0b80b1a242865ef095e814c69716bb4ccef33174c25"
+  },
+  {
+    "path": "stream_dictation.py",
+    "sha256": "f9ba1a8e83bdde72d0eb65cbab39edbb416c998db5b271753cfa3b826fa0b3d1"
   },
   {
     "path": "studio.py",
-    "sha256": "719cf2bfac06d6067fe9618f6896156d36308214ea6a5152cb4b8632fe09af3f"
+    "sha256": "c37f430d6337946d3c1003264d316ec17ab320234e79956dad7479b0398e52a4"
   },
   {
     "path": "task_checklist.py",
@@ -1097,7 +1441,7 @@
   },
   {
     "path": "test_benchmark_models.py",
-    "sha256": "799c7e88e105a555c7ea2990bd4b84fac6ade7e32d58667073688bb81e7f778b"
+    "sha256": "6e9aa1f3b43d74359e3b0e011a8f9becc9cb48902d5c3a9635ee618cf5d3de90"
   },
   {
     "path": "test_browser_workflows.py",
@@ -1113,7 +1457,7 @@
   },
   {
     "path": "test_chat_ui.py",
-    "sha256": "72e5ffcf06380dee1aa9e66f811236948a4eb890ec06e6d536f4c278e794fc3d"
+    "sha256": "e282c2f67a808674a10d75b8937c760f96de64db7bf61c7713e8888bc7cf0fbd"
   },
   {
     "path": "test_chat_web.py",
@@ -1185,7 +1529,7 @@
   },
   {
     "path": "test_inkling_ui.py",
-    "sha256": "22da35a6a0074e581c44d518fd6f10bd3190fad869e8df1de4f4b06bb6efc9dc"
+    "sha256": "c4cef72b5a2be751176cba4f589a6eb0e34faab14a060d295b906f63d2514f1e"
   },
   {
     "path": "test_inventory_providers.py",
@@ -1217,7 +1561,7 @@
   },
   {
     "path": "test_model_library.py",
-    "sha256": "f269bf906ead99ed1afa9a3dc212ee0820454a10957ad060c27ee933276e394e"
+    "sha256": "979ff9c17cf25295bdeb51bddf5281448086e008cb0194d0ad6a3c48a7979bc4"
   },
   {
     "path": "test_model_library_dialog.py",
@@ -1237,11 +1581,11 @@
   },
   {
     "path": "test_offline_assistant.py",
-    "sha256": "b8d75c43d59c0c06c6f291d01b1fb53c44f661245935b3a2a1dc76be6a4ec22d"
+    "sha256": "0ca5c11db50e069f6553caa7abcb15c71461c1da2b22af3d9630fc86ef23cccc"
   },
   {
     "path": "test_offline_ui.py",
-    "sha256": "44d03d5babbbcf16dc214288c9ccbdb10cb53dda0a210352a566e17fcbe894b6"
+    "sha256": "288b3cc1aa657c80ac3e93ee23f76f4df982bfce5ab5bc112b7f93bc5f1dbdce"
   },
   {
     "path": "test_openai_provider.py",
@@ -1290,6 +1634,14 @@
   {
     "path": "test_provider_effort.py",
     "sha256": "2d62e002529fcad765b819cc24b407ebbdf0848ae530d7c786f4ffeca61bcf51"
+  },
+  {
+    "path": "test_qwen4_review.py",
+    "sha256": "81d59e127fa7116dc598d08cbe5b885804d55d4b63eccdca2cdbafbfbce026a9"
+  },
+  {
+    "path": "test_qwen4_ui.py",
+    "sha256": "a8ef07bfd6d819924e2ce407ccd1ef1137b311048268bafde275356fdc6018c4"
   },
   {
     "path": "test_reasoning_stream.py",
@@ -1389,7 +1741,7 @@
   },
   {
     "path": "test_voice_ui.py",
-    "sha256": "8a28c3355c58b1d33bdd457c7cb17d9331dfc724cf983c0e4f638da724e30a93"
+    "sha256": "f27940da8b13caf07ffec90199ca22fab27134d311be478ee706549622b48cad"
   },
   {
     "path": "test_work_packet.py",
@@ -1409,7 +1761,7 @@
   },
   {
     "path": "test_zero_avatar.py",
-    "sha256": "ea86098a69de7cb587cb06cc2805be42d6578ab9bb071810cb66f534aa873e3c"
+    "sha256": "418bee356ae3932e88914a0e23af067a9f61c5c13abb8912443ef220ea793ad0"
   },
   {
     "path": "tool_chains.py",
@@ -1433,19 +1785,23 @@
   },
   {
     "path": "updates.py",
-    "sha256": "5f99a15f4465ec7cb8fde59c47c4216a5c42bf71c36237dff4b4c90f86f78e6e"
+    "sha256": "baeab85de789fb576dbe649571a99746b8d51bc68a123373848b02450df6b9d0"
+  },
+  {
+    "path": "voice_call_bar.py",
+    "sha256": "6c7c3d95f347f00f764310d6a665e59711c36b1baef2a76c974a2c3105cde2ee"
   },
   {
     "path": "voice_dialog.py",
-    "sha256": "e8b52b6064e312257a401defa1d0b5e40fee9e2b1f7af3af7922f432fd7f72f2"
+    "sha256": "34d7f8cce6505815790bd02a7b11ba2417b1092b63bfa7a452a8182b3192a7a5"
   },
   {
     "path": "voice_engines.py",
-    "sha256": "39deaf226a8e57a3efc18fb61e41e9ad526bc77230b97a70b045f29e61a24a0d"
+    "sha256": "e94ae2130160c9570158cab4df4a0b4c1b06f2d47dddf5082d4c432aadf24e88"
   },
   {
     "path": "voice_transcription.py",
-    "sha256": "cba2f496444f5e99a4911e1e03312188115d8c4f90304dc3ec6d0a4f3799dee3"
+    "sha256": "a0cd507f9b5bb3e54349b687e76a957b2ea44efd3f06fdfb72cef1a89a56f9d3"
   },
   {
     "path": "website/index.html",

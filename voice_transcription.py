@@ -299,7 +299,7 @@ def _setup_message(state, windows=False):
             f'Whisper setup: {WHISPER_SETUP_URL}')
 
 
-def transcribe_audio(wav_path, state, stop_event, status=lambda _message: None):
+def transcribe_audio(wav_path, state, stop_event, status=lambda _message: None, *, live=False):
     """Transcribe a private, prerecorded PCM WAV and return text for review."""
     _check_stop(stop_event)
     whisper = find_whisper(state)
@@ -312,10 +312,14 @@ def transcribe_audio(wav_path, state, stop_event, status=lambda _message: None):
         normalize_wav(wav_path, normalized, stop_event)
         if whisper:
             binary, model = whisper
+            from voice_engines import settings
+            config = settings(state)
+            if live and '.en' in model.name.lower():
+                candidates = [config.get('call_whisper_model'), model.with_name('ggml-base.en-q5_1.bin'), model.with_name('ggml-base.en.bin')]
+                model = next((Path(p) for p in candidates if p and Path(p).is_file()), model)
             language = 'en' if re.search(r'\.en(?:-|\.bin\Z)', model.name, re.I) else 'auto'
             status('Transcribing with local Whisper…')
-            from voice_engines import settings
-            worker_python = settings(state).get('whisper_python')
+            worker_python = config.get('whisper_python')
             if worker_python and Path(worker_python) == binary:
                 worker = Path(__file__).resolve().parent / 'scripts' / 'media-voice-worker.py'
                 command = [str(binary), str(worker), 'transcribe', str(model), str(normalized), str(transcript), language]
@@ -323,7 +327,7 @@ def transcribe_audio(wav_path, state, stop_event, status=lambda _message: None):
                 command = [
                     str(binary), '-m', str(model), '-f', str(normalized), '-otxt', '-of',
                     str(transcript.with_suffix('')), '-l', language, '-t', str(min(6, os.cpu_count() or 1)),
-                    '-ng', '-np', '-nt',
+                    '-ng', '-np', '-nt', *(['-bs','1','-bo','1'] if live else []),
                 ]
             try:
                 code = _run_recognizer(command, transcript, stop_event)

@@ -1,6 +1,7 @@
 """Discoverable local tools: the dialog only selects work; Studio owns execution."""
 from pathlib import Path
 import os
+import re
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit,
@@ -21,6 +22,42 @@ def format_report(result):
     if scope:lines.extend(['', 'Scope: ' + scope])
     lines.extend(['', 'Local program result · no model or API request.'])
     return '\n'.join(lines)
+
+
+def file_list_reply(result):
+    """Give the reader and the speaker the same inventory, with bounded narration."""
+    if 'file_paths' not in result:
+        return result['summary'], result['summary']
+    names = [''.join(c if c.isprintable() else ascii(c)[1:-1] for c in path) for path in result['file_paths']]
+    count = result['match_count']
+    caveat = ' I could only check part of the project.' if result['status'] == 'partial' else ''
+    if not names:
+        text = 'I didn’t find any files in the project folders I checked.'
+        if caveat:
+            text = 'I didn’t find any files in the part of the project I could check.'
+        return text, text
+
+    def describe(items):
+        joined = items[0] if len(items) == 1 else ', '.join(items[:-1]) + ' and ' + items[-1]
+        if len(items) == count:
+            return f'I found {joined} in this project.' + caveat
+        return f'I found {count} project files, including {joined}.' + caveat
+
+    def quote(name):
+        # A code span keeps punctuation, links and backticks in a filename literal in Qt Markdown.
+        fence = '`' * (1 + max((len(run) for run in re.findall(r'`+', name)), default=0))
+        return f'{fence} {name} {fence}'
+
+    spoken = describe(names[:3])
+    if len(spoken) > 600:
+        noun = 'file' if count == 1 else 'files'
+        spoken = f'I found {count} project {noun}. The full filenames are in the conversation.' + caveat
+    if len(names) == count and count <= 3:
+        return describe([quote(name) for name in names]), spoken
+    heading = f'I found {count} project files.' + caveat
+    if len(names) < count:
+        heading += f' Showing the first {len(names)}.'
+    return heading + '\n\n' + '\n'.join('- ' + quote(name) for name in names), spoken
 
 
 class LocalToolsDialog(QDialog):

@@ -9,6 +9,7 @@ import urllib.request
 import urllib.error
 from pathlib import Path
 from urllib.parse import urlsplit
+from model_library import QWEN4_MODEL
 
 
 PROVIDER_KEY_HOSTS = {
@@ -338,6 +339,25 @@ def configure_request(profile, request, options):
         if effort:
             request['reasoning_effort'] = effort
         # Leave sampling defaults alone: some reasoning models reject temperature.
+    elif profile.engine == 'llama.cpp' and profile.model == QWEN4_MODEL and urlsplit(profile.base_url).hostname == '127.0.0.1':
+        effort = options.get('reasoning_effort', 'medium')
+        effort = {'minimal':'low', 'xhigh':'high', 'max':'high'}.get(effort, effort)
+        if effort not in ('off', 'low', 'medium', 'high'):
+            effort = 'medium'
+        ceiling = options.get('reasoning_ceiling')
+        levels = ('off', 'low', 'medium', 'high')
+        if ceiling in levels and levels.index(effort) > levels.index(ceiling):
+            effort = ceiling
+        request['chat_template_kwargs'] = {'reasoning_effort': effort}
+        if effort == 'off':
+            request['chat_template_kwargs']['enable_thinking'] = False
+        limit = options.get('num_predict')
+        request['max_tokens'] = min(profile.max_output_tokens, limit) if type(limit) is int and limit > 0 else profile.max_output_tokens
+        request['temperature'] = options.get('temperature', .7 if effort == 'off' else 1.0)
+        request['top_p'] = .8 if effort == 'off' else .95
+        request['top_k'] = 20
+        request['min_p'] = 0.0
+        request['stream_options'] = {'include_usage': True}
     elif profile.is_groq:
         request['max_completion_tokens']=profile.max_output_tokens
         request['temperature']=options.get('temperature',.1)

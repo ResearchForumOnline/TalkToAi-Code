@@ -92,6 +92,11 @@ def recognize_request(text):
         return None
     value = re.sub(r'^(?:please\s+|can you\s+|could you\s+)', '', value, flags=re.I)
     exact_value = value.rstrip(' ?.!')
+    project = r'(?:(?:this|my|the|our) )?(?:(?:current|selected) )?project(?: (?:folder|directory))?'
+    inventory = (rf'(?:list|name|show(?: me)?) (?:all (?:the )?|the )?(?:project files|files(?: in {project}| here)?)'
+                 rf'|(?:what|which) files are (?:in {project}|here)')
+    if re.fullmatch(rf'(?:please )?(?:{inventory})(?:,? please)?', exact_value, re.I):
+        return {'command': 'find_files', 'query': '*'}
     exact = {
         'quick_check': r'(?:check|inspect) (?:this |my |the )?project locally|(?:run )?(?:a )?project quick check',
         'project_report': r'(?:inspect|summari[sz]e|describe) (?:this |my |the )?project|'
@@ -289,20 +294,26 @@ def _project_report(scan):
 
 def _find_files(scan, query):
     pattern = query.casefold().replace('\\', '/')
-    matches = []
-    for path in scan.files:
-        if scan.stopped():
-            break
-        candidate = path.casefold()
+    if pattern == '*':
+        # Inventory already applied scope and limits. Keep observed names even if its deadline expired.
+        matches = scan.files
+    else:
+        matches = []
         glob = any(char in pattern for char in '*?[')
-        found = (fnmatch.fnmatchcase(candidate, pattern) or fnmatch.fnmatchcase(Path(candidate).name, pattern)) if glob else pattern in candidate
-        if found:
-            matches.append(path)
+        for path in scan.files:
+            if scan.stopped():
+                break
+            candidate = path.casefold()
+            found = (fnmatch.fnmatchcase(candidate, pattern) or fnmatch.fnmatchcase(Path(candidate).name, pattern)) if glob else pattern in candidate
+            if found:
+                matches.append(path)
     count = len(matches)
-    details = matches[:scan.limits.max_results]
+    paths = matches[:scan.limits.max_results]
+    details = paths.copy()
     if count > len(details):
         details.append(f'Showing {len(details)} of {count} matches. Use a more specific name.')
-    return _result('find_files', 'completed', f'{count} file matches in the inspected project.', details)
+    return _result('find_files', 'completed', f'{count} file matches in the inspected project.', details,
+                   file_paths=paths, match_count=count)
 
 
 def _find_symbols(scan, query):

@@ -1,0 +1,523 @@
+"""Hands-free turns, ordered local speech synthesis and playback for all three workspaces."""
+from collections import deque
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import subprocess
+import tempfile
+import threading
+
+from PySide6.QtCore import QObject, QTimer, Signal, Qt
+from voice_dialog import VoiceController
+from voice_engines import settings, WavePlayer
+from person_audio import SpeechTrack
+
+
+class Phrases:
+    """Wait for sentence/clause boundaries across arbitrary token splits."""
+    def __init__(self):
+        self.text = ''
+
+    def feed(self, part, *, final=False):
+        self.text += part
+        out = []
+        while self.text:
+            split = None
+            for match in re.finditer(r'[.!?]+[”"’)]*(?=\s)|\n+|[,;:—](?=\s)', self.text):
+                prefix = self.text[:match.end()]
+                if match.group()[0] in ',;:—' and len(prefix) < 86:
+                    continue
+                if re.search(r'\b(?:Mr|Mrs|Ms|Dr|St|Prof|e\.g|i\.e|[A-Z])\.$', prefix):
+                    continue
+                split = match.end()
+                break
+            if split is None and len(self.text) > 190:
+                split = self.text.rfind(' ', 80, 185)
+                if split < 0:
+                    split = None
+            if split is None:
+                if not final:
+                    break
+                split = len(self.text)
+            phrase, self.text = self.text[:split].strip(), self.text[split:].lstrip()
+            if phrase:
+                out.append(phrase)
+        return out
+
+
+def spoken_text(text):
+    text = re.sub(r'\[([^\]\n]+)\]\([^)]+\)', r'\1', text)
+    text = re.sub(r'https?://\S+', '', text)
+    return re.sub(r'\s+', ' ', re.sub(r'[*#\x60]', '', text)).strip()
+
+
+def spoken_summary(text, *, compact=False):
+    text = str(text)
+    if compact and text.lstrip().startswith('{'):
+        try:
+            details = json.loads(text)
+        except (ValueError, RecursionError):
+            details = None
+        if isinstance(details, dict) and {'project', 'engine', 'checks'} <= details.keys():
+            return 'The project details are in the conversation.'
+    text = re.sub(r'\x60{3}[\s\S]*?(?:\x60{3}|$)', ' The code is in the conversation. ', text)
+    if compact and len(text)>700:
+        sentences = Phrases().feed(text, final=True)
+        result = ''
+        for sentence in sentences:
+            if len(result)+len(sentence)>610:
+                break
+            result += ' '+sentence
+        text = (result.strip() or text[:570].rsplit(' ',1)[0])+'. The full result is in the conversation.'
+    return spoken_text(text)
+
+
+def voice_backend(state, persona, preference='auto'):
+    values = settings(state)
+    if preference=='fast' or (preference=='auto' and os.name=='nt' and (os.cpu_count() or 1)<=4):
+        if os.name=='nt':
+            from voice_transcription import _windows_powershell
+            shell = _windows_powershell()
+            script = Path(__file__).resolve().parent/'scripts'/'call-voice-windows.ps1'
+            if shell and script.is_file():
+                return 'sapi', [str(shell),'-NoProfile','-NoLogo','-NonInteractive','-Command',script.read_text(encoding='utf-8')]
+        return 'system', []
+    def files(keys):
+        return all(isinstance(values.get(k), str) and Path(values[k]).is_file() for k in keys)
+    if (persona or values.get('reader')=='kokoro') and files(('kokoro_python','kokoro_model','kokoro_voice')):
+        voice = Path(values['kokoro_voice'])
+        george = Path(values['kokoro_model']).with_name('bm_george.bin')
+        if persona and george.is_file():
+            voice = george
+        worker = Path(__file__).resolve().parent/'scripts'/'media-voice-worker.py'
+        return 'kokoro', [values['kokoro_python'], '-u', str(worker), 'serve', values['kokoro_model'], str(voice)]
+    if files(('piper_cli','piper_voice')):
+        return 'piper', [values['piper_cli'], '--model', values['piper_voice']]
+    return 'system', []
+
+
+class Renderer(threading.Thread):
+    """One warmed engine per call. Only two phrases are ever scheduled ahead."""
+    def __init__(self, owner, state, backend, argv):
+        super().__init__(daemon=True)
+        self.owner, self.state, self.backend, self.argv = owner, state, backend, argv
+        self.jobs = queue.Queue()
+        self.cancel = threading.Event()
+        self.lock = threading.Lock()
+        self.process = None
+
+    def close(self):
+        self.cancel.set()
+        self.jobs.put(None)
+        with self.lock:
+            if self.process is not None and self.process.poll() is None:
+                self.process.kill()
+
+    def spawn(self, args, env=None):
+        with self.lock:
+            if self.cancel.is_set():
+                raise InterruptedError()
+            self.process = subprocess.Popen(args, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            return self.process
+
+    def read(self, process):
+        while not self.cancel.is_set():
+            line = process.stdout.readline()
+            if not line:
+                raise OSError('The local speech engine closed.')
+            try:
+                value = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if isinstance(value, dict) and ('ready' in value or 'error' in value):
+                return value
+        raise InterruptedError()
+
+    def run(self):
+        from media_setup import library_directory
+        try:
+            directory = library_directory(self.state, self.state) / 'call-audio'
+            directory.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=directory, ignore_cleanup_errors=True) as scratch:
+                try:
+                    process = None
+                    if self.backend == 'kokoro':
+                        process = self.spawn([*self.argv, scratch])
+                    elif self.backend == 'sapi':
+                        process = self.spawn(self.argv,dict(os.environ,TALKTOAI_CALL_AUDIO=scratch,TALKTOAI_CALL_ACTOR=str(int(self.owner.persona))))
+                    if process and not self.read(process).get('ready'):
+                        raise OSError('The local voice could not start.')
+                    while not self.cancel.is_set():
+                        job = self.jobs.get()
+                        if job is None:
+                            break
+                        identifier, text = job
+                        file = Path(scratch) / f'{identifier}.wav'
+                        if process is not None:
+                            process.stdin.write((json.dumps({'id':identifier,'text':text})+'\n').encode())
+                            process.stdin.flush()
+                            reply = self.read(process)
+                            if reply.get('id') != identifier or not reply.get('ready'):
+                                raise OSError(reply.get('error', 'The local voice returned an invalid response.'))
+                        else:
+                            one = self.spawn([*self.argv, '--output-file', str(file)])
+                            one.communicate(text.encode('utf-8'))
+                            if one.returncode:
+                                raise OSError('Piper could not render this phrase.')
+                        track = SpeechTrack.from_wav(file, text)
+                        if not self.cancel.is_set():
+                            self.owner.rendered.emit(self, identifier, (file, track))
+                finally:
+                    with self.lock:
+                        if self.process is not None:
+                            if self.process.poll() is None:
+                                self.process.kill()
+                            self.process.wait()
+                            self.process.stdin.close()
+                            self.process.stdout.close()
+        except Exception as exc:
+            if not self.cancel.is_set():
+                try:
+                    self.owner.failed.emit(self, str(exc))
+                except RuntimeError:
+                    pass
+
+
+class SpeechOutput(QObject):
+    started = Signal(object)
+    prepared = Signal(object,object)
+    word = Signal(str)
+    quiet = Signal()
+    drained = Signal()
+    problem = Signal(str)
+    rendered = Signal(object, int, object)
+    failed = Signal(object, str)
+
+    def __init__(self, state, parent, *, persona=False):
+        super().__init__(parent)
+        self.state, self.persona = Path(state), persona
+        self.player = WavePlayer(self)
+        self.player.playbackStarted.connect(self.started)
+        self.player.stateChanged.connect(self._end)
+        self.rendered.connect(self._ready, Qt.QueuedConnection)
+        self.failed.connect(self._fallback, Qt.QueuedConnection)
+        self.runner = self.system = None
+        self.backend = ''
+        self.preference = 'auto'
+        self.pending = deque()
+        self.waiting, self.ready = {}, {}
+        self.serial = 0
+        self.current = None
+        self.input_done = False
+        self.ready_for_playback = None
+        self.sync_timer = QTimer(self)
+        self.sync_timer.setSingleShot(True)
+        self.sync_timer.setInterval(30)
+        self.sync_timer.timeout.connect(self._pump)
+        self.deadline = QTimer(self)
+        self.deadline.setSingleShot(True)
+        self.deadline.timeout.connect(self._timeout)
+
+    def warm(self):
+        if self.backend:
+            return
+        self.backend, args = voice_backend(self.state, self.persona, self.preference)
+        if self.backend != 'system':
+            self.runner = Renderer(self, self.state, self.backend, args)
+            self.runner.start()
+
+    def add(self, text):
+        if not (text := spoken_text(text)):
+            return
+        self.warm()
+        self.serial += 1
+        self.pending.append((self.serial, text))
+        self._pump()
+
+    def _pump(self):
+        if self.backend == 'system':
+            if self.pending and self.current is None:
+                self.current = self.pending.popleft()
+                try:
+                    from PySide6.QtTextToSpeech import QTextToSpeech, QVoice
+                    if self.system is None:
+                        self.system = QTextToSpeech(self)
+                        if self.persona:
+                            available = self.system.availableVoices()
+                            voice = next((v for v in available if v.gender()==QVoice.Male), None)
+                            if voice is not None:
+                                self.system.setVoice(voice)
+                        self.system.stateChanged.connect(self._system_state)
+                        self.system.sayingWord.connect(lambda word,*_: self.word.emit(word) if self.current else None)
+                    if self.system.state()==QTextToSpeech.State.Error:
+                        raise RuntimeError('No system speech voice is available.')
+                    self.deadline.start(60000)
+                    self.system.say(self.current[1])
+                except Exception as exc:
+                    self._unavailable(str(exc))
+                return
+        elif self.runner:
+            while self.pending and len(self.waiting)<2:
+                job = self.pending.popleft()
+                self.waiting[job[0]] = job[1]
+                self.runner.jobs.put(job)
+            if self.waiting and self.current is None:
+                first = next(iter(self.waiting))
+                if first in self.ready:
+                    file, track = self.ready[first]
+                    if self.ready_for_playback and not self.ready_for_playback(track):
+                        self.sync_timer.start()
+                        return
+                    self.ready.pop(first)
+                    self.current = first, self.waiting.pop(first)
+                    self.deadline.stop()
+                    self.playing_file = file
+                    self.player.play_file(file, track)
+                    return
+                if not self.deadline.isActive():
+                    self.deadline.start(60000)
+        if self.input_done and self.current is None and not self.pending and not self.waiting:
+            self.input_done = False
+            self.drained.emit()
+
+    def finish(self):
+        self.input_done = True
+        self._pump()
+
+    def _ready(self, runner, job, result):
+        if runner is not self.runner or job not in self.waiting:
+            result[0].unlink(missing_ok=True)
+            return
+        self.ready[job] = result
+        self.prepared.emit(*result)
+        self._pump()
+
+    def _system_state(self, state):
+        if self.current is None:
+            return
+        if state.name == 'Speaking':
+            self.started.emit(None)
+        elif state.name in ('Error', 'Ready'):
+            self._end(state)
+
+    def _end(self, state):
+        if self.current is None:
+            return
+        self.current = None
+        self.deadline.stop()
+        if getattr(self, 'playing_file', None):
+            self.playing_file.unlink(missing_ok=True)
+            self.playing_file = None
+        self.quiet.emit()
+        if state.name == 'Error':
+            self._unavailable('Check your audio output or set up a local voice.')
+        else:
+            self._pump()
+
+    def _timeout(self):
+        if self.runner:
+            self._fallback(self.runner, 'The voice engine timed out.')
+        else:
+            self._unavailable('The system voice timed out.')
+
+    def _fallback(self, runner, message):
+        if runner is not self.runner:
+            return
+        self.runner = None
+        self.pending.extendleft(reversed(list(self.waiting.items())))
+        self.waiting.clear()
+        self.ready.clear()
+        self.backend = 'system'
+        self.deadline.stop()
+        runner.close()
+        self.problem.emit(message+' Switching to the system voice.')
+        self._pump()
+
+    def _unavailable(self, detail):
+        self.stop()
+        self.backend = 'silent'
+        self.problem.emit(detail+' Replies remain in the transcript.')
+        self.drained.emit()
+
+    def stop(self, *, close=False):
+        self.sync_timer.stop()
+        self.deadline.stop()
+        self.input_done = False
+        self.current = None
+        self.pending.clear()
+        self.waiting.clear()
+        for file, _track in self.ready.values():
+            file.unlink(missing_ok=True)
+        self.ready.clear()
+        self.player.stop()
+        if getattr(self, 'playing_file', None):
+            self.playing_file.unlink(missing_ok=True)
+            self.playing_file = None
+        if self.system is not None:
+            self.system.stop()
+        # Drop stale synthesis requests immediately, even if the engine is still rendering.
+        if self.runner:
+            runner, self.runner = self.runner, None
+            runner.close()
+        self.backend = ''
+        self.quiet.emit()
+
+
+class LiveVoice(QObject):
+    """Speaker mode gates the microphone during replies. Headphones enable voice interruption."""
+    changed = Signal(str, str)
+    utterance = Signal(str)
+    interruptRequested = Signal()
+    playback = Signal(object)
+    word = Signal(str)
+    warning = Signal(str)
+    micChanged = Signal(bool)
+
+    def __init__(self, state, parent=None, *, persona=False):
+        super().__init__(parent)
+        self.capture = VoiceController(state, self)
+        self.output = SpeechOutput(state, self, persona=persona)
+        self.capture.dictated.connect(self._heard)
+        self.capture.speechStarted.connect(self._onset)
+        self.capture.changed.connect(self._input)
+        self.output.started.connect(self._started)
+        self.output.word.connect(self.word)
+        self.output.quiet.connect(lambda: self.playback.emit(None))
+        self.output.drained.connect(self._drained)
+        self.output.problem.connect(self.warning)
+        self.active = self.headphones = self.responding = self.muted = False
+        self.phase = 'idle'
+        self.phrases = Phrases()
+        self.serial = 0
+        self.mic_available = True
+
+    def set_phase(self, phase, label):
+        self.phase = phase
+        self.changed.emit(phase, label)
+
+    def start(self):
+        if self.active:
+            return
+        self.serial += 1
+        self.active, self.mic_available, self.muted = True, True, False
+        from stream_dictation import StreamDictation
+        self.capture.stream = StreamDictation.open(self.output.state, self.capture)
+        if self.capture.stream:
+            self.capture.stream.complete.connect(self.capture.stream_finished)
+            self.capture.stream.partial.connect(self._partial)
+        self.output.warm()
+        self.listen()
+
+    def _partial(self, sequence, text):
+        if self.active and sequence==self.capture.sequence and self.capture.phase=='recording':
+            self.set_phase('listening','You · '+text)
+
+    def listen(self):
+        if self.active and self.mic_available and not self.muted and self.capture.phase=='idle' and (not self.responding or self.headphones):
+            self.capture.record(hands_free=True)
+
+    def set_muted(self, value):
+        self.muted = value
+        if value:
+            self.capture.stop('')
+            if not self.responding:
+                self.set_phase('muted', 'Microphone muted')
+        else:
+            self.mic_available = True
+            self.listen()
+
+    def _input(self, phase, message):
+        self.micChanged.emit(self.active and phase=='recording')
+        if not self.active:
+            return
+        if phase=='idle':
+            if not message or message.startswith('Added to your draft'):
+                return
+            if message.startswith('No speech was recognized'):
+                QTimer.singleShot(100, self.listen)
+            else:
+                self.mic_available = False
+                self.warning.emit(message)
+                if not self.responding:
+                    self.set_phase('typed', 'Type to talk · microphone unavailable')
+        elif not self.responding or phase=='transcribing':
+            label = {'recording':'Listening', 'permission':'Opening microphone…', 'transcribing':'Transcribing…'}.get(phase, message)
+            self.set_phase('listening' if phase=='recording' else phase, label)
+
+    def _onset(self):
+        if not self.active:
+            return
+        if self.responding and self.headphones:
+            self.interrupt(keep_mic=True)
+        self.set_phase('listening', 'You’re speaking')
+
+    def _heard(self, text):
+        serial = self.serial
+        def submit():
+            if self.active and self.serial == serial:
+                self.utterance.emit(text)
+        QTimer.singleShot(0, submit)
+
+    def begin_reply(self):
+        if not self.active:
+            return
+        if not self.headphones and self.capture.phase != 'idle':
+            self.capture.stop('')
+        self.phrases = Phrases()
+        self.responding = True
+        self.set_phase('thinking', 'Thinking')
+        if self.headphones:
+            QTimer.singleShot(0, self.listen)
+
+    def feed(self, text):
+        if self.active and self.responding and self.output.backend != 'silent':
+            for phrase in self.phrases.feed(text):
+                self.output.add(phrase)
+
+    def finish(self):
+        if self.active and self.responding:
+            if self.output.backend != 'silent':
+                for phrase in self.phrases.feed('', final=True):
+                    self.output.add(phrase)
+            self.output.finish()
+
+    def _started(self, track):
+        if self.active and self.responding:
+            self.set_phase('speaking', 'Speaking')
+            self.playback.emit(track)
+
+    def _drained(self):
+        if not self.active or not self.responding:
+            return
+        self.responding = False
+        self.set_phase('muted' if self.muted else 'ready', 'Microphone muted' if self.muted else 'Ready')
+        if self.capture.phase=='recording':
+            self.set_phase('listening', 'Listening')
+        else:
+            QTimer.singleShot(0, self.listen)
+
+    def interrupt(self, *, keep_mic=False):
+        if not self.active:
+            return
+        self.serial += 1
+        was_responding, self.responding = self.responding, False
+        self.phrases = Phrases()
+        self.output.stop()
+        if was_responding:
+            self.interruptRequested.emit()
+        if not keep_mic:
+            self.capture.stop('')
+            self.listen()
+
+    def end(self):
+        self.serial += 1
+        self.active = self.responding = False
+        self.capture.stop('')
+        if self.capture.stream:
+            self.capture.stream.close()
+            self.capture.stream = None
+        self.output.stop(close=True)
+        self.set_phase('idle', 'Call ended')

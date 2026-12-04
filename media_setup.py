@@ -247,7 +247,7 @@ def prepare(root, key, cancel, notify):
         return {'piper_cli':str(piper)}
 
 
-def setup(state, directory, key, cancel, notify, *, accent='us'):
+def setup(state, directory, key, cancel, notify, *, accent='us', for_calls=False):
     from media_models import PRESETS, install
     if key not in PRESETS or accent not in ('us', 'gb'):
         raise ValueError('Choose a listed model and voice.')
@@ -265,10 +265,12 @@ def setup(state, directory, key, cancel, notify, *, accent='us'):
             file = state / 'voice' / 'engines.json'
             voice = _read(file)
             if key == 'kokoro':
-                voice.update(engine, reader='kokoro', kokoro_model=str(paths[0]),
+                voice.update(engine, reader=(voice.get('reader') or 'kokoro') if for_calls else 'kokoro', kokoro_model=str(paths[0]),
                              kokoro_voice=str(paths[2 if accent == 'gb' else 1]))
             elif preset.kind == 'speech':
                 voice.update(engine, reader='piper', piper_voice=str(paths[0]))
+            elif for_calls and voice.get('whisper_model'):
+                voice['call_whisper_model'] = str(paths[0])
             else:
                 voice.pop('whisper_cli', None)
                 voice.pop('whisper_python', None)
@@ -276,7 +278,9 @@ def setup(state, directory, key, cancel, notify, *, accent='us'):
             _save(file, voice)
         file = state / 'media' / 'models.json'
         options = _read(file)
-        options.update(directory=str(root), **{preset.kind:key})
+        options['directory'] = str(root)
+        if not for_calls or preset.kind not in options:
+            options[preset.kind] = key
         folders = options.get('folders')
         options['folders'] = dict(folders) if isinstance(folders, dict) else {}
         options['folders'][key] = str(root)
@@ -284,6 +288,48 @@ def setup(state, directory, key, cancel, notify, *, accent='us'):
             options['accent'] = accent
         _save(file, options)
     return paths
+
+
+def setup_stream_dictation(state, root, cancel, notify):
+    root, state = Path(root), Path(state)
+    name = 'vosk-model-small-en-us-0.15'
+    folder = root/'voice'/name
+    with storage_lock(root/'runtime'):
+        notify('Installing the offline English live-caption model',0,0)
+        archive = _verified_archive('https://alphacephei.com/vosk/models/'+name+'.zip',41205931,
+            '30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498',root/'cache'/(name+'.zip'),cancel)
+        folder.parent.mkdir(parents=True,exist_ok=True)
+        with ZipFile(archive) as bundle:
+            with tempfile.TemporaryDirectory(dir=folder.parent) as scratch:
+                for item in bundle.infolist():
+                    _cancelled(cancel)
+                    if item.is_dir():
+                        continue
+                    relative = Path(item.filename).relative_to(name)
+                    target = folder/relative
+                    if target.is_file() and target.stat().st_size==item.file_size:
+                        import zlib
+                        with target.open('rb') as old:
+                            check = 0
+                            while block := old.read(1024*1024):
+                                check = zlib.crc32(block, check)
+                        if check & 0xffffffff == item.CRC:
+                            continue
+                    fresh = Path(bundle.extract(item,scratch))
+                    target.parent.mkdir(parents=True,exist_ok=True)
+                    fresh.replace(target)
+        python = _python(root/'runtime'/'voice-env')
+        if not _imports(python,'vosk, numpy',root):
+            uv = _uv(root,cancel)
+            _run([uv,'pip','install','--python',python,'vosk==0.3.45','numpy>=1.24,<3'],root,cancel,notify,'Installing the offline streaming recognizer')
+        if not _imports(python,'vosk, numpy',root):
+            raise RuntimeError('The live-caption engine could not start. Whisper dictation is available.')
+    with storage_lock(state/'media'):
+        file = state/'voice'/'engines.json'
+        voice = _read(file)
+        voice.update(stream_python=str(python),stream_model=str(folder))
+        _save(file,voice)
+    return folder
 
 
 def library_directory(state, fallback):

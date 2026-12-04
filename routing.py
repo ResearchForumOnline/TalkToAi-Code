@@ -13,7 +13,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from model_library import DEFAULT_LOCAL_MODEL, DownloadCancelled, ollama_store, pull_model
+from model_library import DEFAULT_LOCAL_MODEL, QWEN4_MODEL, DownloadCancelled, ollama_store, pull_model
 
 
 LOCAL_PORT = 11434
@@ -326,6 +326,8 @@ def choose_route(config, preference='auto', benchmarks=None, *, include_server=T
     valid={}
     for route in routes:
         model = config.get(route + '_model', '')
+        if route == 'local_large' and model == QWEN4_MODEL:
+            continue  # Native Qwen4 is authenticated by Studio at its own loopback endpoint.
         if model and (installed := matching_model(available[ports[route]], model)):
             valid[route]=installed
     if not valid:raise ConnectionError('Selected models are unavailable. Start Ollama or reconnect your server, then check the model IDs in Settings.')

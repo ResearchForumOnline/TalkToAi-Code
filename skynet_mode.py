@@ -407,7 +407,9 @@ def _evaluate(candidate: Path, cancel, contract=None):
 def _super_agent_review(url, model, candidate, goal, iteration, check, changed, cancel, emit, performance, count=3):
     roles = ('security_reviewer', 'performance_reviewer', 'architecture_reviewer')
     roles = roles[:count]
-    if agent_core.ACTIVE_PROVIDER is not None or not project_workers.local_route(url):
+    from qwen4_runtime import owns_local_profile
+    if not owns_local_profile(agent_core.ACTIVE_PROVIDER, url, model) and (
+            agent_core.ACTIVE_PROVIDER is not None or not project_workers.local_route(url)):
         return {'status': 'unavailable', 'reviewers': [],
                 'reason': 'Super-agent reviews use the selected local Ollama model; select Local or Local large to run them.'}
     team = project_workers.ReviewBudget(len(roles))

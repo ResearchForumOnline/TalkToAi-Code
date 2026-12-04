@@ -5,6 +5,24 @@ import benchmark_models as bench
 
 
 class ModelComparisonTests(unittest.TestCase):
+    def test_native_qwen4_benchmark_uses_its_private_profile_for_both_fixtures(self):
+        profile = object()
+        def native_stream(selected, payload, cancel):
+            self.assertIs(selected, profile)
+            self.assertEqual(payload['options']['reasoning_effort'], 'off')
+            answer = ({'tool_calls':[{'function':{'name':'set_player_name','arguments':{'name':'Alex'}}}]}
+                      if payload.get('tools') else {'content':'def clamp(value, low, high):\n    return min(high, max(low, value))'})
+            yield {'message':answer, 'done':True, 'api_usage':{'completion_tokens':8}}
+        with patch.object(bench, 'inventory', return_value=[]) as inventory, patch.object(bench, '_provider_stream', native_stream), \
+                patch.object(bench, '_http_stream') as ollama:
+            result = bench.compare_routes({'local_large_model':bench.QWEN4_MODEL}, threading.Event(),
+                                          native_profile=lambda stop, notify:(profile, {}))
+        native = result['results'][1]
+        self.assertTrue(native['success'] and native['quality_pass'])
+        self.assertEqual([item['tokens'] for item in native['fixtures']], [8, 8])
+        inventory.assert_called_once_with(11435)
+        ollama.assert_not_called()
+
     def test_code_validation_rejects_arbitrary_programs(self):
         self.assertTrue(bench.valid_clamp('def clamp(value, low, high):\n    return max(low, min(value, high))'))
         self.assertFalse(bench.valid_clamp('import os\nos.system("bad")'))

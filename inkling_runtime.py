@@ -94,7 +94,7 @@ class _ReleaseRedirect(HTTPRedirectHandler):
         dest = urlsplit(newurl)
         if (dest.scheme != 'https' or dest.hostname not in _DOWNLOAD_HOSTS or dest.username is not None
                 or dest.password is not None or dest.port not in (None, 443)):
-            raise ConnectionError('GitHub redirected the Inkling runner download to an unexpected location.')
+            raise ConnectionError('GitHub redirected the llama.cpp runner download to an unexpected location.')
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -108,22 +108,23 @@ def _download_engine(target, cancel, notify, vulkan=False):
     _download_pinned_archive(target, name, size, sha256, cancel, notify, message)
 
 
-def _download_pinned_archive(target, name, size, sha256, cancel, notify, message, *, timeout=_DOWNLOAD_TIMEOUT):
+def _download_pinned_archive(target, name, size, sha256, cancel, notify, message, *, timeout=_DOWNLOAD_TIMEOUT,
+                             release_url=_ENGINE_RELEASE_DOWNLOAD, label='Inkling'):
     digest = hashlib.sha256()
     total = 0
     deadline = time.monotonic() + timeout
     notify(message, 0, size)
-    request = Request(f'{_ENGINE_RELEASE_DOWNLOAD}/{name}', headers={'User-Agent': 'TalkToAi-Code', 'Accept': 'application/octet-stream'})
+    request = Request(f'{release_url}/{name}', headers={'User-Agent': 'TalkToAi-Code', 'Accept': 'application/octet-stream'})
     try:
         with build_opener(_ReleaseRedirect()).open(request, timeout=15) as response, target.open('xb') as out:
             last_update = 0.0
             while chunk := response.read(_CHUNK):
                 _cancelled(cancel)
                 if time.monotonic() > deadline:
-                    raise TimeoutError('Inkling runner download timed out.')
+                    raise TimeoutError(f'{label} runner download timed out.')
                 total += len(chunk)
                 if total > size:
-                    raise ValueError('The Inkling runner download exceeded its pinned size.')
+                    raise ValueError(f'The {label} runner download exceeded its pinned size.')
                 digest.update(chunk)
                 out.write(chunk)
                 now = time.monotonic()
@@ -132,9 +133,9 @@ def _download_pinned_archive(target, name, size, sha256, cancel, notify, message
                     last_update = now
             _cancelled(cancel)
     except URLError as exc:
-        raise ConnectionError('Could not download the Inkling runner from GitHub. Check the connection and retry.') from exc
+        raise ConnectionError(f'Could not download the {label} runner from GitHub. Check the connection and retry.') from exc
     if total != size or digest.hexdigest() != sha256:
-        raise ValueError('The Inkling runner download failed its size or SHA-256 check. Retry the download.')
+        raise ValueError(f'The {label} runner download failed its size or SHA-256 check. Retry the download.')
 
 
 def _engine_members(package, vulkan=False):

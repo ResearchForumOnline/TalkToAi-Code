@@ -1,11 +1,12 @@
-"""Bounded, opt-in comparisons of installed Ollama coding routes; no downloads."""
+"""Compare the configured installed coding models on two short fixtures."""
 import ast
 import json
 import re
 import threading
 import time
 from datetime import datetime, timezone
-from agent_core import _http_stream
+from agent_core import _http_stream, _provider_stream
+from model_library import QWEN4_MODEL
 from ollama_retention import diagnostic_keep_alive
 from routing import installed_model_records, inventory, matching_model
 from runtime_diagnostics import resident_model, running_probe
@@ -34,7 +35,7 @@ def valid_clamp(content):
         return False
 
 
-def compare_routes(config, cancel, emit=lambda *_: None, timeout_seconds=240):
+def compare_routes(config, cancel, emit=lambda *_: None, timeout_seconds=240, *, native_profile=None):
     """Measure the configured server and large local model on identical fixtures.
 
     Fixtures contain no project data. Tool calls are validated, never executed.
@@ -50,11 +51,12 @@ def compare_routes(config, cancel, emit=lambda *_: None, timeout_seconds=240):
         if cancel.is_set():
             break
         model = str(config.get(key, ''))
-        names = inventory(port)
+        native = route == 'local_large' and model == QWEN4_MODEL
+        installed = (model if native_profile else '') if native else matching_model(inventory(port), model)
         entry = {'route': route, 'model': model, 'num_ctx': 4096, 'fixtures': [],
                  'quality_pass': False, 'agent_pass': False, 'success': False}
         results.append(entry)
-        if not model or not (installed := matching_model(names, model)):
+        if not model or not installed:
             entry['error'] = 'Configured model is not installed/reachable; no download attempted.'
             continue
         request_cancel = threading.Event()
@@ -69,7 +71,11 @@ def compare_routes(config, cancel, emit=lambda *_: None, timeout_seconds=240):
         watcher = threading.Thread(target=watch, daemon=True); watcher.start()
         try:
             context, keep_alive = 4096, '5m'
-            if route == 'local_large':
+            if native:
+                from qwen4_runtime import QWEN4_CONTEXT
+                profile, _ = native_profile(request_cancel, lambda text, *_:emit('status', text))
+                context = QWEN4_CONTEXT
+            elif route == 'local_large':
                 running = running_probe(port)
                 if running['state'] != 'reachable':
                     raise ConnectionError('Could not check loaded local models. Retry when Ollama can report its memory status.')
@@ -91,7 +97,12 @@ def compare_routes(config, cancel, emit=lambda *_: None, timeout_seconds=240):
                 if tools:
                     payload['tools'] = tools
                 started = time.monotonic(); first = None; content = ''; calls = []; stats = {}
-                for chunk in _http_stream(f'http://127.0.0.1:{port}', payload, request_cancel):
+                if native:
+                    payload['options']['reasoning_effort'] = 'off'
+                    stream = _provider_stream(profile, payload, request_cancel)
+                else:
+                    stream = _http_stream(f'http://127.0.0.1:{port}', payload, request_cancel)
+                for chunk in stream:
                     if chunk.get('error'):
                         raise RuntimeError(str(chunk['error'])[:300])
                     message = chunk.get('message', {})
@@ -110,12 +121,15 @@ def compare_routes(config, cancel, emit=lambda *_: None, timeout_seconds=240):
                     if isinstance(args, str):
                         args = json.loads(args)
                     passed = passed and fn.get('name') == 'set_player_name' and args == {'name': 'Alex'}
+                elapsed = time.monotonic() - started
+                tokens = (stats.get('api_usage') or {}).get('completion_tokens', 0) if native else stats.get('eval_count', 0)
+                seconds = elapsed if native else stats.get('eval_duration', 0) / 1e9
                 entry['fixtures'].append({'kind': kind, 'passed': bool(passed),
-                    'elapsed_seconds': round(time.monotonic() - started, 3),
+                    'elapsed_seconds': round(elapsed, 3),
                     'first_token_seconds': round(first, 3) if first is not None else None,
                     'load_seconds': round(stats.get('load_duration', 0) / 1e9, 3),
-                    'tokens': stats.get('eval_count', 0),
-                    'tokens_per_second': round(stats.get('eval_count', 0) / max(stats.get('eval_duration', 0) / 1e9, .001), 3)})
+                    'tokens': tokens,
+                    'tokens_per_second': round(tokens / max(seconds, .001), 3)})
             entry['success'] = True
             entry['quality_pass'] = all(f['passed'] for f in entry['fixtures'])
             entry['elapsed_seconds'] = round(sum(f['elapsed_seconds'] for f in entry['fixtures']), 3)

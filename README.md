@@ -4,9 +4,15 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.10.6.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.11.0.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
 
-**Desktop 9.1.6** adds one-click media setup. Open **Models → Media**, choose a drive, then select **Set up recommended models** for local images, video, narration and dictation in Chat and Code. PC Pilot can wait for a visible result after clicking. A reopened Blender conversation can give you the exact paths of the scene and its rebuild script.
+**Talk to your current Chat or Code project.** Select **Voice mode**, speak and pause. The reply plays aloud and the microphone opens for your next turn. **Interrupt** gives you the floor. With headphones, enable **Interrupt by speaking** in Call options.
+
+**Call Zero in AI Person.** Fourteen video performances cover listening, thinking, speaking, greetings, gestures and expressions. Ask “Wave, then hold up one finger,” “Look mardy,” or “Show me a dance.” The footage plays locally. Mouth animation follows the audio you hear. You can type during a call, switch motion off or resume the conversation later. [Watch a 54-second call recorded on an RTX 3050](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.2.0/Zero-live-call-GPU.mp4)
+
+Open **Call options → Set up local voice and microphone models** for English live captions, Whisper recognition and Kokoro voices, including George. Automatic selects a fast device voice on smaller Windows CPUs. You can choose **Natural** or **Fast** yourself. Under **Video options**, you can import a performance or install MuseTalk for speech-generated mouth movement on a compatible NVIDIA GPU. The included videos and speech animation work on CPU.
+
+For images and video, open **Models → Media**, choose your drive and select **Set up recommended models**.
 
 Use **New session in folder…** to work on a different drive. **Memory** shows where the conversation, project and models are stored. You can pin a goal for that session, change the folder for future GGUF downloads and see which earlier user messages were recalled when a long conversation filled the model’s context.
 
@@ -20,13 +26,13 @@ Use **New session in folder…** to work on a different drive. **Memory** shows 
 
 | System | Download | Install and open |
 | --- | --- | --- |
-| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.1.6/TalkToAi-Code-9.1.6-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. |
-| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.1.6/TalkToAi-Code-9.1.6-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
-| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.1.6/TalkToAi-Code-9.1.6-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.1.6/TalkToAi-Code-9.1.6-Linux-x86_64.tar.gz) | Make the AppImage executable and open it, or extract the archive and run `./install.sh` for an applications-menu entry. The binaries require glibc 2.35 or newer. |
+| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.2.0/TalkToAi-Code-9.2.0-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. |
+| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.2.0/TalkToAi-Code-9.2.0-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
+| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.2.0/TalkToAi-Code-9.2.0-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.2.0/TalkToAi-Code-9.2.0-Linux-x86_64.tar.gz) | Make the AppImage executable and open it, or extract the archive and run `./install.sh` for an applications-menu entry. The binaries require glibc 2.35 or newer. |
 
 For local answers, install [Ollama](https://ollama.com/download) if you do not have it. TalkToAi reuses installed models and can set up Ollama on Windows. Choose **Models → Recommended → Install OpenZero 1.7B** to get started with about 1.1 GB of weights. If Qwen3.6 35B A3B already appears under **Installed Ollama**, select it without downloading again.
 
-The small-model default remains OpenZero 1.7B, and Qwen3.6 35B remains the default for Local large. **Models → Recommended** also offers a one-click Ternary Bonsai 2.5 27B Q2_0 install for Ollama. The exact [PQ2_0 GGUF](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/blob/main/Ternary-Bonsai-2.5-27B-PQ2_0.gguf) can be saved for PrismML’s llama.cpp fork; PQ2_0 is not an Ollama import format.
+**Local large uses Qwen4 35B A3B.** In **Models → Recommended**, choose Qwen4 to install a compatible llama.cpp runtime and both verified Unsloth UD-IQ3_S model files on your chosen drive. The weights total 29.8 GB. You can use Qwen4 for Chat, Code and AI Person. OpenZero 1.7B is the small default. Qwen3.6 and Ternary Bonsai 2.5 27B Q2_0 remain available through Ollama. [Qwen4 model files](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
 
 ## Start with an example
 
@@ -63,7 +69,7 @@ The small-model default remains OpenZero 1.7B, and Qwen3.6 35B remains the defau
 
 ## Support development
 
-TalkToAi Code 9.1.6 is free to use commercially under the MIT license. If your company group uses it commercially and earned more than US$1 million in consolidated net profit in its last financial year, please consider a voluntary US$1,000 annual contribution per group. To arrange a contribution, use the Contact link on [TalkToAi.org](https://talktoai.org/).
+TalkToAi Code is free to use commercially under the MIT license. If your company group uses it commercially and earned more than US$1 million in consolidated net profit in its last financial year, please consider a voluntary US$1,000 annual contribution per group. To arrange a contribution, use the Contact link on [TalkToAi.org](https://talktoai.org/).
 
 [Cite TalkToAi Code](CITATION.cff)
 

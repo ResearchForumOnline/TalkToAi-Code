@@ -17,7 +17,7 @@ import model_library_dialog as model_ui
 import studio
 import test_chat_ui
 from inkling_models import INKLING_PRESETS, INKLING_REPO, INKLING_REVISION
-from model_library import DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL
+from model_library import DEFAULT_LOCAL_MODEL
 
 
 class InklingUITests(unittest.TestCase):
@@ -192,7 +192,7 @@ class InklingUITests(unittest.TestCase):
         self.assertEqual([call.kwargs for call in runner.start.call_args_list],
                          [{'acceleration': 'gpu'}, {'acceleration': 'gpu'}])
         self.assertEqual(window.config['local_model'], DEFAULT_LOCAL_MODEL)
-        self.assertEqual(window.config['local_large_model'], QWEN_LOCAL_MODEL)
+        self.assertEqual(window.config['local_large_model'], studio.QWEN4_MODEL)
         self.assertIsNone(agent_core.ACTIVE_PROVIDER)
         case.local.assert_not_called()
         window.route.setCurrentIndex(studio.MODEL_ROUTES.index('local_large'))

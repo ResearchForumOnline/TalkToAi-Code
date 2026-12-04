@@ -255,6 +255,17 @@ def smoke(destination):
                                  and before != portrait.grab().toImage())
         avatar.close()
         result['zero_live_avatar'] = all(avatar_checks)
+        from person_stage import PersonStage
+        from person_audio import native_analyser
+        from PySide6.QtTest import QTest
+        video_stage=PersonStage(Path(destination).parent)
+        video_stage.show()
+        deadline=time.monotonic()+12
+        while video_stage.deck.idle.msec<160 and time.monotonic()<deadline:
+            QTest.qWait(30)
+        result['zero_performance_video']=video_stage.deck.idle.msec>=160 and not video_stage.deck.idle.image.isNull()
+        result['zero_native_audio']=native_analyser() is not None
+        video_stage.close()
         if os.name=='nt':
             import pywinauto
             result['computer_dependency']=pywinauto.__version__
@@ -567,6 +578,9 @@ def smoke(destination):
         if 'blender_scene_reopened' in result:
             result['passed'] = result['passed'] and result['blender_scene_reopened']
         result['passed'] = result['passed'] and result.get('zero_live_avatar', False)
+        result['passed'] = result['passed'] and result.get('zero_performance_video',False)
+        if getattr(__import__('sys'),'frozen',False):
+            result['passed'] = result['passed'] and result.get('zero_native_audio',False)
         if desktop_worker_check:result['passed']=result['passed'] and result.get('desktop_worker',False)
         if getattr(__import__('sys'),'frozen',False):result['passed']=result['passed'] and result.get('bundled_game_assets',False)
         if os.name=='nt' and getattr(__import__('sys'),'frozen',False):result['passed']=result['passed'] and result.get('per_monitor_v2',False)

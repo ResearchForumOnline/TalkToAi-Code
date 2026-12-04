@@ -82,5 +82,200 @@ class ZeroAvatarTests(unittest.TestCase):
             self.assertFalse(fallback.portrait.timer.isActive())
 
 
+class LivePersonTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_real_videos_decode_and_gestures_play_in_order(self):
+        from person_stage import PersonStage
+        from person_video import actions_for, LIBRARY
+        import json, time
+        stage = PersonStage(tempfile.gettempdir(),motion=False)
+        self.addCleanup(stage.close)
+        for key in ('idle','wave','one','dance','happy','sad','angry','mardy','thinking','clarify','speaking','hello','goodbye','nod'):
+            self.assertTrue(stage.deck.available(key),key)
+            meta=json.loads((LIBRARY/(key+'.json')).read_text())
+            self.assertEqual(len(meta['frames']),250,key)
+            self.assertEqual(len(meta['keys']),8,key)
+            self.assertGreater(sum(m is not None for m in meta['frames']),220,key)
+            self.assertFalse(stage._bank(key)[0][1].isNull(),key)
+        self.assertEqual(actions_for('Could you wave then hold up one finger and dance?'),['wave','one','dance'])
+        self.assertEqual(actions_for('Goodbye, Zero!'),['goodbye'])
+        self.assertEqual(actions_for('What does dance mean?'),[])
+        stage.show()
+        self.app.processEvents()
+        self.assertFalse(stage.timer.isActive())
+        stage.set_motion(True)
+        self.assertTrue(stage.timer.isActive())
+        def wait_for(predicate):
+            deadline=time.monotonic()+8
+            while not predicate() and time.monotonic()<deadline:
+                QTest.qWait(20)
+            self.assertTrue(predicate())
+        wait_for(lambda: stage.deck.idle.msec>140)
+        initial=stage.deck.idle.image
+        QTest.qWait(280)
+        self.assertNotEqual(initial,stage.deck.idle.image)
+        self.assertEqual(stage.perform(['wave','one']),['wave','one'])
+        wait_for(lambda: stage.deck.current.key=='wave')
+        stage.deck.performance.player.setPosition(9850)
+        wait_for(lambda: stage.deck.current.key=='one')
+        wait_for(lambda: stage.deck.performance.fresh and stage.deck.performance.msec<4000)
+        self.assertFalse(stage.deck.current.image.isNull())
+        stage.interrupt()
+        stage.status('speaking','Speaking')
+        from PySide6.QtMultimedia import QMediaPlayer
+        self.assertEqual(stage.deck.performance.player.loops(),QMediaPlayer.Infinite)
+        stage.hide()
+        self.assertFalse(stage.timer.isActive())
+
+    def test_expression_across_tokens_and_plain_brackets_are_preserved(self):
+        from ai_person import Direction, requested_mood
+        cue = Direction()
+        self.assertEqual(cue.feed(' ['),(None,''))
+        self.assertEqual(cue.feed('mar'),(None,''))
+        self.assertEqual(cue.feed('dy] Oh,'),('mardy','Oh,'))
+        self.assertEqual(cue.feed(' really?'),(None,' really?'))
+        self.assertEqual(Direction().feed('[York]'),(None,'[York]'))
+        self.assertEqual(requested_mood('Can you give me a really sad face?'),'sad')
+        self.assertIsNone(requested_mood('My friend is angry.'))
+
+    def test_import_respects_media_drive_and_keeps_earlier_clips(self):
+        import hashlib, json
+        from person_video import LIBRARY, import_clip, imported
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            state=root/'profile'
+            media=state/'media'/'models.json'
+            media.parent.mkdir(parents=True)
+            media.write_text(json.dumps({'directory':str(root/'selected')}))
+            old_name=hashlib.sha256(b'previous').hexdigest()+'.mp4'
+            previous=state/'ai-person'/'clips'/old_name
+            previous.parent.mkdir(parents=True)
+            previous.write_bytes(b'previous')
+            (previous.parent.parent/'clips.json').write_text(json.dumps({'wave':old_name}))
+            clip=import_clip(state,'one',LIBRARY/'one.mp4')
+            self.assertEqual(clip.parent,root/'selected'/'person-clips')
+            self.assertEqual(imported(state),{'wave':previous,'one':clip})
+            media.write_text(json.dumps({'directory':str(root/'new-drive')}))
+            self.assertEqual(imported(state)['one'],clip)
+
+    def test_auto_model_checks_hardware_and_usable_inventory(self):
+        from ai_person import pick_model
+        from model_library import DEFAULT_LOCAL_MODEL as small, QWEN_LOCAL_MODEL as large
+        records = [dict(name=n,size=s) for n,s in [('nomic-embed-text',1),('model-cloud',2),(small,1_100_000_000),(large,23_000_000_000)]]
+        self.assertEqual(pick_model('auto',records,{'gpus':[{'vram_bytes':8*1024**3}]},{}),small)
+        self.assertEqual(pick_model('auto',records,{'gpus':[{'vram_bytes':32*1024**3}]},{}),large)
+        self.assertEqual(pick_model(large,records,{},{}),large)
+        self.assertEqual(pick_model('auto',records[:2],{},{}),small)
+        from qwen4_runtime import QWEN4_MODEL
+        self.assertEqual(pick_model('auto',records,{'gpus':[{'vram_bytes':32*1024**3}]},{},qwen4_ready=True),QWEN4_MODEL)
+        self.assertEqual(pick_model('auto',records,{'gpus':[{'vram_bytes':8*1024**3}]},{},qwen4_ready=True),small)
+        self.assertEqual(pick_model(QWEN4_MODEL,records,{},{}),QWEN4_MODEL)
+
+    def test_qwen4_person_uses_only_the_private_native_profile(self):
+        from ai_person import reply
+        from providers import ProviderProfile
+        from qwen4_runtime import QWEN4_MODEL
+        import threading
+        from unittest.mock import Mock,patch
+        profile=ProviderProfile('Local Qwen4','http://127.0.0.1:50321/v1',QWEN4_MODEL)
+        native=Mock(return_value=(profile,{}))
+        output=[]
+        events=[{'message':{'content':'Hello.'},'done':True}]
+        with patch('provider_stream.stream_provider',return_value=iter(events)) as stream, patch('agent_core.set_active_provider') as global_provider, patch('routing.ensure_local_model') as pull:
+            reply(Path('.'),[{'role':'user','content':'Please wave'}],QWEN4_MODEL,threading.Event(),
+                  lambda event,value:output.append((event,value)),native_profile=native,native_ready=True,
+                  performance_note='The video player accepted a wave.')
+        self.assertIs(stream.call_args.args[0],profile)
+        self.assertIn('accepted a wave',stream.call_args.args[1]['messages'][0]['content'])
+        self.assertIn(('delta','Hello.'),output)
+        global_provider.assert_not_called()
+        pull.assert_not_called()
+
+    def test_person_withholds_an_echo_before_speaking(self):
+        from ai_person import _EchoGuard
+        result=[]
+        question='What did the builder ask me?'
+        guard=_EchoGuard(question,lambda k,v:result.append((k,v)))
+        for chunk in ('[sad]',' What',' did the builder',' ask me?'):
+            guard('delta',chunk)
+        guard('message',{'content':'[sad] '+question})
+        self.assertTrue(guard.echo)
+        self.assertEqual(result,[])
+        guard=_EchoGuard(question,lambda k,v:result.append((k,v)))
+        guard('delta','What')
+        guard('delta',' a good question.')
+        self.assertEqual(result,[('delta','What a good question.')])
+
+    def test_exact_recall_quotes_the_caller_and_keeps_speakers_straight(self):
+        import threading
+        from ai_person import reply
+        from unittest.mock import Mock,patch
+        say=Mock()
+        history=[{'role':'user','content':'Tell me about the rain.'},{'role':'assistant','content':'It waters the garden.'},
+                 {'role':'user','content':'Please hold up one finger and tell me in one short sentence what I just asked about.'}]
+        with patch('ai_person.installed_choice') as lookup:
+            reply(Path('.'),history,'auto',threading.Event(),say)
+        lookup.assert_not_called()
+        say.assert_called_once_with('message',{'role':'assistant','content':'You asked, “Tell me about the rain.”'})
+
+    def test_session_survives_close_and_late_tokens_do_not_return(self):
+        from ai_person import PersonPage
+        with tempfile.TemporaryDirectory() as directory:
+            page = PersonPage(directory)
+            self.addCleanup(page.close)
+            page.history = [{'role':'user','content':'Remember the amber temple'}]
+            page._event(page.serial,'delta','[sad] I remember.')
+            stale = page.serial
+            page.leave()
+            page._event(stale,'delta',' This was cancelled.')
+            page._event(stale,'finished',None)
+            other = PersonPage(directory)
+            self.addCleanup(other.close)
+            self.assertEqual(other.history[-1],{'role':'assistant','content':'I remember.','interrupted':True})
+            self.assertEqual(other.history[0]['content'],'Remember the amber temple')
+            other.new_chat()
+            self.assertFalse(other.history)
+            self.assertEqual(len(list(other.file.parent.glob('conversation-*.json'))),1)
+
+    def test_gate_packet_boundaries_and_silence_do_not_create_turns(self):
+        from person_audio import TurnGate
+        import struct
+        gate=TurnGate(16000,1,'Int16')
+        quiet=bytes(gate.frame_bytes)
+        voice=struct.pack('<hh',11000,-11000)*(gate.frame_bytes//4)
+        gate.feed(quiet*3000)
+        self.assertFalse(gate.started)
+        self.assertLessEqual(len(gate.lead),15)
+        raw = voice*18+quiet*70
+        for offset in range(0,len(raw),499):
+            gate.feed(raw[offset:offset+499])
+        self.assertTrue(gate.started and gate.complete)
+        self.assertIn(voice*18,gate.samples)
+        self.assertLess(len(gate.samples),len(raw))
+
+    def test_speech_track_follows_audio_pauses(self):
+        import math, struct, wave
+        from person_audio import SpeechTrack, pcm_stats
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'spoken.wav'
+            tone=b''.join(struct.pack('<h',int(14200*math.sin(i*.12))) for i in range(3200))
+            with wave.open(str(path),'wb') as out:
+                out.setparams((1,2,16000,0,'NONE','PCM'))
+                out.writeframes(bytes(6400)+tone+bytes(6400))
+            native=pcm_stats(tone,'Int16',1,16000)
+            with patch('person_audio.native_analyser', return_value=None):
+                fallback=pcm_stats(tone,'Int16',1,16000)
+            self.assertAlmostEqual(native[0],fallback[0])
+            self.assertAlmostEqual(native[1],fallback[1])
+            track=SpeechTrack.from_wav(path,'wow')
+            self.assertEqual(track.pose(.1),('rest',0))
+            self.assertGreater(track.pose(.28)[1],.5)
+            self.assertEqual(track.pose(.55),('rest',0))
+
+
 if __name__ == '__main__':
     unittest.main()

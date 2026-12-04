@@ -51,6 +51,25 @@ class OfflineAssistantTests(unittest.TestCase):
         self.assertEqual(recognize_request('/local find_files *.py'), {'command': 'find_files', 'query': '*.py'})
         self.assertEqual(recognize_request('/local project_report'), {'command': 'project_report', 'query': ''})
 
+    def test_spoken_file_inventory_uses_existing_read_only_search(self):
+        for text in ('list the files in this project', 'Could you please show me all the files in my project folder?',
+                     'Which files are in the selected project?', 'List project files, please.'):
+            with self.subTest(text=text):
+                self.assertEqual(recognize_request(text), {'command': 'find_files', 'query': '*'})
+        for text in ('List the files in my other project', 'List the files in this project and delete duplicates',
+                     'List the files in C:\\Windows', 'Show me the files in src', 'Which files are in this email?'):
+            with self.subTest(text=text):
+                self.assertIsNone(recognize_request(text))
+        self.write('courtyard.txt', 'Courtyard design notes.')
+        self.write('designs/temple-design.txt', 'Golden temple, jungle gardens.')
+        self.write('.env', 'SECRET')
+        self.write('private.key', 'SECRET')
+        result = run_offline(self.root, 'list the files in this project')
+        self.assertEqual(result['file_paths'], ['courtyard.txt', 'designs/temple-design.txt'])
+        self.assertEqual(result['match_count'], 2)
+        self.assertEqual(result['metrics']['files_read'], 0)
+        self.assertEqual(result['metrics']['network_calls'], 0)
+
     def test_report_finds_nested_projects_and_only_script_names(self):
         self.write('web/package.json', json.dumps({'scripts': {'start': 'echo PRIVATE-MARKER', 'test': 'pytest'}}))
         self.write('game/project.godot', 'config_version=5\n')
@@ -147,6 +166,15 @@ class OfflineAssistantTests(unittest.TestCase):
         self.assertEqual(result['status'], 'partial')
         self.assertEqual(result['metrics']['files_seen'], 3)
         self.assertEqual(len([d for d in result['details'] if d.endswith('.py')]), 3)
+
+    def test_inventory_keeps_observed_names_when_a_scan_times_out(self):
+        def partial_inventory(scan):
+            scan.files.extend(['courtyard.txt', 'temple-design.txt'])
+            scan.exhausted = scan.limited = True
+        with mock.patch('offline_assistant._Scan.inventory', partial_inventory):
+            result = run_offline(self.root, 'list project files')
+        self.assertEqual(result['status'], 'partial')
+        self.assertEqual(result['file_paths'], ['courtyard.txt', 'temple-design.txt'])
 
     def test_byte_and_result_limits_are_explicit(self):
         self.write('a.py', '# TODO: first\n')

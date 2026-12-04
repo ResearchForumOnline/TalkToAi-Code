@@ -47,7 +47,7 @@ def _tail(text, room):
     return _EARLIER + kept
 
 
-def _conversation_payload(model, history, performance, *, url=None, focus=None, memory_event=None):
+def _conversation_payload(model, history, performance, *, url=None, focus=None, memory_event=None, system_prompt=CHAT_PROMPT):
     from session_recall import fit_text, memory_block, recall
     turns = []
     for item in history:
@@ -70,7 +70,8 @@ def _conversation_payload(model, history, performance, *, url=None, focus=None, 
     profile = effort_from(performance)
     output_tokens = min(profile.chat_tokens, capacity // 2)
     guidance = focus_guidance(focus)
-    system_prompt = CHAT_PROMPT + ('\n' + guidance if guidance else '')
+    if guidance:
+        system_prompt += '\n' + guidance
     evidence = history[-1].get('_chat_web') if history else None
     if evidence:
         system_prompt += (' The app looked up public sources for this question. Ground current claims in the supplied '
@@ -182,10 +183,10 @@ def describe_switch(switch):
             + 'Cooldown ' + str(switch['cooldown_seconds']) + 's.')
 
 
-def conversational_reply(url, model, history, cancel, emit, performance, stream, *, focus=None):
+def conversational_reply(url, model, history, cancel, emit, performance, stream, *, focus=None, system_prompt=CHAT_PROMPT):
     performance = performance or {}
     profile = effort_from(performance)
-    payload = _conversation_payload(model, history, performance, url=url, focus=focus,
+    payload = _conversation_payload(model, history, performance, url=url, focus=focus, system_prompt=system_prompt,
                                     memory_event=lambda record: emit('session_recall', record))
     started = time.monotonic()
     first = None
@@ -261,7 +262,7 @@ def conversational_reply(url, model, history, cancel, emit, performance, stream,
             carried = list(history) + [{'role': 'assistant', 'content': answer}, follow]
             try:
                 options = payload['options']
-                payload = _conversation_payload(model, carried, performance, url=url, focus=focus,
+                payload = _conversation_payload(model, carried, performance, url=url, focus=focus, system_prompt=system_prompt,
                                                 memory_event=lambda record: emit('session_recall', record))
                 if 'reasoning_ceiling' in options:
                     payload['options']['reasoning_ceiling'] = options['reasoning_ceiling']

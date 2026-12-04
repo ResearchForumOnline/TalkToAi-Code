@@ -51,6 +51,8 @@ class ChatUITests(unittest.TestCase):
         return window
 
     def server(self):
+        # This fixture deliberately implements the Ollama API and its capacity errors.
+        self.w.config['local_large_model'] = studio.QWEN_LOCAL_MODEL
         requests = []
         received = threading.Event()
         release = threading.Event()

@@ -362,6 +362,57 @@ class OfflineWorkspaceTests(unittest.TestCase):
         self.assertIn('Found 2 source files.', w.transcript.toPlainText())
         self.assert_no_model()
 
+    def test_code_project_file_inventory_is_displayed_and_spoken_by_name(self):
+        w = self.window
+        project = self.root / 'temple'
+        project.mkdir()
+        for name in ('temple-design.txt', 'courtyard.txt'):
+            (project / name).write_text('Design notes.', encoding='utf-8')
+        (self.root / 'outside.txt').touch()
+        w.task['project'] = str(project)
+        w.mode.setCurrentText('Plan')
+        w.prompt.setPlainText('list the files in this project')
+        worker = self.capture_worker()
+        w.send()
+        worker.call_args.kwargs['target']()
+        self.assert_no_model()
+        expected = 'I found courtyard.txt and temple-design.txt in this project.'
+        self.assertIn(expected, w.transcript.toPlainText())
+        self.assertNotIn('outside.txt', w.transcript.toPlainText())
+        with patch.object(w, 'live_call') as call:
+            call.responding = True
+            w._voice_run_finished()
+            call.feed.assert_called_once_with(expected)
+            call.finish.assert_called_once_with()
+
+    def test_bounded_file_inventory_quotes_names_and_speaks_a_short_sample(self):
+        from PySide6.QtGui import QTextDocument
+        from offline_workbench import file_list_reply
+        result = {'status': 'partial', 'match_count': 9,
+                  'file_paths': ['[open](link).md', 'a``b.txt', 'design.md', 'last.txt']}
+        display, speech = file_list_reply(result)
+        doc = QTextDocument()
+        doc.setMarkdown(display)
+        self.assertIn('[open](link).md', doc.toPlainText())
+        self.assertIn('a``b.txt', doc.toPlainText())
+        self.assertNotIn('href=', doc.toHtml())
+        self.assertIn('Showing the first 4.', doc.toPlainText())
+        self.assertIn('9 project files', speech)
+        self.assertIn('only check part', speech)
+        self.assertNotIn('last.txt', speech)
+        result.update(status='completed', match_count=0, file_paths=[])
+        self.assertIn('didn’t find any files', file_list_reply(result)[1])
+        result.update(match_count=1, file_paths=['very-long-folder/' * 40 + 'notes.txt'])
+        display, speech = file_list_reply(result)
+        self.assertIn('notes.txt', display)
+        self.assertLess(len(speech), 120)
+
+    def test_code_voice_does_not_read_raw_project_tool_metadata(self):
+        from live_voice import spoken_summary
+        metadata = json.dumps({'project': 'C:/example', 'engine': 'General', 'checks': {}, 'blender': 'C:/tools/blender.exe'})
+        self.assertEqual(spoken_summary(metadata, compact=True), 'The project details are in the conversation.')
+        self.assertEqual(spoken_summary('I found notes.txt.', compact=True), 'I found notes.txt.')
+
     def test_compound_coding_request_is_not_silently_reduced_to_an_inspection(self):
         w = self.window
         with patch.object(w, 'start_local_request') as execute:

@@ -10,7 +10,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QTabWidget, QVBoxLayout, QWidget,
+    QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from model_library import (
@@ -21,6 +21,8 @@ from model_library import (
 )
 from inkling_models import INKLING_PRESETS, INKLING_REPO, prepare_inkling, prepared_path, preset_for_hub, preset_for_path
 from inkling_runtime import ENGINE_TAG
+from qwen4_runtime import (QWEN4_EXPORTS, QWEN4_FILES, QWEN4_LABEL, QWEN4_MODEL, QWEN4_REPO, QWEN4_REVISION,
+                           installed_weights as qwen4_weights, prepare_qwen4)
 from model_storage import (
     PARTIAL_RETENTION_DAYS, clear_partials, display_path, library_root, native_path,
     partial_inventory, remove_export, reviewed_export, saved_exports, storage_lock,
@@ -40,7 +42,8 @@ class _DownloadSignals(QObject):
 class ModelLibraryDialog(QDialog):
     def __init__(self, parent, root, select_model, model_removed, diagnose, compare, use_api, *,
                  configured_models=None, keep_alive=None, inventory_changed=None, tune=None,
-                 inkling=None, inkling_removed=None, inkling_acceleration='auto', inkling_model=None, media_state=None):
+                 inkling=None, inkling_removed=None, inkling_acceleration='auto', inkling_model=None, media_state=None,
+                 qwen4=None):
         super().__init__(parent)
         self.root = Path(root)
         self.reply_history_dir = self.root / '.reply-checks-v1'
@@ -49,6 +52,7 @@ class ModelLibraryDialog(QDialog):
         self.keep_alive = keep_alive
         self.inventory_changed = inventory_changed
         self.inkling = inkling
+        self.qwen4 = qwen4
         self.inkling_removed = inkling_removed
         self.inkling_acceleration = inkling_acceleration
         self.inkling_model = inkling_model if isinstance(inkling_model, str) else None
@@ -88,7 +92,15 @@ class ModelLibraryDialog(QDialog):
         recommended = self._tab('Recommended')
         self._preset(recommended, 'Install OpenZero 1.7B', '1.1 GB Q4 for Local',
                      DEFAULT_LOCAL_MODEL, 'local')
-        self._preset(recommended, 'Install Qwen3.6 35B A3B', 'About 23 GB Q4 for Local large. 3B active per token.',
+        qwen4_row = QHBoxLayout()
+        self.qwen4_button = QPushButton('Use installed '+QWEN4_LABEL if qwen4_weights(self.root) else 'Install '+QWEN4_LABEL)
+        self.qwen4_button.setObjectName('accent')
+        self.qwen4_button.clicked.connect(self._setup_qwen4)
+        qwen4_row.addWidget(self.qwen4_button)
+        qwen4_row.addWidget(self._text(f'Default for Local large · 29.8 GB. Two verified GGUF files and llama.cpp. '
+                                       f'Saved to {display_path(self.root)}.'), 1)
+        recommended.addLayout(qwen4_row)
+        self._preset(recommended, 'Install Qwen3.6 35B A3B', 'Previous large model · about 23 GB Q4 in Ollama.',
                      QWEN_LOCAL_MODEL, 'local_large')
         self.ternary_buttons = []
         ternary_install_row = QHBoxLayout()
@@ -141,7 +153,7 @@ class ModelLibraryDialog(QDialog):
             actions.addStretch(1)
             recommended.addLayout(actions)
             self._refresh_inkling_status()
-        recommended.addWidget(self._text('OpenZero and Qwen use Ollama. Delete registrations under Installed Ollama and separate files under Saved downloads.'))
+        recommended.addWidget(self._text('OpenZero and Qwen3.6 use Ollama. Qwen4 runs directly from its files in Saved downloads.'))
         if os.name == 'nt':
             recommended.addWidget(self._text('Installing a model can set up missing Ollama through WinGet. Use Get Ollama if WinGet is unavailable.'))
         connection = QHBoxLayout()
@@ -301,7 +313,13 @@ class ModelLibraryDialog(QDialog):
     def _tab(self, title):
         page = QWidget()
         layout = QVBoxLayout(page)
-        self.tabs.addTab(page, title)
+        if title == 'Recommended':
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(page)
+            self.tabs.addTab(scroll, title)
+        else:
+            self.tabs.addTab(page, title)
         return layout
 
     @staticmethod
@@ -330,7 +348,7 @@ class ModelLibraryDialog(QDialog):
     def _set_running(self, running):
         if self.media:
             self.media.set_running(running)
-        for widget in [*self.presets, *self.ternary_buttons, *self.inkling_buttons, *self.local_actions, self.openzero_file, self.qwen_file,
+        for widget in [*self.presets, *self.ternary_buttons, *self.inkling_buttons, *self.local_actions, self.qwen4_button, self.openzero_file, self.qwen_file,
                        self.repo, self.revision, self.token, self.files, self.check_connection, self.api,
                        self.refresh_installed, self.installed, self.refresh_exports, self.exports, self.local_gguf]:
             widget.setEnabled(not running)
@@ -356,9 +374,14 @@ class ModelLibraryDialog(QDialog):
             files = []
         available = self.cancel is None and bool(files)
         inkling_repo = bool(self.loaded and self.loaded[0].casefold() == INKLING_REPO.casefold())
+        qwen4_repo = bool(self.loaded and self.loaded[0].casefold() == QWEN4_REPO.casefold())
         inkling_key = preset_for_hub(self.loaded[0], files) if inkling_repo else None
         can_import = available and (bool(self.inkling and inkling_key) if inkling_repo else gguf_selection(files))
-        self.install.setText('Set up Inkling with its own llama.cpp runner' if inkling_repo else
+        if qwen4_repo:
+            can_import = (available and self.loaded[1] == QWEN4_REVISION and
+                          {f.name for f in files} == {f.name for f in QWEN4_FILES})
+        self.install.setText('Use the verified Qwen4 IQ3_S preset with llama.cpp' if qwen4_repo else
+                             'Set up Inkling with its own llama.cpp runner' if inkling_repo else
                              'Import selected GGUF into Ollama and use it for Local')
         self.install.setEnabled(can_import)
         if not can_import and self.cancel is None:
@@ -505,6 +528,16 @@ class ModelLibraryDialog(QDialog):
             except OSError as exc:
                 self._set_status(f'Ollama registered the model. Saving the route failed. {exc}', error=True)
             self.inventory_loaded = False
+        elif action == 'qwen4':
+            self.destination = Path(data[0]).parent
+            try:
+                self.select_model(QWEN4_MODEL, 'local_large')
+                self.configured_models['Local large'] = QWEN4_MODEL
+                self.qwen4_button.setText('Use installed '+QWEN4_LABEL)
+                self._set_status(QWEN4_LABEL+' is ready for Chat and Code in Local large.')
+                self.progress.setValue(100)
+            except (OSError, ValueError) as exc:
+                self._set_status('Qwen4 is installed. Saving your model selection failed. '+str(exc), error=True)
         elif action == 'inkling':
             key, path = data
             self.destination = path.parent
@@ -579,6 +612,8 @@ class ModelLibraryDialog(QDialog):
             detail = (f'{len(files)} saved file(s), {format_size(sum(file.size for file in files))}. '
                       f'Unfinished downloads: {format_size(sum(file.size for file in self.partials))}.')
             self._set_status(label + detail + (' Showing a partial inventory.' if capped else ''))
+            if action == 'removed_export':
+                self.qwen4_button.setText(('Use installed ' if qwen4_weights(self.root) else 'Install ') + QWEN4_LABEL)
             if action == 'removed_export' and self.inkling_removed:
                 try:
                     self.inkling_removed()
@@ -614,6 +649,11 @@ class ModelLibraryDialog(QDialog):
 
         name = name or ('Qwen3.6 35B A3B' if route == 'local_large' else 'OpenZero 1.7B')
         self._start(f'Preparing {name} · checking Ollama…', work)
+
+    def _setup_qwen4(self):
+        def work(cancel, notify):
+            return 'qwen4', prepare_qwen4(self.root, cancel, notify)
+        self._start('Preparing Qwen4 and its llama.cpp runtime…', work)
 
     def _save_preset(self, repo, commit, file):
         self._save_files(repo, commit, [file], '', False)
@@ -667,6 +707,12 @@ class ModelLibraryDialog(QDialog):
             self._save_files(repo, commit, files, self._token(), self.install.isChecked())
 
     def _save_files(self, repo, commit, files, token, install, *, install_route='local', model_name=''):
+        if install and repo.casefold() == QWEN4_REPO.casefold():
+            if commit == QWEN4_REVISION and {f.name for f in files} == {f.name for f in QWEN4_FILES}:
+                self._setup_qwen4()
+            else:
+                self._set_status('Choose the Qwen4 preset under Recommended to set up its verified local runner.', error=True)
+            return
         if install and repo.casefold() == INKLING_REPO.casefold():
             key = preset_for_hub(repo, files)
             if key:
@@ -899,10 +945,11 @@ class ModelLibraryDialog(QDialog):
             return
 
         def work(*_):
-            if self.inkling:
-                path = reviewed_export(library_root(self.root), selected)
-                if self.inkling.running(path):
-                    self.inkling.stop()
+            path = reviewed_export(library_root(self.root), selected)
+            if self.inkling and self.inkling.running(path):
+                self.inkling.stop()
+            if self.qwen4 and selected.relative.replace('\\', '/') in QWEN4_EXPORTS:
+                self.qwen4.stop_for_library(self.root)
             remove_export(self.root, selected)
             return 'removed_export', *self._storage_result('File deleted. ')[1:]
 
@@ -918,6 +965,9 @@ class ModelLibraryDialog(QDialog):
         if self.cancel is not None or item is None:
             return
         selected = item.data(Qt.UserRole)
+        if selected.relative.replace('\\','/') in QWEN4_EXPORTS:
+            self._setup_qwen4()
+            return
         if preset_for_path(selected.relative):
             self._import_existing([selected.relative], [selected])
             return
@@ -932,6 +982,9 @@ class ModelLibraryDialog(QDialog):
         self._import_existing([file.name for file in group], [siblings[file.name] for file in group])
 
     def _import_existing(self, paths, saved=None):
+        if any(Path(p).name.lower().startswith('qwen4-35b-a3b-') for p in paths):
+            self._set_status('Choose Install Qwen4 under Recommended to prepare the two verified shards and llama.cpp.', error=True)
+            return
         if len(paths) == 1 and (key := preset_for_path(paths[0])):
             def source():
                 return reviewed_export(library_root(self.root), saved[0]) if saved is not None else Path(paths[0])

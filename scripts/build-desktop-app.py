@@ -55,15 +55,21 @@ def run(command, **options):
 
 def pyinstaller(target, work, icon=None):
     separator = os.pathsep
+    build_signal = runpy.run_path(str(ROOT / 'scripts/build-person-signal.py'))['build']
+    signal_library = build_signal(work / 'person-native')
     data = [f'{ROOT / "samples/score-arena" / name}{separator}samples/score-arena' + ('/tests' if name.startswith('tests/') else '')
             for name in SAMPLES]
     data.append(f'{ROOT / "assets/store/talktoai-code-icon-master.png"}{separator}assets/store')
     data.append(f'{ROOT / "assets/zero-avatar"}{separator}assets/zero-avatar')
+    data.append(f'{ROOT / "assets/zero-video"}{separator}assets/zero-video')
+    data.append(f'{ROOT / "scripts/person-video-worker.py"}{separator}scripts')
     data.append(f'{ROOT / "scripts/media-voice-worker.py"}{separator}scripts')
+    if sys.platform == 'win32':
+        data.append(f'{ROOT / "scripts/call-voice-windows.ps1"}{separator}scripts')
     data.extend(f'{ROOT / name}{separator}.' for name in ('CITATION.cff', 'LICENSE'))
     command = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--windowed', '--name', NAME,
                '--distpath', target, '--workpath', work / 'build', '--specpath', work,
-               '--collect-all', 'playwright']
+               '--collect-all', 'playwright', '--add-binary', f'{signal_library}{separator}native']
     for module in HIDDEN:
         command += ['--hidden-import', module]
     for module in EXCLUDE:

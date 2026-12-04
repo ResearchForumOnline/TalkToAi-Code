@@ -494,8 +494,12 @@ def _http_stream(url,payload,cancel):
 
 def stream_chat(url,payload,cancel,*,local_only=False):
     """Keep UI cancellation responsive even while Windows connect/recv is blocked."""
-    provider = None if local_only else ACTIVE_PROVIDER
-    profiles = ACTIVE_PROVIDER_POOL
+    provider = ACTIVE_PROVIDER
+    if local_only and provider is not None:
+        from qwen4_runtime import owns_local_profile
+        if not owns_local_profile(provider, url, payload.get('model')):
+            provider = None
+    profiles = () if local_only else ACTIVE_PROVIDER_POOL
     if provider is None and any('_openai_response' in m for m in payload.get('messages',[])):
         payload=dict(payload,messages=[{k:v for k,v in m.items() if k!='_openai_response'} for m in payload['messages']])
     if provider is None and isinstance(payload.get('options'),dict) and any(k in payload['options'] for k in _API_ONLY_OPTIONS):
@@ -1464,11 +1468,13 @@ def run_subagent(url, model, project, task, role, cancel, emit, performance=None
     if not isinstance(task,str) or not task.strip() or len(task)>6000:
         raise ValueError('Give the worker a focused task of 1â€“6000 characters.')
     if cancel.is_set():raise InterruptedError('Task stopped.')
-    if ACTIVE_PROVIDER is not None:
+    from qwen4_runtime import owns_local_profile
+    native = owns_local_profile(ACTIVE_PROVIDER, url, model)
+    if ACTIVE_PROVIDER is not None and not native:
         raise ValueError('Project workers require a selected model running locally in Ollama.')
     started = time.monotonic()
-    details = project_workers.verify_local_model(url, model)
-    deadline = started + project_workers.WORKER_SECONDS + project_workers.cold_load_allowance(url, model, details)
+    allowance = 0 if native else project_workers.cold_load_allowance(url, model, project_workers.verify_local_model(url, model))
+    deadline = started + project_workers.WORKER_SECONDS + allowance
     stop = project_workers.WorkerStop(cancel, deadline)
     worker = _WorkerTools(project, stop)
     worker.named_sources = []
@@ -1620,8 +1626,10 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
     requested = project_workers.requested_count(request_text)
     limit = project_workers.worker_limit(performance.get('local_worker_limit'))
     team = project_workers.ReviewBudget(min(limit, requested) if requested is not None else limit)
+    from qwen4_runtime import owns_local_profile
     workers_available = (not worker_mode and not improvement_mode and not shopping_comparison and team.limit > 0
-                         and ACTIVE_PROVIDER is None and project_workers.local_route(url))
+                         and (owns_local_profile(ACTIVE_PROVIDER, url, model)
+                              or (ACTIVE_PROVIDER is None and project_workers.local_route(url))))
     last_user = next((m.get('typed_content', m.get('content','')) for m in reversed(history)
                       if m.get('role')=='user' and not m.get('_automation_nudge')), '')
     scene_brief = scene_creation_brief(last_user, history) if isinstance(last_user, str) else ''

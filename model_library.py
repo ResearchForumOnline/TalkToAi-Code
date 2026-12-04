@@ -1,5 +1,7 @@
 """Local model installation and verified Hugging Face artifact downloads."""
 
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
 from http.client import HTTPConnection, HTTPException
@@ -23,6 +25,7 @@ OLLAMA_URL = 'http://127.0.0.1:11434'
 HF_URL = 'https://huggingface.co'
 DEFAULT_LOCAL_MODEL = 'hf.co/shafire/OpenZero-Qwen3-1.7B-Agentic-GGUF:Q4_K_M'
 QWEN_LOCAL_MODEL = 'qwen3.6:35b'
+QWEN4_MODEL = 'qwen4-35b-a3b'
 OPENZERO_REPO = 'shafire/OpenZero-Qwen3-1.7B-Agentic-GGUF'
 OPENZERO_REVISION = '0ea0a8bd0e83d84f506818a18c08a15f590ae04e'
 QWEN_REPO = 'unsloth/Qwen3.6-35B-A3B-GGUF'
@@ -283,13 +286,20 @@ def _file_digest(file):
     return None, ''
 
 
-def _hash_existing(path, digest, cancel):
+def _hash_existing(path, digest, cancel, progress=None):
     if digest is None:
         return
+    completed = 0
+    last_update = time.monotonic()
+    size = path.stat().st_size
     with path.open('rb') as handle:
         while data := handle.read(_CHUNK):
             _check_cancel(cancel)
             digest.update(data)
+            completed += len(data)
+            if progress is not None and (completed == size or time.monotonic() - last_update >= .3):
+                progress(completed, size)
+                last_update = time.monotonic()
 
 
 def _verify_gguf(path, name):
@@ -300,12 +310,87 @@ def _verify_gguf(path, name):
             raise ValueError(f'{name} is not a GGUF model file.')
 
 
-def _download(url, file, target, part, token, cancel, notify):
+def _fetch_windows(url, file, part, token, cancel, notify, offset, digest):
+    """Use independently resumable byte ranges for multi-gigabyte video weights."""
+    while offset < file.size:
+        _check_cancel(cancel)
+        end=min(file.size,offset+16*1024*1024)-1
+        request=_hf_request(url+f'&part={offset}-{end}',token)
+        request.add_header('Range',f'bytes={offset}-{end}')
+        with urlopen(request,timeout=30) as response:
+            if response.status!=206 or response.headers.get('Content-Range')!=f'bytes {offset}-{end}/{file.size}':
+                return offset
+            with part.open('ab' if offset else 'wb') as output:
+                while offset<=end:
+                    _check_cancel(cancel)
+                    block=response.read(min(_CHUNK,end-offset+1))
+                    if not block:
+                        raise _IncompleteDownload('The video weight transfer ended early.')
+                    output.write(block)
+                    if digest is not None:
+                        digest.update(block)
+                    offset+=len(block)
+            notify('Downloading '+file.name,offset,file.size)
+    return offset
+
+
+def _fetch_parallel_ranges(url, file, part, token, cancel, notify, offset, digest):
+    """Bound memory and commit consecutive ranges so interrupted downloads resume."""
+    chunk = 8 * 1024**2
+    workers = 6
+    def read_range(start):
+        end = min(file.size, start + chunk) - 1
+        for attempt in range(4):
+            _check_cancel(cancel)
+            request = _hf_request(url + f'&part={start}-{end}&attempt={attempt}', token)
+            request.add_header('Range', f'bytes={start}-{end}')
+            try:
+                with urlopen(request, timeout=30) as response:
+                    if response.status == 200:
+                        return None  # Origin does not support bounded ranges.
+                    if response.status != 206 or response.headers.get('Content-Range') != f'bytes {start}-{end}/{file.size}':
+                        raise ValueError('The model host returned an incorrect byte range.')
+                    data = response.read(end - start + 2)
+                    if len(data) != end - start + 1:
+                        raise _IncompleteDownload('The model transfer ended early.')
+                    return data
+            except (URLError, TimeoutError, ConnectionError, HTTPException):
+                if attempt == 3:
+                    raise
+
+    ranges = iter(range(offset, file.size, chunk))
+    with ThreadPoolExecutor(max_workers=workers) as pool, part.open('ab' if offset else 'wb') as output:
+        pending = deque()
+        try:
+            for _ in range(workers):
+                start = next(ranges, None)
+                if start is not None:
+                    pending.append(pool.submit(read_range, start))
+            while pending:
+                _check_cancel(cancel)
+                data = pending.popleft().result()
+                if data is None:
+                    break
+                output.write(data)
+                if digest is not None:
+                    digest.update(data)
+                offset += len(data)
+                notify('Downloading ' + file.name, offset, file.size)
+                start = next(ranges, None)
+                if start is not None:
+                    pending.append(pool.submit(read_range, start))
+        finally:
+            for future in pending:
+                future.cancel()
+    return offset
+
+
+def _download(url, file, target, part, token, cancel, notify, *, bounded=False):
     _check_cancel(cancel)
     if target.is_file() and _size(target) == file.size:
         digest, expected = _file_digest(file)
         notify('Checking ' + file.name, 0, 0)
-        _hash_existing(target, digest, cancel)
+        _hash_existing(target, digest, cancel, lambda n, total:notify('Checking ' + file.name, n, total))
         if digest is None or digest.hexdigest() == expected:
             _verify_gguf(target, file.name)
             try:
@@ -324,7 +409,10 @@ def _download(url, file, target, part, token, cancel, notify):
     resumed = bool(offset)
     if offset:
         notify('Checking partial download of ' + file.name, 0, 0)
-        _hash_existing(part, digest, cancel)
+        _hash_existing(part, digest, cancel, lambda n, total:notify('Checking partial download of ' + file.name, n, total))
+    if bounded and file.size>64*1024**2 and offset<file.size:
+        fetch_ranges = _fetch_parallel_ranges if bounded == 'parallel' else _fetch_windows
+        offset = fetch_ranges(url, file, part, token, cancel, notify, offset, digest)
     if offset < file.size or not part.is_file():
         try:
             response = urlopen(_hf_request(url, token, offset), timeout=25)
@@ -384,8 +472,9 @@ def _download(url, file, target, part, token, cancel, notify):
     notify('Verified ' + file.name if digest is not None else 'Saved ' + file.name, file.size, file.size)
 
 
-def download_files(repository, commit, files, root, token, cancel, notify, *, destinations=None):
-    """Download immutable repository files, returning the folder and verified paths."""
+def download_files(repository, commit, files, root, token, cancel, notify, *, destinations=None, bounded=False,
+                   on_verified=None):
+    """Download immutable files. An optional finalizer runs under the same library lock after verification."""
     repository = repository_id(repository)
     if not _COMMIT.fullmatch(commit) or not files:
         raise ValueError('Select files from a resolved Hugging Face revision first.')
@@ -411,12 +500,16 @@ def download_files(repository, commit, files, root, token, cancel, notify, *, de
         for file, target, part in targets:
             _check_cancel(cancel)
             url = f'{HF_URL}/{repository}/resolve/{commit}/{quote(file.name)}?download=true'
+            fetch = _download
+            if bounded:
+                from functools import partial
+                fetch = partial(_download, bounded=bounded)
             try:
-                _download(url, file, target, part, token, cancel, notify)
+                fetch(url, file, target, part, token, cancel, notify)
             except (_IncompleteDownload, _RepairPartial, TimeoutError, ConnectionResetError, HTTPException):
                 _check_cancel(cancel)
                 notify('Recovering the interrupted download of ' + file.name, _size(part), file.size)
-                _download(url, file, target, part, token, cancel, notify)
+                fetch(url, file, target, part, token, cancel, notify)
             except FileNotFoundError as exc:
                 # Antivirus, cleaners or an interrupted upgrade can remove a working
                 # directory between mkdir and open. Hub 404s have no local filename.
@@ -425,7 +518,10 @@ def download_files(repository, commit, files, root, token, cancel, notify, *, de
                 _check_cancel(cancel)
                 notify('Recreating the local model download folder', 0, 0)
                 part = transfer_file(root, repository, commit, file.name)
-                _download(url, file, target, part, token, cancel, notify)
+                fetch(url, file, target, part, token, cancel, notify)
+        if on_verified is not None:
+            _check_cancel(cancel)
+            on_verified(root)
     # Keep short paths directly usable by Qt and existing callers. Preserve the
     # Win32 prefix when a long path would otherwise fail on the host's policy.
     def usable(path):

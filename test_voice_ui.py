@@ -117,6 +117,69 @@ class VoiceUITests(unittest.TestCase):
     def click(self, widget):
         QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
 
+    def test_hands_free_uses_current_chat_and_code_preserves_draft(self):
+        w = self.w
+        with patch('live_voice.SpeechOutput.warm'), patch.object(voice.VoiceController,'record'), patch.object(w,'send') as send:
+            for kind in ('chat','code'):
+                w.switch_workspace(kind)
+                w.prompt.setPlainText('My unfinished draft')
+                self.click(w.call_bar.button)
+                self.assertTrue(w.live_call.active)
+                self.assertEqual(w.live_task_id,w.task['id'])
+                found = []
+                def normal_send():
+                    found.append((w.task['kind'],w.prompt.toPlainText()))
+                    w.prompt.clear()
+                send.side_effect=normal_send
+                w.live_call.utterance.emit('Use the current conversation.')
+                self.assertEqual(found,[(kind,'Use the current conversation.')])
+                self.assertEqual(w.prompt.toPlainText(),'My unfinished draft')
+                self.click(w.call_bar.button)
+                self.assertFalse(w.live_call.active)
+
+    def test_call_stops_when_person_or_another_task_opens(self):
+        w = self.w
+        with patch('live_voice.SpeechOutput.warm'), patch.object(voice.VoiceController,'record'):
+            self.click(w.call_bar.button)
+            w.new_task()
+            self.assertFalse(w.live_call.active)
+            self.click(w.call_bar.button)
+            self.click(w.person_button)
+            self.assertFalse(w.live_call.active)
+            self.assertIs(w.pages.currentWidget(),w.person)
+            with patch('ai_person.preload'):
+                self.click(w.person.controls.button)
+            self.assertTrue(w.person.voice.active)
+            w.person.back.emit()
+            self.assertFalse(w.person.voice.active)
+
+    def test_speakers_gate_mic_and_headphones_interrupt_inflight_turn(self):
+        from live_voice import LiveVoice
+        live = LiveVoice(self.root)
+        with patch.object(live.output,'warm'), patch.object(live.capture,'record'):
+            live.start()
+            live.capture.phase='recording'
+            cancellations = []
+            live.interruptRequested.connect(lambda: cancellations.append(True))
+            live.begin_reply()
+            self.assertEqual(live.capture.phase,'idle')
+            live.headphones = True
+            live.capture.phase='recording'
+            live._onset()
+            self.assertFalse(live.responding)
+            self.assertEqual(cancellations,[True])
+            self.assertEqual(live.capture.phase,'recording')
+            live.end()
+            live._started(object())
+            self.assertEqual(live.phase,'idle')
+
+    def test_phrase_stream_preserves_decimals_abbreviations_and_trailing_words(self):
+        from live_voice import Phrases
+        phrases=Phrases()
+        self.assertEqual(phrases.feed('Dr. Hall said 3.'),[])
+        self.assertEqual(phrases.feed('5 was right. And'),['Dr. Hall said 3.5 was right.'])
+        self.assertEqual(phrases.feed(' we agreed.',final=True),['And we agreed.'])
+
     def test_record_finish_transcribes_private_file_into_edited_draft(self):
         w = self.w
         self.assertIsNone(w.voice)
