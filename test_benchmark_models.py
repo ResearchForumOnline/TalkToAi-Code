@@ -12,7 +12,7 @@ class ModelComparisonTests(unittest.TestCase):
             self.assertEqual(payload['options']['reasoning_effort'], 'off')
             answer = ({'tool_calls':[{'function':{'name':'set_player_name','arguments':{'name':'Alex'}}}]}
                       if payload.get('tools') else {'content':'def clamp(value, low, high):\n    return min(high, max(low, value))'})
-            yield {'message':answer, 'done':True, 'api_usage':{'completion_tokens':8}}
+            yield {'message':answer, 'done':True, 'api_usage':{'completion_tokens':8}, 'eval_duration':2_000_000_000}
         with patch.object(bench, 'inventory', return_value=[]) as inventory, patch.object(bench, '_provider_stream', native_stream), \
                 patch.object(bench, '_http_stream') as ollama:
             result = bench.compare_routes({'local_large_model':bench.QWEN4_MODEL}, threading.Event(),
@@ -20,6 +20,7 @@ class ModelComparisonTests(unittest.TestCase):
         native = result['results'][1]
         self.assertTrue(native['success'] and native['quality_pass'])
         self.assertEqual([item['tokens'] for item in native['fixtures']], [8, 8])
+        self.assertEqual([item['tokens_per_second'] for item in native['fixtures']], [4.0, 4.0])
         inventory.assert_called_once_with(11435)
         ollama.assert_not_called()
 

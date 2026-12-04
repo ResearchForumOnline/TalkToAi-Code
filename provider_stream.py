@@ -354,6 +354,24 @@ def _prompt_progress(data):
     return message + (f' · {cached:,} reused' if cached else '')
 
 
+def _llama_metrics(usage, timings):
+    """Translate llama.cpp token counts and milliseconds into local runtime metrics."""
+    usage = usage if isinstance(usage, dict) else {}
+    result = {'local_engine': 'llama.cpp'}
+    for field, count, fallback in (('eval_count', 'completion_tokens', 'predicted_n'),
+                                   ('prompt_eval_count', 'prompt_tokens', 'prompt_n')):
+        value = usage.get(count)
+        if type(value) is not int or value < 0:
+            value = timings.get(fallback)
+        if type(value) is int and value >= 0:
+            result[field] = value
+    for field, key in (('eval_duration', 'predicted_ms'), ('prompt_eval_duration', 'prompt_ms')):
+        ms = timings.get(key)
+        if type(ms) in (float, int) and 0 < ms < float('inf'):
+            result[field] = ms * 1_000_000
+    return result
+
+
 def _stream_request(profile, request, show_reasoning, cancel, key, scope):
     parsed = urlsplit(profile.base_url)
     connection = http.client.HTTPSConnection if parsed.scheme == 'https' else http.client.HTTPConnection
@@ -401,6 +419,7 @@ def _stream_request(profile, request, show_reasoning, cancel, key, scope):
                                     response.getheader('X-Request-ID'), parameter=parameter, replacement=replacement)
 
         last_progress = 0.0
+        native_timings = {}
         for data in _wire_events(response):
             if cancel.is_set():
                 raise InterruptedError('Task stopped.')
@@ -410,6 +429,8 @@ def _stream_request(profile, request, show_reasoning, cancel, key, scope):
                 break
             if not isinstance(data, dict):
                 raise RuntimeError('API stream returned an invalid event.')
+            if managed_llama and isinstance(data.get('timings'), dict):
+                native_timings.update(data['timings'])
             if managed_llama and request.get('return_progress') and time.monotonic() - last_progress >= 2:
                 progress = _prompt_progress(data)
                 if progress:
@@ -440,8 +461,12 @@ def _stream_request(profile, request, show_reasoning, cancel, key, scope):
             if len(identifiers) != len(set(identifiers)):
                 raise RuntimeError('Provider repeated a tool call identifier in the response.')
             final['tool_calls'] = calls
-        event = {'message': final, 'done': True, 'done_reason': result.reason, 'eval_count': 0, 'eval_duration': 1,
+        event = {'message': final, 'done': True, 'done_reason': result.reason,
                  'api_usage': result.usage, 'api_provider': profile.label, 'api_model': profile.model}
+        if managed_llama:
+            event.update(_llama_metrics(result.usage, native_timings))
+        else:
+            event.update(eval_count=0, eval_duration=1)
         if result.reason == 'length' and result.calls and not result.cut_off:
             first = result.calls[min(result.calls)]['function']
             result.cut_off = cut_off_tool(first['name'], first['arguments'])

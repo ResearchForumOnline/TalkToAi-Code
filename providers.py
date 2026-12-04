@@ -369,6 +369,12 @@ def configure_request(profile, request, options):
                 'type':'json_schema',
                 'json_schema':{'name':'project_draft', 'schema':schema},
             }
+            if options.get('native_file_draft') is True and effort != 'off':
+                # llama.cpp counts reasoning and the complete file against one
+                # max_tokens limit. Leave room for geometry or code at every
+                # effort level, while allowing heavier drafts more planning.
+                divisor = {'low':8, 'high':4, 'xhigh':3}[effort]
+                request['reasoning_budget_tokens'] = request['max_tokens'] // divisor
         elif schema == 'json':
             request['response_format'] = {'type':'json_object'}
     elif profile.is_groq:

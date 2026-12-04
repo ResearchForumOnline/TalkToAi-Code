@@ -54,6 +54,7 @@ from offline_workbench import LocalToolsDialog, file_list_reply, format_report
 from attachment_ingest import MAX_FILES, read_attachment, attachment_context
 from document_passages import last_document_refs, load_documents, model_excerpt_budget, save_document
 from document_review import review_documents, whole_review_requested
+from conversation import local_inference_summary
 from conversation_export import format_conversation, save_conversation
 from project_templates import create_project_template
 from model_storage import clean_stale_partials
@@ -753,7 +754,9 @@ class Studio(QMainWindow):
             line = 'Receiving model output'
         elif kind == 'metrics':
             line = f"Model step {data.get('step', 1)} took {data.get('seconds', 0)}s"
-            if data.get('tokens') and data.get('tokens_per_second'):
+            if data.get('local_engine') == 'llama.cpp':
+                line = f"Model step {data.get('step', 1)} · " + local_inference_summary(data)
+            elif data.get('tokens') and data.get('tokens_per_second'):
                 line += f" · {data['tokens']} tokens · {data['tokens_per_second']} tokens/s"
         elif kind == 'tool':
             line = 'Using ' + str(data.get('name', 'tool')).replace('_', ' ')
@@ -3163,7 +3166,9 @@ class Studio(QMainWindow):
             details.append('Tokens/s describes the last response generation speed, not overall task throughput.')
             self.performance_label.setToolTip('\n'.join(details))
             usage=data.get('api_usage')
-            if usage:
+            if data.get('local_engine') == 'llama.cpp':
+                self.performance_label.setText(local_inference_summary(data))
+            elif usage:
                 totals=self.task.setdefault('api_usage',{'prompt_tokens':0,'completion_tokens':0,'total_tokens':0})
                 for key in totals:
                     if isinstance(usage.get(key),int):totals[key]+=usage[key]
@@ -3260,12 +3265,16 @@ class Studio(QMainWindow):
             metrics=self.task.get('last_metrics',{})
             if self.execution_kind=='local':
                 self.performance_label.setText(f'{self.route_description} · {time.monotonic()-self.started_at:.2f}s total')
+            elif metrics.get('local_engine') == 'llama.cpp':
+                self.performance_label.setText(local_inference_summary(metrics))
             elif metrics.get('api_usage'):
                 self.performance_label.setText(f"{self.route_description} · {self.task.get('api_usage',{}).get('total_tokens',0)} reported API tokens in chat · not a billing total")
             else:self.performance_label.setText(f"{self.route_description} · {int(time.monotonic()-self.started_at)}s total · last step {metrics.get('tokens_per_second','—')} tokens/s")
             if self.execution_kind!='local' and self.task.get('pause_summary') and not self.cancel.is_set() and not self.status.text().startswith('Request failed'):
                 checkpoint=self.task.get('goal_checkpoint',{})
-                self.performance_label.setText(f"Paused · {int(time.monotonic()-self.started_at)}s total · {checkpoint.get('steps',0)} model steps · {checkpoint.get('changes',0)} tracked edits · last response {metrics.get('tokens_per_second','—')} tokens/s\nSee the task pause report for recorded checks, blockers and the next action.")
+                speed = metrics.get('tokens_per_second')
+                rate = f' · last response {speed} tokens/s' if speed is not None else ''
+                self.performance_label.setText(f"Paused · {int(time.monotonic()-self.started_at)}s total · {checkpoint.get('steps',0)} model steps · {checkpoint.get('changes',0)} tracked edits{rate}\nSee the task pause report for recorded checks, blockers and the next action.")
             if self.pending_prompt:
                 queued=self.pending_prompt;self.pending_prompt=''
                 self._send_queued(queued)

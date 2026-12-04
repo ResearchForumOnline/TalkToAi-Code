@@ -125,16 +125,19 @@ def compare_routes(config, cancel, emit=lambda *_: None, timeout_seconds=240, *,
                         args = json.loads(args)
                     passed = passed and fn.get('name') == 'set_player_name' and args == {'name': 'Alex'}
                 elapsed = time.monotonic() - started
-                tokens = (stats.get('api_usage') or {}).get('completion_tokens', 0) if native else stats.get('eval_count', 0)
+                tokens = stats.get('eval_count')
+                if native and tokens is None:
+                    tokens = (stats.get('api_usage') or {}).get('completion_tokens')
                 if type(tokens) is not int or tokens < 0:
                     tokens = 0
-                seconds = elapsed if native else stats.get('eval_duration', 0) / 1e9
+                duration = stats.get('eval_duration')
+                seconds = duration / 1e9 if type(duration) in (int, float) and 0 < duration < float('inf') else 0
                 entry['fixtures'].append({'kind': kind, 'passed': bool(passed),
                     'elapsed_seconds': round(elapsed, 3),
                     'first_token_seconds': round(first, 3) if first is not None else None,
                     'load_seconds': round(stats.get('load_duration', 0) / 1e9, 3),
                     'tokens': tokens,
-                    'tokens_per_second': round(tokens / max(seconds, .001), 3)})
+                    'tokens_per_second': round(tokens / seconds, 3) if seconds else None})
             entry['success'] = True
             entry['quality_pass'] = all(f['passed'] for f in entry['fixtures'])
             entry['elapsed_seconds'] = round(sum(f['elapsed_seconds'] for f in entry['fixtures']), 3)

@@ -51,6 +51,14 @@ class Qwen4UITests(unittest.TestCase):
         self.assertGreater(request['max_tokens'], 1536)
         self.assertLessEqual(request['max_tokens'], profile.max_output_tokens)
         self.assertEqual(configure_request(profile, {'format':'json'}, {})['response_format'], {'type':'json_object'})
+        self.assertEqual(request['reasoning_budget_tokens'], request['max_tokens'] // 8)
+        for level, expected in [('high', 1024), ('xhigh', 1365)]:
+            options = {'reasoning_effort':level, 'num_predict':4096, 'native_file_draft':True}
+            budgeted = configure_request(profile, {'format':scene_kit.SCENE_FORMAT}, options)
+            self.assertEqual(budgeted['chat_template_kwargs']['reasoning_effort'], level)
+            self.assertEqual(budgeted['reasoning_budget_tokens'], expected)
+        self.assertNotIn('reasoning_budget_tokens', configure_request(profile, {'format':scene_kit.SCENE_FORMAT}, {}))
+        self.assertNotIn('reasoning_budget_tokens', configure_request(profile, {}, {'reasoning_effort':'high'}))
 
     def test_native_progress_reports_real_processed_and_cached_token_counts(self):
         from provider_stream import _prompt_progress

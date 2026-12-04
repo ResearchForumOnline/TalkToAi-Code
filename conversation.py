@@ -165,6 +165,11 @@ def model_metrics(stats, started, first, step):
                'tokens': tokens, 'tokens_per_second': round(tokens / duration, 2) if duration else 0,
                'api_usage': stats.get('api_usage'), 'api_provider': stats.get('api_provider'),
                'api_model': stats.get('api_model')}
+    if stats.get('local_engine') == 'llama.cpp':
+        metrics['local_engine'] = 'llama.cpp'
+        metrics['api_usage'] = None
+        if not duration:
+            metrics['tokens_per_second'] = None
     for source, target in (('load_duration', 'load_seconds'), ('prompt_eval_duration', 'prompt_seconds'),
                            ('eval_duration', 'generation_seconds')):
         value = stats.get(source)
@@ -174,6 +179,14 @@ def model_metrics(stats, started, first, step):
     if type(count) is int and count >= 0:
         metrics['prompt_tokens'] = count
     return metrics
+
+
+def local_inference_summary(metrics):
+    parts = ['Local llama.cpp', f"{metrics['tokens']:,} generated tokens"]
+    if metrics.get('tokens_per_second'):
+        parts.append(f"{metrics['tokens_per_second']:g} tokens/s")
+    parts.append(f"{metrics['seconds']:g}s elapsed")
+    return ' · '.join(parts)
 
 
 def describe_switch(switch):

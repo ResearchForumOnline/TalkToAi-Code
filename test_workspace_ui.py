@@ -785,5 +785,27 @@ class WorkspaceUITests(unittest.TestCase):
         self.assertEqual(w.task['api_usage']['total_tokens'],25)
         self.assertIn('not a billing total',w.performance_label.text())
 
+    def test_native_llama_reports_real_generation_separately_from_cloud_usage(self):
+        import time
+        from conversation import model_metrics, local_inference_summary
+        from provider_stream import _llama_metrics
+
+        usage = {'completion_tokens': 4096, 'prompt_tokens': 1615}
+        timings = {'predicted_ms': 1_638_400, 'prompt_ms': 129_700}
+        raw = dict(_llama_metrics(usage, timings), api_usage=usage)
+        metrics = model_metrics(raw, time.monotonic(), None, 1)
+        self.assertEqual(metrics['tokens_per_second'], 2.5)
+        self.assertEqual(metrics['prompt_seconds'], 129.7)
+        self.assertEqual(metrics['generation_seconds'], 1638.4)
+        self.assertIsNone(metrics['first_token_seconds'])
+        self.window.handle_event('metrics', metrics)
+        self.assertIn('4,096 generated tokens', self.window.performance_label.text())
+        self.assertIn('2.5 tokens/s', self.window.performance_label.text())
+        self.assertNotIn('api_usage', self.window.task)
+
+        untimed = model_metrics(_llama_metrics(usage, {}), time.monotonic(), None, 1)
+        self.assertNotIn('generation_seconds', untimed)
+        self.assertNotIn('tokens/s', local_inference_summary(untimed))
+
 
 if __name__=='__main__':unittest.main()

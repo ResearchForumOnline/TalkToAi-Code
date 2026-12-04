@@ -8,3 +8,4 @@ Microsoft Store package 1.11.0.0
 - Use **Mute mic**, **Interrupt** or **End call** at any time. **Call options → Headphones** lets you interrupt a reply by speaking. Leaving the workspace ends the microphone session.
 - Set up English live captions, compact Whisper and Kokoro speech on your selected drive. Choose a responsive system voice or a natural local voice. AI Person includes a British male Kokoro voice named George.
 - **Local large** now uses Qwen4 35B A3B. One install action gets both verified Unsloth model files and a compatible local llama.cpp runtime. The model download is 29.8 GB. OpenZero 1.7B is the small default. Qwen3.6 is still available.
+- Qwen4 reserves room to write the file when drafting code or a Blender scene. Activity shows when the local model is reading the conversation, reusing input or processing the request. Completed steps show generated token counts and the speed measured by the local runtime when available.

@@ -52,7 +52,7 @@ OLLAMA_REQUEST_SECONDS = 600
 # model writing a long reply is working, not stalled, so its wait is sized from this.
 MODEL_SPEED = {}
 _NO_THINKING = set()   # (endpoint, model) pairs that rejected a separate reasoning stream
-_API_ONLY_OPTIONS = ('reasoning_effort', 'reasoning_ceiling')
+_API_ONLY_OPTIONS = ('reasoning_effort', 'reasoning_ceiling', 'native_file_draft')
 _NO_WAIT_ANSWER = ('The user has chosen not to be stopped for questions and has not answered. Choose the most reasonable '
                    'option yourself, say in one sentence which assumption you made, and continue the task. Do not guess '
                    'about anything destructive, irreversible, paid, or sent to other people: leave that part undone and '
@@ -2643,6 +2643,8 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                 payload['options']['reasoning_ceiling'] = draft_reasoning
             if local_drafts:
                 payload['format'] = NEW_FILE_FORMAT
+                if native_local:
+                    payload['options']['native_file_draft'] = True
                 if draft_stage == 'spec':
                     import scene_kit
                     import scene_review

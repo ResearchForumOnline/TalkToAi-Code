@@ -69,7 +69,7 @@
   },
   {
     "path": "agent_core.py",
-    "sha256": "fb938d579eb5801c569b5d61468288744b965e34f03db3b1fe6a1523f61014f8"
+    "sha256": "81569c4f0ec47e3c969e5eddb51a190b0ba86f64ce059152a2f72e0b1aec9ba0"
   },
   {
     "path": "agent_focus.py",
@@ -569,7 +569,7 @@
   },
   {
     "path": "benchmark_models.py",
-    "sha256": "3d29ce669535cd0efb7f793442d4c6fb0ae63fe1fae85c961153788cdbe5cd9c"
+    "sha256": "73e23f7cb6a18e9f702cfcd516cc4de49c32415762b01cfa9f1d578d1ddd6a91"
   },
   {
     "path": "browser_tools.py",
@@ -601,7 +601,7 @@
   },
   {
     "path": "conversation.py",
-    "sha256": "c7dd48c8590532708eb18539e99c00ffc6a25614c00b7a4f1a7080c23a8e7a6e"
+    "sha256": "bd7ae80bfe31d0c42504527e1377d1091062e078b8a97628d28c286163fc2613"
   },
   {
     "path": "conversation_export.py",
@@ -1153,11 +1153,11 @@
   },
   {
     "path": "provider_stream.py",
-    "sha256": "675e8fa4b914e75d98b0973d4c8a6526191f0a51e2704599535cf28436be6ac7"
+    "sha256": "216d066df9d675fe77d92b687226c21e1bed251f1b5b2801b4889bc2a4afc1ba"
   },
   {
     "path": "providers.py",
-    "sha256": "1def87814e445faf9abebb2d021f34f7f0247965c1bf6b7786e0fe826f93944c"
+    "sha256": "f2394a2f1d76f60234c010f61fc6a1637e162588e2420cda0079609156422393"
   },
   {
     "path": "qwen4_runtime.py",
@@ -1345,7 +1345,7 @@
   },
   {
     "path": "store/RELEASE_NOTES_1.11.0.0.md",
-    "sha256": "b1cc6023c7260043ce0822112684fce4dc9ceea4706bf19c0391645a3880ec89"
+    "sha256": "ee23f713f3135800c9c0df065b3a17cb0023ee2e8bb47ca3ba98f6ac3f6f9a28"
   },
   {
     "path": "store/TalkToAiCode.manifest",
@@ -1365,7 +1365,7 @@
   },
   {
     "path": "studio.py",
-    "sha256": "87d04a115dc87096f0c7e5dbf54d673275194f0daf90d43abb4c0a4a9c99654a"
+    "sha256": "451a3b5c51adfa5a1a69eeabb41971243d1b26f0f4a3996e35a3591e462c5395"
   },
   {
     "path": "task_checklist.py",
@@ -1441,7 +1441,7 @@
   },
   {
     "path": "test_benchmark_models.py",
-    "sha256": "6e9aa1f3b43d74359e3b0e011a8f9becc9cb48902d5c3a9635ee618cf5d3de90"
+    "sha256": "50510c6ff873eae2882f261bf61963f255ef3588ed3bf3820dda35c14c5c3156"
   },
   {
     "path": "test_browser_workflows.py",
@@ -1641,7 +1641,7 @@
   },
   {
     "path": "test_qwen4_ui.py",
-    "sha256": "7866f532c1d5dedb8d3ea1cd7c3405f709021050c0bb6225689f8621cd6ae4c9"
+    "sha256": "9e481d9ff4dd6bf908479bb04a9df8eab0debfccb7799b11089dbe9f2d1091fb"
   },
   {
     "path": "test_reasoning_stream.py",
@@ -1757,7 +1757,7 @@
   },
   {
     "path": "test_workspace_ui.py",
-    "sha256": "3a24ac85a6e2d2cfd2957750e95590df24c5019057661221dbbf2ce932ef94bb"
+    "sha256": "5550c640263c7cf29d4306f9ca501bdaa92b0727a5e5285abf34aad1e1e68b68"
   },
   {
     "path": "test_zero_avatar.py",
