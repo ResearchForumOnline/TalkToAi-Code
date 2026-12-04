@@ -30,6 +30,10 @@ class Phrases:
                 prefix = self.text[:match.end()]
                 if match.group()[0] in ',;:—' and len(prefix) < 86:
                     continue
+                # Render a short greeting with its next clause so it cannot end
+                # while the voice is still synthesizing the rest of the sentence.
+                if re.fullmatch(r'(?:hi|hello|hey|sure|okay|yes|no|thanks)[.!]+', prefix.strip(), re.I):
+                    continue
                 if re.search(r'\b(?:Mr|Mrs|Ms|Dr|St|Prof|e\.g|i\.e|[A-Z])\.$', prefix):
                     continue
                 split = match.end()

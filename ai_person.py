@@ -49,9 +49,11 @@ class Direction:
         if not final and (not value or (value.startswith('[') and ']' not in value and len(value)<23)):
             return None, ''
         self.complete = True
-        match = re.match(r'^\[([a-z]+)\]\s*', value, re.I)
-        if match and (match[1].lower() in MOODS or match[1].lower() in GESTURES):
-            return match[1].lower(), value[match.end():]
+        match = re.match(r'^\[(?:(?:look|looks|looking|act|feel)\s+)?([a-z]+)\]\s*', value, re.I)
+        if match:
+            cue = match[1].lower()
+            if cue in MOODS or cue in GESTURES:
+                return cue, value[match.end():]
         return None, self.buffer
 
 

@@ -210,6 +210,9 @@ class VoiceUITests(unittest.TestCase):
         self.assertEqual(phrases.feed('Dr. Hall said 3.'),[])
         self.assertEqual(phrases.feed('5 was right. And'),['Dr. Hall said 3.5 was right.'])
         self.assertEqual(phrases.feed(' we agreed.',final=True),['And we agreed.'])
+        self.assertEqual(phrases.feed('Hello! I can'), [])
+        self.assertEqual(phrases.feed(' wave.', final=True), ['Hello! I can wave.'])
+        self.assertEqual(phrases.feed('Yes!', final=True), ['Yes!'])
 
     def test_record_finish_transcribes_private_file_into_edited_draft(self):
         w = self.w
