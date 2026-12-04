@@ -60,7 +60,7 @@ class Direction:
 def pick_model(choice, records, hardware, residency, *, qwen4_ready=False):
     from routing import matching_model
     from runtime_diagnostics import resident_model
-    if choice in (DEFAULT_LOCAL_MODEL,QWEN_LOCAL_MODEL,QWEN4_MODEL):
+    if choice in (DEFAULT_LOCAL_MODEL,QWEN_LOCAL_MODEL,QWEN4_MODEL,'qwen3.5:9b','qwen3:8b'):
         return choice
     vram = max((int(g.get('vram_bytes') or 0) for g in hardware.get('gpus', [])), default=0)
     unified = hardware.get('unified_memory') and (hardware.get('ram_bytes') or 0)>=48*1024**3
@@ -72,6 +72,11 @@ def pick_model(choice, records, hardware, residency, *, qwen4_ready=False):
         item = resident_model(residency, qwen) or {}
         if (item.get('size') and (item.get('size_vram') or 0)>=item['size']*.95) or vram>=24*1024**3 or unified:
             return qwen
+    if vram >= 8*1024**3 or unified:
+        for candidate in ('qwen3.5:9b','qwen3:8b'):
+            medium = matching_model(names, candidate)
+            if medium:
+                return medium
     return matching_model(names, DEFAULT_LOCAL_MODEL) or min(names, key=lambda n: next((r.get('size') or 10**15 for r in records if r['name']==n), 10**15), default=DEFAULT_LOCAL_MODEL)
 
 
@@ -236,6 +241,7 @@ class PersonPage(QWidget):
         self.choice = QComboBox()
         self.choice.setAccessibleName('Conversation model')
         for title, model in [('Auto · local model', 'auto'), ('OpenZero 1.7B',DEFAULT_LOCAL_MODEL),
+                             ('Qwen3.5 9B','qwen3.5:9b'), ('Qwen3 8B','qwen3:8b'),
                              (QWEN4_LABEL+' · Local large',QWEN4_MODEL),('Qwen3.6 35B A3B',QWEN_LOCAL_MODEL)]:
             self.choice.addItem(title, model)
         header.addWidget(self.choice)
@@ -337,6 +343,11 @@ class PersonPage(QWidget):
 
     def _video_menu(self):
         self.video_menu.clear()
+        original=self.video_menu.addAction('Use original speaking performance')
+        original.setCheckable(True)
+        original.setChecked(self.stage.original_speech)
+        original.toggled.connect(self.stage.set_original_speech)
+        original.toggled.connect(self.save)
         self.video_menu.addAction('Set up local MuseTalk video…',self.setupVideo)
         gpu=self.video_menu.addAction('Use live GPU lip sync when installed')
         gpu.setCheckable(True)
@@ -398,6 +409,7 @@ class PersonPage(QWidget):
             if isinstance(data.get('motion'), bool):
                 self.motion.setChecked(data['motion'])
             self.stage.use_live_gpu(data.get('live_gpu',True) is not False)
+            self.stage.set_original_speech(data.get('original_speech',True) is not False)
         except FileNotFoundError:
             pass
         except (OSError, ValueError, UnicodeError):
@@ -407,7 +419,8 @@ class PersonPage(QWidget):
 
     def save(self, *_):
         data = dict(messages=self.history,model=self.choice.currentData(),headphones=self.controls.headset.isChecked(),
-                    voice=self.voice.output.preference,motion=self.motion.isChecked(),live_gpu=self.stage.live_gpu)
+                    voice=self.voice.output.preference,motion=self.motion.isChecked(),live_gpu=self.stage.live_gpu,
+                    original_speech=self.stage.original_speech)
         try:
             atomic_write(self.file,json.dumps(data,ensure_ascii=False).encode('utf-8'))
         except OSError as exc:

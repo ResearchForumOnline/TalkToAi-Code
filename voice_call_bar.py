@@ -42,7 +42,11 @@ class CallBar(QFrame):
         self.headset.toggled.connect(self._headphones)
         voice = menu.addMenu('Speaking voice')
         self.voices = QActionGroup(self)
-        for name, key in [('Automatic for this computer','auto'), ('Natural · installed voice model','natural'), ('Fast · device voice','fast')]:
+        choices = [('Automatic for this computer','auto'), ('Natural · installed voice model','natural')]
+        if title == 'Call Zero':
+            choices.extend([('Fable · British male','bm_fable'), ('George · British male','bm_george'),
+                            ('Lewis · British male','bm_lewis')])
+        for name, key in [*choices, ('Fast · device voice','fast')]:
             action = voice.addAction(name)
             action.setCheckable(True)
             action.setData(key)

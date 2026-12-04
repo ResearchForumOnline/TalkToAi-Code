@@ -124,6 +124,11 @@ class LivePersonTests(unittest.TestCase):
                 self.assertEqual(voice_backend(root, True)[1][-1], str(george))
                 self.assertEqual(voice_backend(root, True, 'natural')[1][-1], str(george))
                 self.assertEqual(voice_backend(root, False, 'natural')[1][-1], str(emma))
+                fable = root/'bm_fable.bin'
+                fable.touch()
+                self.assertEqual(voice_backend(root, True, 'natural')[1][-1], str(fable))
+                self.assertEqual(voice_backend(root, True, 'bm_george')[1][-1], str(george))
+                fable.unlink()
                 self.assertIn(voice_backend(root, True, 'fast')[0], ('sapi', 'system'))
                 emma.unlink()
                 self.assertEqual(voice_backend(root, True)[1][-1], str(george))
@@ -225,6 +230,10 @@ class LivePersonTests(unittest.TestCase):
         self.assertEqual(pick_model('auto',records,{'gpus':[{'vram_bytes':8*1024**3}]},{}),small)
         self.assertEqual(pick_model('auto',records,{'gpus':[{'vram_bytes':32*1024**3}]},{}),large)
         self.assertEqual(pick_model(large,records,{},{}),large)
+        medium = 'qwen3.5:9b'
+        installed = records+[dict(name=medium,size=6_600_000_000)]
+        self.assertEqual(pick_model('auto',installed,{'gpus':[{'vram_bytes':8*1024**3}]},{}),medium)
+        self.assertEqual(pick_model('auto',installed,{'gpus':[{'vram_bytes':4*1024**3}]},{}),small)
         self.assertEqual(pick_model('auto',records[:2],{},{}),small)
         from qwen4_runtime import QWEN4_MODEL
         self.assertEqual(pick_model('auto',records,{'gpus':[{'vram_bytes':32*1024**3}]},{},qwen4_ready=True),QWEN4_MODEL)

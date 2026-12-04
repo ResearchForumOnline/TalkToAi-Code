@@ -92,6 +92,10 @@ PRESETS = {
                        '669fe0647f9dd04fcab92f1439a40eeb4c8b4ab1f82e4996fe3d918ce4a63b73'), 'voice/kokoro'),
             (ModelFile('voices/bm_george.bin', 522_240,
                        'c4b235a4c1f2cd3b939fed08b899ce9385638b763f7b73a59616c4fc9bd6c9bc'), 'voice/kokoro'),
+            (ModelFile('voices/bm_fable.bin', 522_240,
+                       'f889083196807b4adb15e9204252165f503b8d33d3982e681c52443c49d798f1'), 'voice/kokoro'),
+            (ModelFile('voices/bm_lewis.bin', 522_240,
+                       'b8f671cef828c30e66fdf0b0756a76bba58f6bb3398cbbf27058642acbcedb97'), 'voice/kokoro'),
         )),
 }
 

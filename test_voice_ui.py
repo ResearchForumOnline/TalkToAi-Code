@@ -173,6 +173,32 @@ class VoiceUITests(unittest.TestCase):
             live._started(object())
             self.assertEqual(live.phase,'idle')
 
+    def test_speaker_echo_is_not_a_new_turn_but_distinct_interruption_is(self):
+        from live_voice import LiveVoice
+        live = LiveVoice(self.root)
+        received = []
+        live.utterance.connect(received.append)
+        with patch.object(live.output,'warm'), patch.object(live.capture,'record'):
+            live.start()
+            live.headphones = True
+            live.begin_reply()
+            live.output.current = (1, 'You are welcome to visit the silver clock tower.')
+            live._started(None)
+            live.capture.phase = 'recording'
+            live._onset()
+            live._partial(live.capture.sequence,'you')
+            live._heard('you')
+            self.app.processEvents()
+            self.assertEqual(live.phase,'speaking')
+            self.assertEqual(received,[])
+            live._onset()
+            live._partial(live.capture.sequence,'change the subject')
+            live._heard('change the subject')
+            self.app.processEvents()
+            self.assertFalse(live.responding)
+            self.assertEqual(received,['change the subject'])
+            live.end()
+
     def test_phrase_stream_preserves_decimals_abbreviations_and_trailing_words(self):
         from live_voice import Phrases
         phrases=Phrases()
