@@ -2044,6 +2044,7 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
     check_script_subject = False
     review_candidate = None
     review_result = None
+    resuming_scene = False
     scene_notes = []
     draft_stage = 'file'
     scene_ready = None
@@ -2365,7 +2366,8 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
         nonlocal verification
         import scene_kit
         counts = scene_kit.statistics(scene)
-        quality_limit = scene_kit.scene_quality_limit(file_request, source)
+        unfinished_design = (review_result or {}).get('unfinished', '') if source == 'model' else ''
+        quality_limit = unfinished_design or scene_kit.scene_quality_limit(file_request, source)
         if quality_limit and source == 'template' and scene_brief != last_user:
             starter = verified_scene_delivery(file_request, history, tools, complete=False)
             if starter:
@@ -2437,7 +2439,10 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
             if review_result and source == 'model':
                 completion['scene_delivery']['review'] = review_result
         emit('message', completion)
-        if quality_limit:
+        if unfinished_design:
+            finish_blocked(step+1, [quality_limit], 'Scene progress saved in a verified file',
+                           'Would you like to add the remaining details to the saved scene?')
+        elif quality_limit:
             finish_blocked(step+1,[quality_limit],'Response finished - task unfinished: starting scene saved; photorealism unfinished',
                            'Would you like to keep the saved stylized scene or select another model and continue toward photorealism?')
         else:
@@ -2652,6 +2657,8 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                     if addition:
                         from scene_edits import ADDITION_FORMAT
                         payload['format'] = ADDITION_FORMAT
+                    if resuming_scene:
+                        payload['format'] = scene_review.CONTINUATION_FORMAT
                     payload['options']['temperature'] = .6
                     payload['options'].update(scene_review.scene_sampling(model, bool(think)))
                     payload['options'].update(local_options)
@@ -2819,14 +2826,35 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                 if draft_stage == 'spec':
                     import scene_kit
                     import scene_review
-                    if truncated:
-                        raise ValueError('The scene description was cut off by the output limit. Use fewer objects.')
-                    raw = read_json_object(content)
-                    if review_candidate:
-                        raw = scene_review.revise_scene(review_candidate[0], raw)
+                    if review_candidate and not resuming_scene:
+                        raw = scene_review.revise_scene(review_candidate[0], read_json_object(content))
+                        cut_scene = False
+                    else:
+                        raw, cut_scene = scene_review.read_scene_draft(content, truncated)
+                    if resuming_scene:
+                        raw = scene_review.append_scene_parts(review_candidate[0], raw)
                     design = scene_kit.normalize_scene(raw)
-                    if not addition:
+                    if not addition and (not cut_scene or resuming_scene):
                         scene_kit.check_subject_labels(file_request, (obj['name'] for obj in design['objects']))
+                    if cut_scene or resuming_scene:
+                        report = scene_review.review_scene(design, file_request + ' ' + last_user)
+                        if cut_scene:
+                            report['unfinished'] = 'The model reached its output limit. The verified file contains the parts it finished.'
+                            report['outcome'] = f"Kept {len(raw['objects'])} complete shape groups from the model."
+                        else:
+                            report['outcome'] = f"Finished the saved design with {len(raw['objects'])} model-authored shape groups."
+                        review_result = report
+                        emit('status', report['outcome'])
+                        if cut_scene and not resuming_scene and step+1 < max_steps:
+                            review_candidate = (raw, design)
+                            resuming_scene = True
+                            draft_reasoning = 'low'
+                            messages.append({'role': 'user', '_automation_nudge': True,
+                                             'content': scene_review.continuation_prompt(raw, file_request)})
+                            request_file_draft = True
+                            emit('status', 'Asking for the remaining scene parts. The completed geometry is kept.')
+                            continue
+                        raise _SceneDesignReady(design)
                     if not addition and profile.name in ('high', 'max') and (scene_revision or scene_review.wants_detail(file_request + ' ' + last_user)):
                         report = scene_review.review_scene(design, file_request + ' ' + last_user)
                         if review_candidate:

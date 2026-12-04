@@ -1072,7 +1072,9 @@ SCENE_FORMAT = {
 
 SCENE_PROMPT = (
     'Design the requested 3D scene as data instead of code. Return one JSON object with title, background '
-    '(a hex colour) and objects: a list of 15 to 60 simple shapes. Each object has shape (box, sphere, cylinder, '
+    '(a hex colour) and objects: a list of simple shapes. Cover every requested landmark in a compact first '
+    'set of named parts, then add detail. Use repeat, ring and scatter for repeated geometry. '
+    'Each object has shape (box, sphere, cylinder, '
     'cone, torus, pyramid, crystal, gem, plane, arch or leaf), a name identifying what part of the requested subject it depicts, '
     'at [x, y, z] for its centre in metres (z is up, the ground is '
     'z = 0), and color (hex). Give box, pyramid and plane a size [x, y, z]; give round shapes a radius and, for '

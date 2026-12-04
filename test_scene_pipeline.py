@@ -172,6 +172,49 @@ class ScenePipelineTests(Harness, unittest.TestCase):
             self.assertEqual(saved.read_bytes(), b'old edition')
             self.assertNotIn(saved.name, paths)
 
+    def test_cut_off_scene_continues_with_only_new_parts_and_exports_once(self):
+        import scene_review
+        gate = {'name': 'Temple gate "east" [1]', 'shape': 'arch', 'at': [2, 0, 2], 'color': '#1133cc',
+                'repeat': {'count': 5, 'step': [0, 2, 0]}}
+        pond = {'name': 'Lotus pond', 'shape': 'sphere', 'at': [-2, 0, 0], 'color': '#227799'}
+        prefix = json.dumps({'title': 'Temple with {braces}', 'up_axis': 'Z',
+                             'background': '#eeeedd', 'objects': [gate]})[:-2] + ',{"name":"Unfinished'
+        with tempfile.TemporaryDirectory() as root:
+            built, build = self.blender(root)
+            payloads, events = self.run_sequence(root, [response(prefix, reason='length'),
+                response(json.dumps({'objects': [gate, pond]}), reason='length')],
+                text='Make a 3D scene of a temple in Blender', build=build)
+            self.assertEqual(len(payloads), 2)
+            self.assertEqual(payloads[1]['format'], scene_review.CONTINUATION_FORMAT)
+            self.assertIn('Temple gate', payloads[1]['messages'][-1]['content'])
+            self.assertEqual(len(built), 1)
+            self.assertIn('Lotus pond', built[0])
+            delivery = next(v['scene_delivery'] for k, v in events if k == 'message' and 'scene_delivery' in v)
+            self.assertTrue(delivery['complete'])
+            self.assertEqual(delivery['review']['authored_groups'], 2)
+            self.assertEqual(len(self.replies(events)), 1)
+
+    def test_interrupted_scene_continuation_saves_the_checked_geometry_as_partial(self):
+        part = {'name': 'Temple gate', 'shape': 'arch', 'at': [0, 0, 2], 'color': '#1133cc'}
+        first = json.dumps({'title': 'Temple', 'background': '#eeeeee', 'objects': [part]})[:-2] + ',{'
+        with tempfile.TemporaryDirectory() as root:
+            built, build = self.blender(root)
+            payloads, events = self.run_sequence(root, [response(first, reason='length'),
+                response('{"objects":[{"name":"Interrupted', reason='length')],
+                text='Make a 3D scene of a temple in Blender', build=build)
+            self.assertEqual((len(payloads), len(built)), (2, 1))
+            delivery = next(v['scene_delivery'] for k, v in events if k == 'message' and 'scene_delivery' in v)
+            self.assertFalse(delivery['complete'])
+            self.assertTrue((Path(root) / delivery['name']).is_file())
+            self.assertIn('Temple gate', built[0])
+
+    def test_scene_prefix_requires_a_real_top_level_object_list(self):
+        import scene_review
+        for text in ('', '{"title":"objects\\": [' , '{"other":{"objects":[{"name":"decoy"}]}, "objects":[',
+                     '{"objects":[{"name":"missing fields"}, {'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                scene_review.read_scene_draft(text, True)
+
     def test_unusable_scene_revision_delivers_the_original_candidate_once(self):
         import scene_review
         scene = {'title': 'Golden temple', 'background': '#112233', 'objects': [

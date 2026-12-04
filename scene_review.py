@@ -3,15 +3,94 @@ import re
 import json
 
 from scene_kit import MAX_SOURCE_OBJECTS, SCENE_FORMAT
+from file_draft import read_json_object
 
 
 _PART = SCENE_FORMAT['properties']['objects']['items']
+CONTINUATION_FORMAT = {'type': 'object', 'properties': {
+    'objects': {'type': 'array', 'maxItems': 12, 'items': _PART}},
+    'required': ['objects'], 'additionalProperties': False}
 REVISION_FORMAT = {'type': 'object', 'properties': {
     'updates': {'type': 'array', 'maxItems': 24, 'items': {'type': 'object',
         'properties': {'index': {'type': 'integer'}, **_PART['properties']}, 'required': ['index']}},
     'add': {'type': 'array', 'maxItems': 16, 'items': _PART},
     'remove': {'type': 'array', 'maxItems': 16, 'items': {'type': 'integer'}},
 }, 'required': ['updates', 'add', 'remove']}
+
+
+def read_scene_draft(text, cut_off):
+    """Keep complete JSON records when a model reaches its output limit inside the objects array."""
+    try:
+        return read_json_object(text), False
+    except ValueError:
+        if not cut_off:
+            raise
+    decoder = json.JSONDecoder()
+    spaces = re.compile(r'\s*')
+
+    def expect(token, pos):
+        pos = spaces.match(text, pos).end()
+        if text[pos:pos + 1] != token:
+            raise ValueError('The interrupted scene has no usable list of complete objects.')
+        return spaces.match(text, pos + 1).end()
+
+    start = text.find('{')
+    if start < 0:
+        raise ValueError('The model reached its output limit before writing scene data.')
+    cursor = expect('{', start)
+    header = {}
+    while True:
+        key, cursor = decoder.raw_decode(text, cursor)
+        if not isinstance(key, str) or key in header:
+            raise ValueError('Invalid or repeated scene property.')
+        cursor = expect(':', cursor)
+        if key == 'objects':
+            break
+        header[key], cursor = decoder.raw_decode(text, cursor)
+        cursor = expect(',', cursor)
+    cursor = expect('[', cursor)
+    parts = []
+    while text[cursor:cursor + 1] == '{':
+        try:
+            part, cursor = decoder.raw_decode(text, cursor)
+        except json.JSONDecodeError:
+            break
+        if not isinstance(part, dict) or not all(key in part for key in _PART['required']):
+            raise ValueError('A complete scene part is missing its name, shape, position or colour.')
+        parts.append(part)
+        if len(parts) > MAX_SOURCE_OBJECTS:
+            raise ValueError('The interrupted scene has too many parts.')
+        cursor = spaces.match(text, cursor).end()
+        if cursor == len(text) or text[cursor] == ']':
+            break
+        cursor = expect(',', cursor)
+    if not parts:
+        raise ValueError('The model reached its output limit before finishing a single scene part.')
+    return dict(header, objects=parts), True
+
+
+def continuation_prompt(raw, brief):
+    locations = [[part['name'], part['at']] for part in raw['objects']]
+    return ('The previous reply reached its output limit. The app has kept these completed parts '
+            '[name, position]: ' + json.dumps(locations, ensure_ascii=False, separators=(',', ':'))
+            + '\nContinue the original design: ' + brief
+            + '\nUse the conversation for earlier design details. Supply only missing landmarks, geometry '
+            'or finishing details in one compact {"objects":[...]} reply. Keep the same positions, units '
+            'and up axis (' + str(raw.get('up_axis') or 'as before') + '). Use repeat, ring or scatter for groups. '
+            'An empty list finishes a design that already has everything requested.')
+
+
+def append_scene_parts(raw, patch):
+    additions = patch.get('objects')
+    if not isinstance(additions, list) or len(additions) > CONTINUATION_FORMAT['properties']['objects']['maxItems']:
+        raise ValueError('The continuation must contain a short list of additional scene parts.')
+    parts = list(raw['objects'])
+    for part in additions:
+        if not isinstance(part, dict) or not all(key in part for key in _PART['required']):
+            raise ValueError('A continued scene part is missing required fields.')
+        if part not in parts:
+            parts.append(part)
+    return dict(raw, objects=parts)
 
 
 def revision_prompt(raw, report, brief):
