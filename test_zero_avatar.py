@@ -87,6 +87,29 @@ class LivePersonTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_zero_uses_george_independently_of_the_chat_reader(self):
+        from unittest.mock import patch
+        from live_voice import voice_backend
+        from voice_engines import configure
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model, python, george, emma = [root / name for name in
+                ('model.onnx', 'python', 'bm_george.bin', 'bf_emma.bin')]
+            for file in (model, python, george, emma):
+                file.touch()
+            configure(root, dict(reader='kokoro', kokoro_model=str(model),
+                                 kokoro_python=str(python), kokoro_voice=str(emma)))
+            with patch('live_voice.os.cpu_count', return_value=4):
+                self.assertEqual(voice_backend(root, True)[1][-1], str(george))
+                self.assertEqual(voice_backend(root, True, 'natural')[1][-1], str(george))
+                self.assertEqual(voice_backend(root, False, 'natural')[1][-1], str(emma))
+                self.assertIn(voice_backend(root, True, 'fast')[0], ('sapi', 'system'))
+                emma.unlink()
+                self.assertEqual(voice_backend(root, True)[1][-1], str(george))
+                george.unlink()
+                emma.touch()
+                self.assertIn(voice_backend(root, True)[0], ('sapi', 'system'))
+
     def test_real_videos_decode_and_gestures_play_in_order(self):
         from person_stage import PersonStage
         from person_video import actions_for, LIBRARY
@@ -123,7 +146,20 @@ class LivePersonTests(unittest.TestCase):
         wait_for(lambda: stage.deck.current.key=='one')
         wait_for(lambda: stage.deck.performance.fresh and stage.deck.performance.msec<4000)
         self.assertFalse(stage.deck.current.image.isNull())
+        changes = []
+        stage.deck.changed.connect(lambda: changes.append(stage.deck.current is stage.deck.idle))
+        for key in ('sad', 'sad', 'happy', 'dance'):
+            frame = stage.deck.current.image
+            self.assertEqual(stage.perform([key]), [key])
+            self.assertIs(stage.deck.current, stage.deck.performance)
+            if not stage.deck.current.fresh:
+                self.assertEqual(stage.deck.current.image, frame)
+                self.assertIsNone(stage.deck.face_matrix())
+            wait_for(lambda: stage.deck.performance.fresh and stage.deck.performance.msec > 80)
+        self.assertTrue(changes)
+        self.assertNotIn(True, changes)
         stage.interrupt()
+        self.assertIs(stage.deck.current, stage.deck.idle)
         stage.status('speaking','Speaking')
         from PySide6.QtMultimedia import QMediaPlayer
         self.assertEqual(stage.deck.performance.player.loops(),QMediaPlayer.Infinite)

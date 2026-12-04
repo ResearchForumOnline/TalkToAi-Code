@@ -76,7 +76,20 @@ def spoken_summary(text, *, compact=False):
 
 def voice_backend(state, persona, preference='auto'):
     values = settings(state)
-    if preference=='fast' or (preference=='auto' and os.name=='nt' and (os.cpu_count() or 1)<=4):
+    def files(keys):
+        return all(isinstance(values.get(k), str) and Path(values[k]).is_file() for k in keys)
+
+    voice = None
+    if preference != 'fast' and (persona or values.get('reader') == 'kokoro') and files(('kokoro_python', 'kokoro_model')):
+        if persona:
+            george = Path(values['kokoro_model']).with_name('bm_george.bin')
+            if george.is_file():
+                voice = george
+        elif files(('kokoro_voice',)):
+            voice = Path(values['kokoro_voice'])
+
+    low_core_windows = os.name == 'nt' and (os.cpu_count() or 1) <= 4
+    if preference == 'fast' or (preference == 'auto' and low_core_windows and not (persona and voice)):
         if os.name=='nt':
             from voice_transcription import _windows_powershell
             shell = _windows_powershell()
@@ -84,13 +97,7 @@ def voice_backend(state, persona, preference='auto'):
             if shell and script.is_file():
                 return 'sapi', [str(shell),'-NoProfile','-NoLogo','-NonInteractive','-Command',script.read_text(encoding='utf-8')]
         return 'system', []
-    def files(keys):
-        return all(isinstance(values.get(k), str) and Path(values[k]).is_file() for k in keys)
-    if (persona or values.get('reader')=='kokoro') and files(('kokoro_python','kokoro_model','kokoro_voice')):
-        voice = Path(values['kokoro_voice'])
-        george = Path(values['kokoro_model']).with_name('bm_george.bin')
-        if persona and george.is_file():
-            voice = george
+    if voice is not None:
         worker = Path(__file__).resolve().parent/'scripts'/'media-voice-worker.py'
         return 'kokoro', [values['kokoro_python'], '-u', str(worker), 'serve', values['kokoro_model'], str(voice)]
     if files(('piper_cli','piper_voice')):

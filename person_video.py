@@ -175,11 +175,14 @@ class VideoDeck(QObject):
         self.interrupt()
         self.idle.player.pause()
 
-    def interrupt(self):
+    def _stop_performance(self):
         self.upcoming.clear()
         self.performance.key=''
         self.performance.player.stop()
         self.performance.player.setLoops(1)
+
+    def interrupt(self):
+        self._stop_performance()
         self._switch(self.idle)
         if self.enabled and self.idle.player.source().isValid():
             self.idle.player.play()
@@ -189,7 +192,8 @@ class VideoDeck(QObject):
             return []
         accepted=[k for k in actions if k!='idle' and self.available(k)]
         if accepted:
-            self.interrupt()
+            # Hold the last decoded frame until the replacement clip has a frame.
+            self._stop_performance()
             self.upcoming.extend(accepted)
             self._next()
         return accepted
@@ -249,7 +253,7 @@ class VideoDeck(QObject):
         stream=self.current
         meta=stream.meta
         frames=meta.get('frames',[])
-        if not frames:
+        if not stream.fresh or not frames:
             return None
         i=min(len(frames)-1,max(0,round(stream.msec*meta['fps']/1000)))
         m=frames[i]

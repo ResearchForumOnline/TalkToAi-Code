@@ -79,8 +79,9 @@ class _Microphone(QObject):
         self.input.readyRead.connect(self._read)
         self._read()
 
-    def _state_changed(self, state):
-        if self.input is not None and state.name == 'StoppedState' and self.source.error().name != 'NoError':
+    @Slot()
+    def _state_changed(self):
+        if self.input is not None and self.source.state().name == 'StoppedState' and self.source.error().name != 'NoError':
             self.failed.emit('Microphone recording stopped unexpectedly. ' + MIC_HELP)
 
     def _drain(self):
