@@ -83,6 +83,27 @@ class ZeroAvatarTests(unittest.TestCase):
 
 
 class LivePersonTests(unittest.TestCase):
+    def test_windows_rgb_frame_survives_decoder_buffer_reuse(self):
+        from unittest.mock import Mock, patch
+        from PySide6.QtMultimedia import QVideoFrameFormat
+        from PySide6.QtCore import QSize
+        from person_video import performance_image
+        pixels = bytearray([9, 17, 53, 255, 0, 0, 0, 0])
+        fmt = QVideoFrameFormat(QSize(1, 1), QVideoFrameFormat.Format_BGRA8888)
+        frame = Mock()
+        frame.pixelFormat.return_value = fmt.pixelFormat()
+        frame.surfaceFormat.return_value = fmt
+        frame.width.return_value = frame.height.return_value = 1
+        frame.bits.return_value = memoryview(pixels)
+        frame.bytesPerLine.return_value = len(pixels)
+        frame.map.return_value = True
+        with patch('person_video.sys.platform', 'win32'):
+            image = performance_image(frame)
+        pixels[:] = bytes(len(pixels))
+        self.assertEqual(image.pixelColor(0, 0).getRgb(), (53, 17, 9, 255))
+        frame.unmap.assert_called_once()
+        frame.toImage.assert_not_called()
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])

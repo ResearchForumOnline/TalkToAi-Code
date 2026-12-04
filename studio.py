@@ -12,9 +12,9 @@ import subprocess
 import hashlib
 from updates import is_store_package, VERSION
 
-# Media Foundation can open Store-packaged media plugins and system codecs with the app's identity.
+# Media Foundation supplies CPU-readable RGB frames for Zero on Windows.
 STORE_PACKAGE = is_store_package()
-if STORE_PACKAGE:
+if sys.platform == 'win32':
     os.environ.setdefault('QT_MEDIA_BACKEND', 'windows')
 
 from shiboken6 import isValid

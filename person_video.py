@@ -4,12 +4,13 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
 import tempfile
 import time
 
 from PySide6.QtCore import QObject, QUrl, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QPainter, QTransform
-from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
+from PySide6.QtMultimedia import QMediaPlayer, QVideoFrame, QVideoFrameFormat, QVideoSink
 
 from session_store import atomic_write
 
@@ -112,6 +113,31 @@ class _Stream(QObject):
         self.msec=0
         self.fresh=False
         self.first=QImage()
+
+
+def performance_image(frame):
+    if sys.platform != 'win32':
+        return frame.toImage()
+    image_format = QVideoFrameFormat.imageFormatFromPixelFormat(frame.pixelFormat())
+    if image_format == QImage.Format_Invalid:
+        # Explicit alternative backends can supply YUV instead of the Windows RGB output.
+        return frame.toImage()
+    if not frame.map(QVideoFrame.ReadOnly):
+        return QImage()
+    try:
+        # QVideoFrame.toImage() can allocate GPU textures even for CPU-backed RGB.
+        # Take ownership of these pixels before Media Foundation recycles the buffer.
+        image = QImage(frame.bits(0), frame.width(), frame.height(),
+                       frame.bytesPerLine(0), image_format).copy()
+    finally:
+        frame.unmap()
+    fmt = frame.surfaceFormat()
+    if fmt.scanLineDirection() == QVideoFrameFormat.BottomToTop:
+        image = image.mirrored(False, True)
+    angle = fmt.rotation().value
+    if angle:
+        image = image.transformed(QTransform().rotate(angle))
+    return image.mirrored(True, False) if fmt.isMirrored() else image
 
 
 class VideoDeck(QObject):
@@ -219,7 +245,7 @@ class VideoDeck(QObject):
     def _frame(self,stream,frame):
         if not self.enabled or not frame.isValid() or (stream is self.performance and not stream.key):
             return
-        image=frame.toImage()
+        image=performance_image(frame)
         if image.isNull():
             return
         if stream is self.current and not stream.fresh and not stream.image.isNull():
