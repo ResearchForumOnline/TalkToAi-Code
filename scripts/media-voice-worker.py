@@ -62,7 +62,7 @@ def listen(model):
     from vosk import KaldiRecognizer, Model, SetLogLevel
     SetLogLevel(-1)
     network = Model(str(model))
-    recognizer = None
+    recognizer = cue_reader = None
     sequence = last = None
     sentences, confidence = [], []
     def segment(result):
@@ -76,8 +76,11 @@ def listen(model):
             sequence = packet['start']
             rate, channels, fmt = packet['rate'],packet['channels'],packet['format']
             recognizer = KaldiRecognizer(network, rate)
+            cue_reader = KaldiRecognizer(network, rate, '["stop zero", "[unk]"]') if packet.get('cue') else None
             recognizer.SetWords(True)
             sentences, confidence, last = [], [], ''
+        elif 'cue' in packet and recognizer is not None and packet.get('id')==sequence:
+            cue_reader = KaldiRecognizer(network, rate, '["stop zero", "[unk]"]') if packet['cue'] else None
         elif 'pcm' in packet and recognizer is not None and packet.get('id')==sequence:
             raw = base64.b64decode(packet['pcm'])
             dtype = {'UInt8':'u1','Int16':'=i2','Int32':'=i4','Float':'=f4'}[fmt]
@@ -91,7 +94,14 @@ def listen(model):
                 elif fmt=='Float':
                     values *= 32768
                 values = np.clip(values,-32768,32767).astype('<i2')
-            if recognizer.AcceptWaveform(values.tobytes()):
+            pcm = values.tobytes()
+            if cue_reader is not None:
+                ended = cue_reader.AcceptWaveform(pcm)
+                cue = json.loads(cue_reader.Result() if ended else cue_reader.PartialResult())
+                if ' stop zero ' in ' '+cue.get('text',cue.get('partial',''))+' ':
+                    print(json.dumps({'id':sequence,'stop_cue':True}),flush=True)
+                    cue_reader = None
+            if recognizer.AcceptWaveform(pcm):
                 segment(json.loads(recognizer.Result()))
                 partial = ' '.join(sentences)
             else:

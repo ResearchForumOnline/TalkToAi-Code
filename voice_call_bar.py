@@ -37,7 +37,7 @@ class CallBar(QFrame):
         self.options.setText('Call options')
         self.options.setPopupMode(QToolButton.InstantPopup)
         menu = QMenu(self.options)
-        self.headset = menu.addAction('Headphones · interrupt by speaking')
+        self.headset = menu.addAction('Hands-free interruption · say “Stop Zero”, then speak')
         self.headset.setCheckable(True)
         self.headset.toggled.connect(self._headphones)
         voice = menu.addMenu('Speaking voice')

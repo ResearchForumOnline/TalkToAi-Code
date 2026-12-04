@@ -166,6 +166,9 @@ class VoiceUITests(unittest.TestCase):
             live.headphones = True
             live.capture.phase='recording'
             live._onset()
+            live._heard('[BLANK_AUDIO]')
+            self.assertTrue(live.responding)
+            live._heard('another question')
             self.assertFalse(live.responding)
             self.assertEqual(cancellations,[True])
             self.assertEqual(live.capture.phase,'recording')
@@ -192,7 +195,9 @@ class VoiceUITests(unittest.TestCase):
             self.assertEqual(live.phase,'speaking')
             self.assertEqual(received,[])
             live._onset()
-            live._partial(live.capture.sequence,'change the subject')
+            live._partial(live.capture.sequence,'these purposes our in england')
+            self.assertTrue(live.responding)
+            live._partial(live.capture.sequence,'stop zero')
             live._heard('change the subject')
             self.app.processEvents()
             self.assertFalse(live.responding)

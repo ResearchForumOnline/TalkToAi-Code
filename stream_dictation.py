@@ -11,6 +11,7 @@ from voice_engines import settings
 class StreamDictation(QObject):
     partial = Signal(int, str)
     complete = Signal(int, str)
+    stopCue = Signal(int)
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -20,6 +21,7 @@ class StreamDictation(QObject):
         self.process.errorOccurred.connect(self._failed)
         self.process.finished.connect(self._failed)
         self.sequence = None
+        self.cue_enabled = False
         self.buffer = bytearray()
         self.deadline = QTimer(self)
         self.deadline.setSingleShot(True)
@@ -47,7 +49,7 @@ class StreamDictation(QObject):
             return
         if sequence!=self.sequence:
             self.sequence = sequence
-            self.write(dict(start=sequence,rate=rate,channels=channels,format=fmt))
+            self.write(dict(start=sequence,rate=rate,channels=channels,format=fmt,cue=self.cue_enabled))
         self.write(dict(id=sequence,pcm=base64.b64encode(block).decode('ascii')))
 
     def finish(self, sequence):
@@ -55,6 +57,12 @@ class StreamDictation(QObject):
             return False
         self.deadline.start(2400)
         return self.write(dict(end=sequence))
+
+    def listen_for_stop(self, enabled):
+        if self.cue_enabled != enabled:
+            self.cue_enabled = enabled
+            if self.sequence is not None:
+                self.write(dict(cue=enabled,id=self.sequence))
 
     def _read(self):
         self.buffer.extend(bytes(self.process.readAllStandardOutput()))
@@ -67,7 +75,9 @@ class StreamDictation(QObject):
                 continue
             if not isinstance(packet,dict) or self.sequence is None or packet.get('id')!=self.sequence:
                 continue
-            if 'final' in packet:
+            if packet.get('stop_cue') and self.cue_enabled:
+                self.stopCue.emit(self.sequence)
+            elif 'final' in packet:
                 sequence, self.sequence = self.sequence, None
                 self.deadline.stop()
                 self.complete.emit(sequence, str(packet['final']).strip() if packet.get('confidence',0)>=.72 else '')

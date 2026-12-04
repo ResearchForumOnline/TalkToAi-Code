@@ -103,7 +103,7 @@ def voice_backend(state, persona, preference='auto'):
     if voice is not None:
         worker = Path(__file__).resolve().parent/'scripts'/'media-voice-worker.py'
         return 'kokoro', [values['kokoro_python'], '-u', str(worker), 'serve', values['kokoro_model'], str(voice)]
-    if files(('piper_cli','piper_voice')):
+    if not persona and files(('piper_cli','piper_voice')):
         return 'piper', [values['piper_cli'], '--model', values['piper_voice']]
     return 'system', []
 
@@ -258,8 +258,11 @@ class SpeechOutput(QObject):
                         if self.persona:
                             available = self.system.availableVoices()
                             voice = next((v for v in available if v.gender()==QVoice.Male), None)
-                            if voice is not None:
-                                self.system.setVoice(voice)
+                            if voice is None:
+                                self.system.deleteLater()
+                                self.system = None
+                                raise RuntimeError('Set up a male voice under Call options → Set up local voice and microphone models.')
+                            self.system.setVoice(voice)
                         self.system.stateChanged.connect(self._system_state)
                         self.system.sayingWord.connect(lambda word,*_: self.word.emit(word) if self.current else None)
                     if self.system.state()==QTextToSpeech.State.Error:
@@ -403,7 +406,7 @@ class LiveVoice(QObject):
         self.phrases = Phrases()
         self.serial = 0
         self.mic_available = True
-        self.spoken = deque(maxlen=3)
+        self.speech_played = False
         self.quiet_at = 0.
         self.overlap = False
 
@@ -411,15 +414,20 @@ class LiveVoice(QObject):
         self.quiet_at = time.monotonic()
         self.playback.emit(None)
 
-    def _playback_nearby(self):
-        return bool(self.spoken) and (self.output.current is not None or time.monotonic()-self.quiet_at < 1.2)
+    def _stop_cue(self, sequence):
+        if not (self.active and self.headphones and self.responding and sequence==self.capture.sequence):
+            return
+        if self.output.current and re.search(r'\bstop zero\b', self.output.current[1], re.I):
+            return
+        self.interrupt(keep_mic=True)
+        self.capture.stop('')
+        self.overlap = False
+        self.speech_played = False
+        self.set_phase('listening','Go ahead')
+        QTimer.singleShot(250, self.listen)
 
-    def _echo(self, text):
-        words = re.findall(r"[\w']+", text.casefold())
-        if not words or words[0] in ('stop','wait','pause','cancel'):
-            return False
-        heard = ' '+' '.join(words)+' '
-        return any(heard in sentence for sentence in self.spoken)
+    def _playback_nearby(self):
+        return self.speech_played and (self.output.current is not None or time.monotonic()-self.quiet_at < 1.2)
 
     def set_phase(self, phase, label):
         self.phase = phase
@@ -430,22 +438,23 @@ class LiveVoice(QObject):
             return
         self.serial += 1
         self.active, self.mic_available, self.muted = True, True, False
-        self.spoken.clear()
+        self.speech_played = False
         self.overlap = False
         from stream_dictation import StreamDictation
         self.capture.stream = StreamDictation.open(self.output.state, self.capture)
         if self.capture.stream:
             self.capture.stream.complete.connect(self.capture.stream_finished)
             self.capture.stream.partial.connect(self._partial)
+            self.capture.stream.stopCue.connect(self._stop_cue)
         self.output.warm()
         self.listen()
 
     def _partial(self, sequence, text):
         if self.active and sequence==self.capture.sequence and self.capture.phase=='recording':
-            if self.overlap and self.responding:
-                if self._echo(text) or len(text.split()) < 2 and text.casefold() not in ('stop','wait','pause','cancel'):
-                    return
-                self.interrupt(keep_mic=True)
+            if self.overlap:
+                if re.search(r'\bstop zero\b',text,re.I):
+                    self._stop_cue(sequence)
+                return
             self.set_phase('listening','You · '+text)
 
     def listen(self):
@@ -484,16 +493,20 @@ class LiveVoice(QObject):
         if not self.active:
             return
         self.overlap = self.headphones and self._playback_nearby()
-        if self.overlap:
+        if self.overlap or self.responding:
             return
-        if self.responding and self.headphones:
-            self.interrupt(keep_mic=True)
         self.set_phase('listening', 'You’re speaking')
 
     def _heard(self, text):
         near_output = self.overlap or self.headphones and self._playback_nearby()
         self.overlap = False
-        if near_output and self._echo(text):
+        if text.strip().casefold() in ('[blank_audio]', '[blank audio]', '[silence]', '(silence)', '[music]'):
+            QTimer.singleShot(0, self.listen)
+            return
+        if near_output:
+            if re.search(r'\bstop zero\b',text,re.I) and self.responding:
+                self._stop_cue(self.capture.sequence)
+                return
             QTimer.singleShot(0, self.listen)
             return
         if self.responding and self.headphones:
@@ -529,16 +542,18 @@ class LiveVoice(QObject):
 
     def _started(self, track):
         if self.active and self.responding:
-            if self.output.current:
-                words = re.findall(r"[\w']+", self.output.current[1].casefold())
-                self.spoken.append(' '+' '.join(words)+' ')
-            self.set_phase('speaking', 'Speaking')
+            self.speech_played = True
+            if self.capture.stream:
+                self.capture.stream.listen_for_stop(self.headphones)
+            self.set_phase('speaking', 'Speaking · say “Stop Zero” to interrupt' if self.headphones else 'Speaking')
             self.playback.emit(track)
 
     def _drained(self):
         if not self.active or not self.responding:
             return
         self.responding = False
+        if self.capture.stream:
+            self.capture.stream.listen_for_stop(False)
         self.set_phase('muted' if self.muted else 'ready', 'Microphone muted' if self.muted else 'Ready')
         if self.capture.phase=='recording':
             self.set_phase('listening', 'Listening')
@@ -549,6 +564,8 @@ class LiveVoice(QObject):
         if not self.active:
             return
         self.serial += 1
+        if self.capture.stream:
+            self.capture.stream.listen_for_stop(False)
         was_responding, self.responding = self.responding, False
         self.phrases = Phrases()
         self.output.stop()

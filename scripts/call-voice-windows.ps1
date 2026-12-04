@@ -9,7 +9,8 @@ try {
         $voices = @($speaker.GetInstalledVoices() | Where-Object Enabled | ForEach-Object VoiceInfo)
         $voice = $voices | Where-Object { $_.Gender -eq 'Male' -and $_.Culture.Name -eq 'en-GB' } | Select-Object -First 1
         if (-not $voice) { $voice = $voices | Where-Object Gender -eq 'Male' | Select-Object -First 1 }
-        if ($voice) { $speaker.SelectVoice($voice.Name) }
+        if (-not $voice) { throw 'Install a male Windows voice or set up the local Kokoro voices for Zero.' }
+        $speaker.SelectVoice($voice.Name)
     }
     [Console]::WriteLine('{"ready":true}')
     while ($null -ne ($line = [Console]::ReadLine())) {
