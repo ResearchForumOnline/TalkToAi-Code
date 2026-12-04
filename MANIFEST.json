@@ -1357,7 +1357,7 @@
   },
   {
     "path": "store/build-msix.ps1",
-    "sha256": "fa92a03c3623e745d2bfee5dba671b335d78a15706f60f8700ef05ad363c3b32"
+    "sha256": "2505e66e67c1d44470de3f6c71b11cce4567589855d00080ecae6a5e3dfd63e6"
   },
   {
     "path": "store/build-payload.ps1",

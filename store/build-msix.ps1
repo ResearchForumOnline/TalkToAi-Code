@@ -69,7 +69,7 @@ $manifest = @"
     <DeviceCapability Name="microphone" />
   </Capabilities>
   <Applications>
-    <Application Id="TalkToAiCode" Executable="TalkToAiCode.exe" uap10:RuntimeBehavior="packagedClassicApp" uap10:TrustLevel="mediumIL">
+    <Application Id="TalkToAiCode" Executable="TalkToAiCode.exe" uap10:RuntimeBehavior="packagedClassicApp" uap10:TrustLevel="mediumIL" desktop4:SupportsMultipleInstances="true">
       <uap:VisualElements DisplayName="TalkToAi Code" Description="Chat, coding and game development with your chosen AI" BackgroundColor="#081016" Square150x150Logo="Assets\icon-150.png" Square44x44Logo="Assets\icon-44.png" />
       <Extensions>
         <uap5:Extension Category="windows.appExecutionAlias" Executable="project-python\python.exe" EntryPoint="Windows.FullTrustApplication">
