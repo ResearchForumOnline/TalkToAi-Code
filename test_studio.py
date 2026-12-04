@@ -22,6 +22,24 @@ class StudioTests(unittest.TestCase):
         self.stack.enter_context(patch.object(studio,'ensure_amd_tunnel',return_value=(True,'Isolated fixture')))
         self.stack.enter_context(patch.object(studio,'ensure_local_model'))
 
+    def test_delayed_writes_stay_in_the_open_windows_profile(self):
+        window = studio.Studio()
+        try:
+            with tempfile.TemporaryDirectory() as other:
+                other = Path(other)
+                with patch.object(studio, 'STATE', other), patch.object(studio, 'SESSION', other/'studio.json'):
+                    window.write_config()
+                    window.persist()
+                self.assertFalse((other/'config.json').exists())
+                self.assertFalse((other/'studio.json').exists())
+            self.assertTrue(window.config_path.is_file())
+            self.assertTrue(window.session_path.is_file())
+        finally:
+            window.allow_quit = True
+            window.close()
+            window.deleteLater()
+            self.app.processEvents()
+
     def test_controls_and_agent_events_persist(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(studio,'SESSION',Path(folder)/'studio.json'):
             window=studio.Studio();window.task['project']=folder

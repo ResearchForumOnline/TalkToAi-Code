@@ -189,6 +189,8 @@ class Composer(QPlainTextEdit):
 class Studio(QMainWindow):
     def __init__(self):
         super().__init__()
+        self.config_path = STATE / 'config.json'
+        self.session_path = SESSION
         self.setWindowTitle('TalkToAi Code · '+VERSION)
         self.resize(1480, 930)
         self.setMinimumSize(1100, 700)
@@ -271,7 +273,7 @@ class Studio(QMainWindow):
             pass
         self.ssh_profiles = load_profiles(CONNECTIONS)
         try:
-            self.config.update(json.loads((STATE/'config.json').read_text(encoding='utf-8')))
+            self.config.update(json.loads(self.config_path.read_text(encoding='utf-8')))
         except (OSError, ValueError):
             pass
         if not self.config.get('qwen4_catalog_seen'):
@@ -285,7 +287,7 @@ class Studio(QMainWindow):
             if self.config.get(key) and not os.environ.get(environment):
                 os.environ[environment]=str(self.config[key])
         self.provider_profiles = load_provider_profiles(PROVIDERS)
-        self.tasks, recovery_notice = load_tasks(SESSION)
+        self.tasks, recovery_notice = load_tasks(self.session_path)
         if not self.config.get('preferred_route'):
             self.config['preferred_route']='local' if self.tasks else 'auto'
         for task in self.tasks:
@@ -780,7 +782,7 @@ class Studio(QMainWindow):
                 self.persist()
 
     def persist(self):
-        save_tasks(SESSION,self.tasks)
+        save_tasks(self.session_path,self.tasks)
 
     def save_draft(self):
         if self.task:self.task['draft']=self.prompt.toPlainText()
@@ -3564,7 +3566,9 @@ class Studio(QMainWindow):
     def write_config(self):
         with self.config_write_lock:
             snapshot=self.config.copy()
-            tmp=STATE/'config.json.tmp';tmp.write_text(json.dumps(snapshot,indent=2),encoding='utf-8');tmp.replace(STATE/'config.json')
+            tmp = self.config_path.with_suffix('.json.tmp')
+            tmp.write_text(json.dumps(snapshot,indent=2),encoding='utf-8')
+            tmp.replace(self.config_path)
 
     def persist_agent_preferences(self):
         self.write_config()

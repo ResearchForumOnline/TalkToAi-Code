@@ -16,6 +16,24 @@ from qwen4_runtime import QWEN4_FILES, QWEN4_MODEL, QWEN4_REPO, QWEN4_REVISION
 
 
 class Qwen4UITests(unittest.TestCase):
+    def test_native_hidden_reasoning_reports_one_activity_signal_without_its_text(self):
+        from conversation import conversational_reply
+        from provider_stream import StreamResult
+        frame = {'choices':[{'delta':{'reasoning_content':'private local reasoning'}}]}
+        result = StreamResult()
+        signal = list(result.chat_events(frame, False, report_local_activity=True))
+        self.assertEqual(signal, [{'_local_reasoning_started':True}])
+        self.assertEqual(list(result.chat_events(frame, False, report_local_activity=True)), [])
+        self.assertEqual(list(StreamResult().chat_events(frame, False)), [])
+        events = []
+        stream = signal + [{'_heartbeat':True, 'silent_seconds':15},
+                           {'message':{'content':'Ready'}, 'done':True, 'done_reason':'stop'}]
+        conversational_reply('http://127.0.0.1:18291/v1', QWEN4_MODEL, [{'role':'user','content':'Say ready'}],
+                             threading.Event(), lambda kind, data: events.append((kind,data)), {'effort':'low'},
+                             lambda *_: iter(stream))
+        self.assertTrue(any(kind == 'model_wait' and data['phase'] == 'model_processing' for kind,data in events))
+        self.assertNotIn('private local reasoning', repr(events))
+
     def test_native_scene_drafts_use_the_complete_scene_schema_and_file_budget(self):
         import scene_kit
         from test_scene_pipeline import Harness, response

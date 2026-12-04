@@ -195,22 +195,29 @@ def conversational_reply(url, model, history, cancel, emit, performance, stream,
     continued = 0
     retried_silent = False
     reasoning = ReasoningActivity(include_excerpt=payload['think'])
+    processing = False
 
     def waiting(silent):
+        phase = 'model_processing' if processing else 'waiting_for_first_response'
         emit('model_wait', {'conversation': True, 'step': continued + 1, 'elapsed_seconds': round(time.monotonic() - started, 1),
                             'silent_seconds': silent,
-                            'phase': 'waiting_for_first_response' if first is None else 'waiting_for_next_output'})
+                            'phase': phase if first is None else 'waiting_for_next_output'})
 
     waiting(0)
     try:
         while True:
             terminal = None
             received = False
+            processing = False
             for event in stream(url, payload, cancel):
                 if cancel.is_set():
                     raise InterruptedError()
                 if event.get('_local_prompt_progress'):
                     emit('status', event['_local_prompt_progress'])
+                    continue
+                if event.get('_local_reasoning_started'):
+                    processing = True
+                    emit('status', 'The model is processing the request.')
                     continue
                 if event.get('_heartbeat'):
                     waiting(event['silent_seconds'])
@@ -227,6 +234,8 @@ def conversational_reply(url, model, history, cancel, emit, performance, stream,
                 if message.get('tool_calls'):
                     raise RuntimeError('The model tried a tool during an ordinary reply. Choose a chat model or start a Code task for this action.')
                 if payload['think']:
+                    if message.get('thinking'):
+                        processing = True
                     activity = reasoning.feed(message.get('thinking'))
                     if activity:
                         emit('reasoning', activity)

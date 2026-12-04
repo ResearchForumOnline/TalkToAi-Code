@@ -115,8 +115,9 @@ class StreamResult:
         self.text = []
         self.replay = None
         self.cut_off = None
+        self.reasoning_reported = False
 
-    def chat_events(self, data, show_reasoning):
+    def chat_events(self, data, show_reasoning, *, report_local_activity=False):
         usage = data.get('usage') or (data.get('x_groq') or {}).get('usage')
         if isinstance(usage, dict):
             self.usage = usage
@@ -133,6 +134,9 @@ class StreamResult:
             self.started = True
             if show_reasoning:
                 yield {'message': {'thinking': reasoning}, 'done': False}
+            elif report_local_activity and not self.reasoning_reported:
+                self.reasoning_reported = True
+                yield {'_local_reasoning_started': True}
         for position, item in enumerate(delta.get('tool_calls') or []):
             self.started = True
             index = item.get('index', position)
@@ -423,7 +427,7 @@ def _stream_request(profile, request, show_reasoning, cancel, key, scope):
                 if result.reason:
                     break
             else:
-                yield from result.chat_events(data, show_reasoning)
+                yield from result.chat_events(data, show_reasoning, report_local_activity=managed_llama)
 
         if cancel.is_set():
             raise InterruptedError('Task stopped.')

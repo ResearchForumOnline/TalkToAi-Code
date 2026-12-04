@@ -2697,6 +2697,10 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                 if data.get('_local_prompt_progress'):
                     emit('status', data['_local_prompt_progress'])
                     continue
+                if data.get('_local_reasoning_started'):
+                    processing_seen = True
+                    emit('status', 'The model is processing the request.')
+                    continue
                 if data.get('_heartbeat'):
                     emit('model_wait',{'step':step+1,'elapsed_seconds':round(time.monotonic()-started,1),
                                        'silent_seconds':data['silent_seconds'],
