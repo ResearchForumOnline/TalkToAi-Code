@@ -69,7 +69,7 @@
   },
   {
     "path": "agent_core.py",
-    "sha256": "1350cc899bb707e114d2a3f3128c9f3e002d2b7e5abf5ca0fa929912d4f66d54"
+    "sha256": "7809fc6c6370be733a96732f2091f7e614be1b37ac83fe5f46f1a1b04fc72b87"
   },
   {
     "path": "agent_focus.py",
@@ -1241,7 +1241,7 @@
   },
   {
     "path": "scene_kit.py",
-    "sha256": "5aceb17800192282001eea277c36dd22ceb64d2b26feff76cff89fe3ea5019cd"
+    "sha256": "3363d685e8dbb873f2a1135d030ae94fb56b4adda95b797c9352e17efb316503"
   },
   {
     "path": "scene_lint.py",
@@ -1253,7 +1253,7 @@
   },
   {
     "path": "scene_review.py",
-    "sha256": "e9d6299d5b7274f9fd0987a9dd159e1f404ecfa611a7ecb20b124a056d002269"
+    "sha256": "a9e3e66c5d2285ef66dd448d99754ee7c68fe12e97a3afa41e842ee80012b857"
   },
   {
     "path": "scripts/build-desktop-app.py",
@@ -1345,7 +1345,7 @@
   },
   {
     "path": "store/RELEASE_NOTES_1.11.0.0.md",
-    "sha256": "8bf58fdf3f87c6700b2acafa44a4367c891870fbfd6047b1d2ed13c7a63a93fe"
+    "sha256": "fb1543f17717606aa89b1b4bce460bf1e6ff1c8a83126f9ed2ac219efa21b04b"
   },
   {
     "path": "store/TalkToAiCode.manifest",
@@ -1677,11 +1677,11 @@
   },
   {
     "path": "test_scene_kit.py",
-    "sha256": "0f2bae6bb9e0f1fe3bed2e18c6379d46a6ba99ab7a784e567b47776d776ab42b"
+    "sha256": "e5abc7d2c27462ff3ce9578785eae3e0dfc70fbe26ac1e19d8a14e41297e290c"
   },
   {
     "path": "test_scene_pipeline.py",
-    "sha256": "e6be68290790a204ebf300a1ced6d6b4954d654f2b92ef3b9396d3984f250ac1"
+    "sha256": "7c29274a5b8f4a2143b0cb59cc181a5a9ab5077fe9dbfad09ac5849628a91af7"
   },
   {
     "path": "test_session_store.py",

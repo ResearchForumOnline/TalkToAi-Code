@@ -58,6 +58,46 @@ SIMPLE = {'title': 'Test square', 'background': '#101830', 'objects': [
 
 
 class SceneKitTests(unittest.TestCase):
+    def test_requested_outlines_and_panel_axes_survive_mesh_export(self):
+        for up, wall, pond in [('Z', [.12,6,3.2], [8,5.5,.06]), ('Y', [.12,3.2,6], [8,.06,5.5])]:
+            scene = kit.normalize_scene({'up_axis': up, 'objects': [
+                {'shape': 'plane', 'name': 'westWallMosaic', 'size': wall},
+                {'shape': 'plane', 'name': 'crescent_pond', 'size': pond},
+                {'shape': 'cylinder', 'name': 'octagonal copper drum'},
+                {'shape': 'plane', 'name': 'flat floor', 'size': [3,4]}]})
+            panel, water, drum, floor = scene['objects']
+            vertices, _ = kit.mesh_for('plane', panel['params'])
+            extents = [max(axis)-min(axis) for axis in zip(*vertices)]
+            self.assertEqual(extents, [0,6,3.2])
+            vertices, faces = kit.mesh_for('plane', water['params'])
+            self.assertEqual({v[2] for v in vertices}, {0})
+            area = 0
+            for face in faces:
+                points = [vertices[i] for i in face]
+                signed = sum(a[0]*b[1]-b[0]*a[1] for a,b in zip(points, points[1:]+points[:1]))/2
+                self.assertGreater(signed, 0)
+                area += signed
+            self.assertLess(area, 8*5.5*.75)
+            self.assertGreater(area, 8*5.5*.25)
+            self.assertEqual(sum(len(face)-2 for face in faces), kit._triangle_estimate('plane', 1, water['params']))
+            for detail in (.4, 1):
+                vertices, _ = kit.mesh_for('cylinder', drum['params'], detail)
+                self.assertEqual((len(vertices), len({v[:2] for v in vertices})), (16,8))
+            self.assertEqual(len(kit.mesh_for('plane', floor['params'])[0]), 4)
+
+    def test_scattered_crowns_share_tree_positions_and_keep_explicit_separate_layouts(self):
+        data = {'objects': [
+            {'name':'Jungle oak trunk', 'shape':'cylinder', 'at':[-18,-14,3], 'scatter':{'count':10,'area':[40,40]}},
+            {'name':'Jungle oak crown', 'shape':'sphere', 'at':[-18,-14,7], 'scatter':{'count':10,'area':[40,40]}}]}
+        copies = kit.instances(kit.normalize_scene(data))
+        for trunk, crown in zip(copies[:10], copies[10:]):
+            self.assertEqual(trunk['at'][:2], crown['at'][:2])
+            self.assertAlmostEqual(crown['at'][2]-trunk['at'][2], 4*trunk['scale'][2])
+        data['objects'][0]['scatter']['seed'] = 2
+        data['objects'][1]['scatter']['seed'] = 9
+        copies = kit.instances(kit.normalize_scene(data))
+        self.assertNotEqual(copies[0]['at'][:2], copies[10]['at'][:2])
+
     def test_descriptions_are_checked_and_completed(self):
         scene = kit.normalize_scene(SIMPLE)
         self.assertEqual(scene['title'], 'Test square')

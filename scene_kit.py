@@ -42,6 +42,32 @@ def _segments(base, detail, least):
     return max(least, int(round(base * detail)))
 
 
+def _flat_mesh(params, detail):
+    width, height = params['size'][:2]
+    if params.get('outline') == 'crescent':
+        count = _segments(24, detail, 8)
+        points = [(width/2, -height/2)]
+        faces = [(0, 2, 1)]
+        for index in range(1, count):
+            t = 2*index/count - 1
+            y = t*height/2
+            points.extend(((width*(.5-math.sqrt(1-t*t)), y), (width*(.5-.44*(1-t*t)), y)))
+            if index > 1:
+                outer = len(points)-4
+                faces.append((outer, outer+1, outer+3, outer+2))
+        tip = len(points)
+        points.append((width/2, height/2))
+        faces.append((tip-2, tip-1, tip))
+    else:
+        points = [(-width/2, -height/2), (width/2, -height/2), (width/2, height/2), (-width/2, height/2)]
+        faces = [(0, 1, 2, 3)]
+    if params.get('normal_axis') == 'x':
+        return [(0, x, y) for x, y in points], faces
+    if params.get('normal_axis') == 'y':
+        return [(-x, 0, y) for x, y in points], faces
+    return [(x, y, 0) for x, y in points], faces
+
+
 def mesh_for(shape, params, detail=1.0):
     """Return (vertices, faces) centred on the origin, faces wound outward."""
     if shape == 'arch':
@@ -92,8 +118,7 @@ def mesh_for(shape, params, detail=1.0):
         return ([(-x, -y, -z), (x, -y, -z), (x, y, -z), (-x, y, -z), (-x, -y, z), (x, -y, z), (x, y, z), (-x, y, z)],
                 [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)])
     if shape == 'plane':
-        x, y = params['size'][0] / 2.0, params['size'][1] / 2.0
-        return [(-x, -y, 0.0), (x, -y, 0.0), (x, y, 0.0), (-x, y, 0.0)], [(0, 1, 2, 3)]
+        return _flat_mesh(params, detail)
     if shape == 'pyramid':
         x, y, z = params['size'][0] / 2.0, params['size'][1] / 2.0, params['size'][2] / 2.0
         return ([(-x, -y, -z), (x, -y, -z), (x, y, -z), (-x, y, -z), (0.0, 0.0, z)],
@@ -123,7 +148,7 @@ def mesh_for(shape, params, detail=1.0):
         height = params['height']
         bottom = params['radius']
         top = params.get('top', bottom if shape == 'cylinder' else 0.0)
-        count = _segments(16, detail, 6)
+        count = params.get('sides') or _segments(16, detail, 6)
         vertices = _circle(bottom, -height / 2.0, count)
         faces = [tuple(range(count - 1, -1, -1))]
         if top <= 1e-6:
@@ -225,13 +250,15 @@ def instances(scene):
                 copy['name'] = item['name'] + ' ' + str(i + 1)
                 result.append(copy)
         else:
-            source = random.Random(array['seed'] * 7919 + number)
+            source = random.Random(array.get('layout_seed', array['seed'] * 7919 + number))
             for i in range(array['count']):
                 copy = dict(base)
                 size = 1.0 + (source.random() * 2.0 - 1.0) * array['vary']
                 copy['at'] = [at[0] + (source.random() - 0.5) * array['area'][0],
                               at[1] + (source.random() - 0.5) * array['area'][1],
                               at[2] + source.random() * array['lift']]
+                if 'support_z' in array:
+                    copy['at'][2] += (at[2] - array['support_z']) * (size - 1)
                 copy['rotate'] = [rotate[0], rotate[1], rotate[2] + (source.random() * 360.0 if array['spin'] else 0.0)]
                 copy['scale'] = [scale[axis] * size for axis in range(3)]
                 copy['name'] = item['name'] + ' ' + str(i + 1)
@@ -317,7 +344,11 @@ def _text(value, default, limit=80):
     return cleaned[:limit] or default
 
 
-def _triangle_estimate(shape, detail):
+def _triangle_estimate(shape, detail, params=None):
+    if params and params.get('sides') and shape in ('cone', 'cylinder'):
+        return 4 * params['sides']
+    if shape == 'plane' and params and params.get('outline') == 'crescent':
+        return 2*_segments(24, detail, 8)-2
     if shape == 'arch':
         return 8*(_segments(16, detail, 6)+2)+4
     if shape == 'leaf':
@@ -404,6 +435,71 @@ def _convert_y_up(objects, source):
             pattern['turn'] = _y_up_rotation(pattern['turn'])
 
 
+_POLYGON_SIDES = {'triangular': 3, 'square': 4, 'pentagonal': 5, 'hexagonal': 6, 'heptagonal': 7,
+                  'octagonal': 8, 'nonagonal': 9, 'decagonal': 10, 'dodecagonal': 12}
+
+
+def _preserve_geometry(obj, spec, y_up):
+    """Interpret planar dimensions and explicitly named outlines from model-authored geometry."""
+    params = obj['params']
+    words = re.findall(r'[a-z]+', re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', obj['name']).lower())
+    if obj['shape'] in ('cone', 'cylinder'):
+        sides = spec.get('sides')
+        if type(sides) is int and 3 <= sides <= 64:
+            params['sides'] = sides
+        else:
+            for word in words:
+                if word in _POLYGON_SIDES:
+                    params['sides'] = _POLYGON_SIDES[word]
+                    break
+    if obj['shape'] != 'plane':
+        return
+    if 'crescent' in words:
+        params['outline'] = 'crescent'
+    size = spec.get('size')
+    if not isinstance(size, (list, tuple)) or len(size) != 3 or not all(_is_number(v) and v >= 0 for v in size):
+        return
+    dims = [size[0], size[2], size[1]] if y_up else list(size)
+    axis = min(range(3), key=dims.__getitem__)
+    extent = [dims[i] for i in range(3) if i != axis]
+    # A short horizontal side on an ordinary two-dimensional rectangle is not an orientation declaration.
+    if axis in (0, 1) and min(extent) > 0 and dims[axis] < .15*min(extent):
+        params['normal_axis'] = ('x', 'y')[axis]
+        params['size'] = [_number(value, 1, .01, 2000) for value in extent]
+
+
+def _pair_tree_scatter(objects, specs):
+    """Use the same tree locations for complementary named layers in a model's layout."""
+    families = {}
+    for index, obj in enumerate(objects):
+        pattern = obj.get('array', {})
+        if pattern.get('kind') != 'scatter':
+            continue
+        words = re.findall(r'[a-z]+', re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', obj['name']).lower())
+        if len(words) < 2 or words[-1] not in ('trunk', 'trunks', 'crown', 'crowns', 'canopy', 'canopies'):
+            continue
+        key = (tuple(words[:-1]), tuple(obj['at'][:2]), pattern['count'], tuple(pattern['area']),
+               pattern['vary'], pattern['lift'], pattern['spin'])
+        families.setdefault(key, []).append((index, words[-1] in ('trunk', 'trunks')))
+    for entries in families.values():
+        supports = [i for i, trunk in entries if trunk]
+        if len(supports) != 1 or len(entries) < 2:
+            continue
+        anchor = supports[0]
+        support_z = objects[anchor]['at'][2]
+        if any(objects[i]['at'][2] <= support_z for i, trunk in entries if not trunk):
+            continue
+        explicit = [i for i, _ in entries if specs[i]['scatter'].get('seed') is not None]
+        if len({objects[i]['array']['seed'] for i in explicit}) > 1:
+            continue
+        owner = explicit[0] if explicit else anchor
+        seed = objects[owner]['array']['seed'] * 7919 + owner
+        for i, trunk in entries:
+            objects[i]['array']['layout_seed'] = seed
+            if not trunk:
+                objects[i]['array']['support_z'] = support_z
+
+
 def normalize_scene(data, *, origin='model'):
     """Validate a scene description and fill in what it leaves out.
 
@@ -485,6 +581,10 @@ def normalize_scene(data, *, origin='model'):
     axis_note = _model_up_axis(objects, data.get('up_axis')) if origin == 'model' else ''
     if axis_note:
         _convert_y_up(objects, source)
+    if origin == 'model':
+        for obj, spec in zip(objects, source):
+            _preserve_geometry(obj, spec, bool(axis_note))
+        _pair_tree_scatter(objects, source)
     scene = {'title': _text(data.get('title'), '3D scene'), 'origin': origin,
              'background': list(parse_colour(data.get('background'), (0.05, 0.07, 0.12))),
              'materials': materials, 'objects': objects, 'detail': 1.0}
@@ -495,7 +595,7 @@ def normalize_scene(data, *, origin='model'):
         raise ValueError(f'The scene expands to {len(placed)} objects. Keep it under {MAX_INSTANCES}.')
     for detail in (1.0, 0.7, 0.5, 0.38):
         scene['detail'] = detail
-        if sum(_triangle_estimate(item['shape'], detail) for item in placed) <= MAX_TRIANGLES:
+        if sum(_triangle_estimate(item['shape'], detail, item['params']) for item in placed) <= MAX_TRIANGLES:
             break
     else:
         raise ValueError('The scene has too much geometry. Use fewer spheres and tori, or fewer copies.')

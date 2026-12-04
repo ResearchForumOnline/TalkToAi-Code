@@ -2367,6 +2367,8 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
         import scene_kit
         counts = scene_kit.statistics(scene)
         unfinished_design = (review_result or {}).get('unfinished', '') if source == 'model' else ''
+        if source == 'model' and review_result and any(key.startswith('count_') for key in review_result['issues']):
+            unfinished_design = unfinished_design or 'The saved scene still has a part count that differs from the requested design.'
         quality_limit = unfinished_design or scene_kit.scene_quality_limit(file_request, source)
         if quality_limit and source == 'template' and scene_brief != last_user:
             starter = verified_scene_delivery(file_request, history, tools, complete=False)
@@ -2826,6 +2828,7 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                 if draft_stage == 'spec':
                     import scene_kit
                     import scene_review
+                    design_brief = scene_review.referenced_design(file_request + ' ' + last_user, history)
                     if review_candidate and not resuming_scene:
                         raw = scene_review.revise_scene(review_candidate[0], read_json_object(content))
                         cut_scene = False
@@ -2837,7 +2840,7 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                     if not addition and (not cut_scene or resuming_scene):
                         scene_kit.check_subject_labels(file_request, (obj['name'] for obj in design['objects']))
                     if cut_scene or resuming_scene:
-                        report = scene_review.review_scene(design, file_request + ' ' + last_user)
+                        report = scene_review.review_scene(design, design_brief)
                         if cut_scene:
                             report['unfinished'] = 'The model reached its output limit. The verified file contains the parts it finished.'
                             report['outcome'] = f"Kept {len(raw['objects'])} complete shape groups from the model."
@@ -2850,13 +2853,26 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                             resuming_scene = True
                             draft_reasoning = 'low'
                             messages.append({'role': 'user', '_automation_nudge': True,
-                                             'content': scene_review.continuation_prompt(raw, file_request)})
+                                             'content': scene_review.continuation_prompt(raw, design_brief, report['issues'].values())})
                             request_file_draft = True
                             emit('status', 'Asking for the remaining scene parts. The completed geometry is kept.')
                             continue
+                        if not cut_scene and not addition and step+1 < max_steps and any(
+                                key.startswith('count_') for key in report['issues']):
+                            review_candidate = (raw, design)
+                            resuming_scene = False
+                            messages.append({'role': 'user', '_automation_nudge': True,
+                                             'content': scene_review.revision_prompt(raw, report, design_brief)})
+                            request_file_draft = True
+                            emit('status', 'Checking the requested number of parts against the built geometry.')
+                            continue
                         raise _SceneDesignReady(design)
-                    if not addition and profile.name in ('high', 'max') and (scene_revision or scene_review.wants_detail(file_request + ' ' + last_user)):
-                        report = scene_review.review_scene(design, file_request + ' ' + last_user)
+                    if not addition and (review_candidate or profile.name in ('high', 'max')):
+                        report = scene_review.review_scene(design, design_brief)
+                    else:
+                        report = None
+                    if report and (review_candidate or scene_revision or scene_review.wants_detail(design_brief)
+                                   or any(key.startswith('count_') for key in report['issues'])):
                         if review_candidate:
                             if scene_review.prefer_revision(review_result, report):
                                 review_result = dict(report, outcome='The revision passed more design checks. Exported the revised scene.')
@@ -2867,7 +2883,7 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                             review_candidate = (raw, design)
                             review_result = dict(report)
                             messages.append({'role': 'user', '_automation_nudge': True,
-                                             'content': scene_review.revision_prompt(raw, report, file_request)})
+                                             'content': scene_review.revision_prompt(raw, report, design_brief)})
                             request_file_draft = True
                             emit('status', 'Reviewing scene · ' + ' '.join(report['issues'].values()) + ' Asking for one targeted revision.')
                             continue

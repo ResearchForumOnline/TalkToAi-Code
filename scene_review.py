@@ -69,11 +69,13 @@ def read_scene_draft(text, cut_off):
     return dict(header, objects=parts), True
 
 
-def continuation_prompt(raw, brief):
-    locations = [[part['name'], part['at']] for part in raw['objects']]
+def continuation_prompt(raw, brief, issues=()):
+    locations = [[part['name'], part['at'], next((part[k].get('count', 1) for k in ('repeat', 'ring', 'scatter')
+                  if isinstance(part.get(k), dict)), 1)] for part in raw['objects']]
     return ('The previous reply reached its output limit. The app has kept these completed parts '
-            '[name, position]: ' + json.dumps(locations, ensure_ascii=False, separators=(',', ':'))
+            '[name, position, instance count]: ' + json.dumps(locations, ensure_ascii=False, separators=(',', ':'))
             + '\nContinue the original design: ' + brief
+            + ('\nObserved gaps: ' + ' '.join(issues) if issues else '')
             + '\nUse the conversation for earlier design details. Supply only missing landmarks, geometry '
             'or finishing details in one compact {"objects":[...]} reply. Keep the same positions, units '
             'and up axis (' + str(raw.get('up_axis') or 'as before') + '). Use repeat, ring or scatter for groups. '
@@ -97,13 +99,16 @@ def revision_prompt(raw, report, brief):
     # Each compact row retains its actual list index even when context space is tight.
     rows = []
     for index, part in enumerate(raw['objects']):
+        count = next((part[key].get('count', 1) for key in ('repeat', 'ring', 'scatter')
+                      if isinstance(part.get(key), dict)), 1)
         rows.append([index, str(part.get('name', part['shape']))[:48], part['shape'], part.get('at'),
-                     part.get('color'), part.get('metallic', 0)])
+                     part.get('color'), part.get('metallic', 0), count])
     return (f'Original request: {brief}\nThe first scene is saved in memory. Fix only these observed issues:\n'
-            + '\n'.join(report['issues'].values()) + '\nExisting parts [index,name,shape,position,color,metallic]:\n'
+            + '\n'.join(report['issues'].values()) + '\nExisting parts [index,name,shape,position,color,metallic,instances]:\n'
             + json.dumps(rows, ensure_ascii=False, separators=(',', ':')) +
             '\nReturn one JSON patch with updates, add and remove arrays. Each update contains index and just the '
-            'changed fields. Add full named shapes. Remove by original index. Use empty arrays when appropriate.')
+            'changed fields. Set repeat.count and repeat.step to place identical parts. Align related trims '
+            'with each copy. Add full named shapes. Remove by original index. Use empty arrays when appropriate.')
 
 
 def revise_scene(raw, patch):
@@ -136,11 +141,66 @@ def wants_detail(brief):
                           r"more detail|(?:max(?:imum)?|extra) effort|try harder)\b", brief, re.I))
 
 
+def referenced_design(brief, history):
+    if re.search(r'\b(?:previous (?:answer|reply|design)|(?:features|details) you (?:gave|listed)|'
+                 r'(?:design|scene) we (?:discussed|agreed))\b', brief, re.I):
+        for message in reversed(history):
+            content = message.get('content')
+            if message.get('role') == 'assistant' and isinstance(content, str) and content.strip():
+                return content[:3000] + '\nCurrent request: ' + brief
+    return brief
+
+
+_NUMBERS = dict(zip('one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen '
+                    'sixteen seventeen eighteen nineteen twenty'.split(), range(1, 21)))
+_QUANTITY = r'(?<![\w.+-])(?:[1-9]\d?|' + '|'.join(_NUMBERS) + r')\b'
+
+
+def _check_counts(parts, brief):
+    """Compare explicit quantities with instances of named groups. A gate decoration is a separate part."""
+    heads = {}
+    for part in parts:
+        words = re.findall(r'[a-z]+', re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', part['name']).lower())
+        if words:
+            head = words[-1]
+            if head.endswith('s') and not head.endswith(('ss', 'us')):
+                head = head[:-1]
+            heads.setdefault(head, []).append((set(words), part.get('array', {}).get('count', 1)))
+    issues = {}
+    for match in re.finditer(_QUANTITY, brief, re.I):
+        count = match.group().lower()
+        wanted = int(count) if count.isdigit() else _NUMBERS[count]
+        qualifiers = set()
+        position = match.end()
+        for _ in range(4):
+            word = re.match(r'[ \t]+([a-z]+(?:-[a-z]+)*)', brief[position:], re.I)
+            if not word:
+                break
+            position += word.end()
+            token = word[1].lower()
+            if token in _NUMBERS or token in ('of', 'and', 'or', 'with', 'to', 'from'):
+                break
+            head = next((h for h in (token, token.removesuffix('s'), token.removesuffix('es')) if h in heads), None)
+            if head:
+                groups = heads[head]
+                best = max(len(qualifiers & words) for words, _ in groups)
+                matching = [group for group in groups if len(qualifiers & group[0]) == best]
+                found = sum(n for _, n in matching)
+                key = 'count_' + '_'.join([*sorted(qualifiers), head])
+                if found != wanted:
+                    issues[key] = f'The brief asks for {wanted} {token}. The scene contains {found} matching instances. Correct their number and placement.'
+                else:
+                    issues.pop(key, None)
+                break
+            qualifiers.update(token.split('-'))
+    return issues
+
+
 def review_scene(scene, brief):
     parts = [obj for obj in scene['objects'] if obj['shape'] != 'plane']
     names = list(dict.fromkeys(obj['name'] for obj in parts))
     labels = ' '.join(re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', name).replace('_', ' ') for name in names)
-    issues = {}
+    issues = _check_counts(scene['objects'], brief)
     if wants_detail(brief):
         roles = {re.sub(r'[\d\W_]+', ' ', name.casefold()).strip() for name in names
                  if not re.fullmatch(r'(?:box|sphere|cylinder|cone|torus|pyramid|crystal|gem)\s*\d*', name, re.I)}

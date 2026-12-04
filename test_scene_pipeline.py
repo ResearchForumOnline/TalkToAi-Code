@@ -84,6 +84,29 @@ class Harness:
 
 
 class ScenePipelineTests(Harness, unittest.TestCase):
+    def test_previous_answer_quantity_is_checked_against_exported_instances(self):
+        import scene_review
+        history = [{'role':'user', 'content':'What gate design did we choose?'},
+                   {'role':'assistant', 'content':'Five cobalt gates facing east with matching gold trim.'}]
+        request = 'Create a 3D scene of a temple in Blender using the features you gave in your previous answer.'
+        scene = {'title':'Temple', 'background':'#eeeeee', 'objects':[
+            {'name':'Temple cobalt gate','shape':'arch','at':[3,0,2],'color':'#2266cc'},
+            {'name':'Temple cobalt gate trim','shape':'box','at':[3,0,4],'color':'#cdaa66'}]}
+        for corrected in (True, False):
+            with self.subTest(corrected=corrected), tempfile.TemporaryDirectory() as root:
+                built, build = self.blender(root)
+                edits = ([{'index':i,'repeat':{'count':5,'step':[0,3,0]}} for i in range(2)] if corrected else [])
+                patch = {'updates':edits,'add':[],'remove':[]}
+                requests, events = self.run_sequence(root, [response(json.dumps(scene)), response(json.dumps(patch))],
+                                                     text=request, history=history, build=build)
+                self.assertEqual([p['format'] for p in requests], [scene_kit.SCENE_FORMAT, scene_review.REVISION_FORMAT])
+                self.assertIn('1 matching instances', requests[1]['messages'][-1]['content'])
+                delivery = next(v['scene_delivery'] for k,v in events if k=='message' and 'scene_delivery' in v)
+                self.assertEqual(len(built), 1)
+                self.assertEqual(delivery['complete'], corrected)
+                count_gaps = [s for k,s in delivery['review']['issues'].items() if k.startswith('count_')]
+                self.assertEqual(bool(count_gaps), not corrected)
+
     def test_named_blender_addition_after_topic_changes(self):
         from chat_intent import chat_requests_tools
         request = 'Please improve the old lighthouse in Blender again and save a separate editable file.'
