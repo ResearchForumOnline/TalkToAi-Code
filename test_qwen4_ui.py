@@ -1,6 +1,7 @@
 """Exercise the large-model button and both native composer paths."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
@@ -15,6 +16,23 @@ from qwen4_runtime import QWEN4_FILES, QWEN4_MODEL, QWEN4_REPO, QWEN4_REVISION
 
 
 class Qwen4UITests(unittest.TestCase):
+    def test_native_scene_drafts_use_the_complete_scene_schema_and_file_budget(self):
+        import scene_kit
+        from test_scene_pipeline import Harness, response
+
+        profile = ProviderProfile('Qwen4', 'http://127.0.0.1:18291/v1', QWEN4_MODEL,
+                                  engine='llama.cpp', max_output_tokens=4096, cost_tier='self_hosted')
+        with tempfile.TemporaryDirectory() as folder, patch('qwen4_runtime.owns_local_profile', return_value=True):
+            payloads, _ = Harness().run_sequence(folder, [response('{}')], text='Create a 3D scene of a golden temple.',
+                                                 effort='low', blender=None, rounds=1, provider=profile)
+        payload = payloads[0]
+        request = configure_request(profile, dict(payload), payload['options'])
+        self.assertEqual(request['response_format']['json_schema']['schema'], scene_kit.SCENE_FORMAT)
+        self.assertNotIn('format', request)
+        self.assertNotIn('tools', request)
+        self.assertGreater(request['max_tokens'], 1536)
+        self.assertLessEqual(request['max_tokens'], profile.max_output_tokens)
+
     def test_native_progress_reports_real_processed_and_cached_token_counts(self):
         from provider_stream import _prompt_progress
         self.assertEqual(_prompt_progress({'prompt_progress':{'total':640,'processed':420,'cache':390}}),

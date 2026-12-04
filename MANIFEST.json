@@ -69,7 +69,7 @@
   },
   {
     "path": "agent_core.py",
-    "sha256": "5519a2713d572745784ec712045380cbc7dc4af52ab91e61cc8b58ea8e0799ae"
+    "sha256": "f24cbcc9046b416b13776ed83dc69c577272963db0d70252a221eeecec36f03b"
   },
   {
     "path": "agent_focus.py",
@@ -1157,7 +1157,7 @@
   },
   {
     "path": "providers.py",
-    "sha256": "ee140c8b7a01d3f370891d2ffc7237a608f2fce6c5ded5d1b1adb5bcf5417769"
+    "sha256": "eada5e61e7904b8e60a54df485d38610b0ba8862fe1d0f6267806a5540f16b61"
   },
   {
     "path": "qwen4_runtime.py",
@@ -1641,7 +1641,7 @@
   },
   {
     "path": "test_qwen4_ui.py",
-    "sha256": "946a245d4f26c3c150090bd0155e13cbd83ef027bbd3d5401c72ec600dbf54fb"
+    "sha256": "7ceeaafc0fbf61bd44f8af067230307e1a508949bc1ea2c4037a9237d9ce5680"
   },
   {
     "path": "test_reasoning_stream.py",

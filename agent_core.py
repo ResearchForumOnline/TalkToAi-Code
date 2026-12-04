@@ -1631,9 +1631,10 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
     limit = project_workers.worker_limit(performance.get('local_worker_limit'))
     team = project_workers.ReviewBudget(min(limit, requested) if requested is not None else limit)
     from qwen4_runtime import owns_local_profile
+    native_local = owns_local_profile(ACTIVE_PROVIDER, url, model)
+    local_drafts = ACTIVE_PROVIDER is None or native_local
     workers_available = (not worker_mode and not improvement_mode and not shopping_comparison and team.limit > 0
-                         and (owns_local_profile(ACTIVE_PROVIDER, url, model)
-                              or (ACTIVE_PROVIDER is None and project_workers.local_route(url))))
+                         and (native_local or (ACTIVE_PROVIDER is None and project_workers.local_route(url))))
     last_user = next((m.get('typed_content', m.get('content','')) for m in reversed(history)
                       if m.get('role')=='user' and not m.get('_automation_nudge')), '')
     scene_brief = scene_creation_brief(last_user, history) if isinstance(last_user, str) else ''
@@ -2574,7 +2575,7 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
             if profile.name != 'standard':
                 # A whole-file reply needs room for the file, not the tool manual. Keep identity and policy.
                 turn_system = {'role':'system','content':_DRAFT_SYSTEM + policy_prompt()}
-            if ACTIVE_PROVIDER is None:
+            if local_drafts:
                 # Give the file the largest reply that fits while the request and the
                 # last correction (about 6,000 characters) still reach the model.
                 def fits(size):
@@ -2583,6 +2584,8 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                     except ValueError:
                         return False
                 wanted = max(output_tokens, draft_output)
+                if native_local:
+                    wanted = min(wanted, ACTIVE_PROVIDER.max_output_tokens)
                 if wanted > output_tokens and not fits(wanted):
                     low, high = output_tokens, wanted
                     while profile.name != 'standard' and high - low > 1:
@@ -2638,7 +2641,7 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
             if draft_reasoning and ACTIVE_PROVIDER is not None:
                 # The last file reply ran out of output; reasoning shares that budget.
                 payload['options']['reasoning_ceiling'] = draft_reasoning
-            if ACTIVE_PROVIDER is None:
+            if local_drafts:
                 payload['format'] = NEW_FILE_FORMAT
                 if draft_stage == 'spec':
                     import scene_kit

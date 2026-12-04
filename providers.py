@@ -363,6 +363,12 @@ def configure_request(profile, request, options):
         request['stream_options'] = {'include_usage': True}
         request['return_progress'] = True
         request['sse_ping_interval'] = 10
+        schema = request.pop('format', None)
+        if isinstance(schema, dict):
+            request['response_format'] = {
+                'type':'json_schema',
+                'json_schema':{'name':'project_draft', 'schema':schema},
+            }
     elif profile.is_groq:
         request['max_completion_tokens']=profile.max_output_tokens
         request['temperature']=options.get('temperature',.1)
