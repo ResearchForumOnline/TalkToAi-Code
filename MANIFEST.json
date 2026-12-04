@@ -45,7 +45,7 @@
   },
   {
     "path": "README.md",
-    "sha256": "143d22fe348c97225482a807c82d6cbd3f36822bddc6312c26d86d73949c60d7"
+    "sha256": "99f3d4b1710de0766f37b03b00214cc31df52e2cef6ab6a6ca06dc90597f202b"
   },
   {
     "path": "RELEASE-NOTES.md",
@@ -61,7 +61,7 @@
   },
   {
     "path": "TalkToAi-Code.iss",
-    "sha256": "608002aac58fc443db7eeb57b8699e98ceaa5d0d8a2c231b480d6c1ab97e1782"
+    "sha256": "656a8f55ec20f1dee2ed1571034884c1bea627971e20e37429d98b1379ed0a3d"
   },
   {
     "path": "activity_bar.py",
@@ -1133,7 +1133,7 @@
   },
   {
     "path": "project_python.py",
-    "sha256": "8d986959d16958bc21334c16744f7892944198cd91749fb45b9809fe727b22a9"
+    "sha256": "56b2ddf38e8755471aa9de8b22935c539c7e34c53a8005a67d83d1d23640024b"
   },
   {
     "path": "project_templates.py",
@@ -1169,7 +1169,7 @@
   },
   {
     "path": "release_checks.py",
-    "sha256": "a91b2af15714d42af0c748b81bdda43e9e92a5d3ab1d86a761e9a1515af7f222"
+    "sha256": "eb1b88843eb36f5cecef6e5dba2a968b42aa41ba18b3898fd75023c8ee730aee"
   },
   {
     "path": "remote_intent.py",
@@ -1348,16 +1348,20 @@
     "sha256": "fb1543f17717606aa89b1b4bce460bf1e6ff1c8a83126f9ed2ac219efa21b04b"
   },
   {
+    "path": "store/RELEASE_NOTES_1.11.1.0.md",
+    "sha256": "0ebabaf0fab1b58bf54a1c45c947b815a9cf8ade18d6c7867c135cb00db42b03"
+  },
+  {
     "path": "store/TalkToAiCode.manifest",
     "sha256": "c9f3692376e279cf2fe7e4634a7a91bf24dcb9bc24e3451885955f6a7ac6c836"
   },
   {
     "path": "store/build-msix.ps1",
-    "sha256": "a02c170d624464a9b0d00d97f2bae6bfdf71737ccb880ec48a36daddb47834d2"
+    "sha256": "fa92a03c3623e745d2bfee5dba671b335d78a15706f60f8700ef05ad363c3b32"
   },
   {
     "path": "store/build-payload.ps1",
-    "sha256": "fa912e09c2ab4d1b126db0b80b1a242865ef095e814c69716bb4ccef33174c25"
+    "sha256": "b077b64a9a6fc1f16309fc74869d45616c7a1bd1783c2c80f552c911adf03c65"
   },
   {
     "path": "stream_dictation.py",
@@ -1365,7 +1369,7 @@
   },
   {
     "path": "studio.py",
-    "sha256": "451a3b5c51adfa5a1a69eeabb41971243d1b26f0f4a3996e35a3591e462c5395"
+    "sha256": "f16e3822f0745b47e3deda27fce2c9b5911f3f13427f30024c308a86f0d9371e"
   },
   {
     "path": "task_checklist.py",
@@ -1613,7 +1617,7 @@
   },
   {
     "path": "test_project_python.py",
-    "sha256": "ddc316301bc8f7c338f7ec29b99ebd4cec4c8752745431fcd24433bd061a9eb5"
+    "sha256": "dfa37ae53f9274b382464285b1e3680d450a6ab38f674fff4f266ed345794097"
   },
   {
     "path": "test_project_target.py",
@@ -1785,7 +1789,7 @@
   },
   {
     "path": "updates.py",
-    "sha256": "baeab85de789fb576dbe649571a99746b8d51bc68a123373848b02450df6b9d0"
+    "sha256": "51efd5d8cebb7875594acbf2b577f2e5341e63693cbc69db9fddb8c52b5d68f8"
   },
   {
     "path": "voice_call_bar.py",

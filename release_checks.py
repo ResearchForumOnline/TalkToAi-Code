@@ -87,6 +87,11 @@ def _project_python_smoke(folder):
             if offline:
                 if not Path(receipt['python']).samefile(bundled_python()):
                     return False
+                from updates import is_store_package
+                if is_store_package():
+                    output = command("python -c 'print(317)' | ForEach-Object { $_.Trim() }")
+                    if output.splitlines()[-1] != '317':
+                        return False
                 packages = root / '.talktoai-code' / 'python-packages'
                 if not Path(receipt['palette']).resolve().is_relative_to(packages):
                     return False
@@ -264,6 +269,10 @@ def smoke(destination):
         while video_stage.deck.idle.msec<160 and time.monotonic()<deadline:
             QTest.qWait(30)
         result['zero_performance_video']=video_stage.deck.idle.msec>=160 and not video_stage.deck.idle.image.isNull()
+        if not result['zero_performance_video']:
+            player = video_stage.deck.idle.player
+            result['zero_video_diagnostic'] = {'available':player.isAvailable(), 'status':player.mediaStatus().name,
+                                               'error':player.errorString(), 'position_ms':player.position()}
         result['zero_native_audio']=native_analyser() is not None
         video_stage.close()
         if os.name=='nt':

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = '1.11.0.0',
+    [string]$Version = '1.11.1.0',
     [string]$IdentityName = 'talktoai.TalkToAiCode-AICodingStudio',
     [string]$Publisher = 'CN=9B704446-6F62-4D52-954E-775436315422',
     [string]$PublisherDisplayName = 'talktoai',
@@ -50,9 +50,11 @@ $manifest = @"
 <?xml version="1.0" encoding="utf-8"?>
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+         xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
          xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-         IgnorableNamespaces="uap uap10 rescap">
+         IgnorableNamespaces="uap uap5 uap10 desktop4 rescap">
   <Identity Name="$IdentityName" Version="$Version" Publisher="$Publisher" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>TalkToAi Code - AI Coding Studio</DisplayName>
@@ -69,6 +71,13 @@ $manifest = @"
   <Applications>
     <Application Id="TalkToAiCode" Executable="TalkToAiCode.exe" uap10:RuntimeBehavior="packagedClassicApp" uap10:TrustLevel="mediumIL">
       <uap:VisualElements DisplayName="TalkToAi Code" Description="Chat, coding and game development with your chosen AI" BackgroundColor="#081016" Square150x150Logo="Assets\icon-150.png" Square44x44Logo="Assets\icon-44.png" />
+      <Extensions>
+        <uap5:Extension Category="windows.appExecutionAlias" Executable="project-python\python.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap5:AppExecutionAlias desktop4:Subsystem="console">
+            <uap5:ExecutionAlias Alias="talktoai-project-python.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
+      </Extensions>
     </Application>
   </Applications>
 </Package>

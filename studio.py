@@ -10,6 +10,13 @@ import re
 import copy
 import subprocess
 import hashlib
+from updates import is_store_package, VERSION
+
+# Media Foundation can open Store-packaged media plugins and system codecs with the app's identity.
+STORE_PACKAGE = is_store_package()
+if STORE_PACKAGE:
+    os.environ.setdefault('QT_MEDIA_BACKEND', 'windows')
+
 from shiboken6 import isValid
 from PySide6.QtCore import Qt, Signal, QObject, QTimer, QEvent, QSize, QSignalBlocker
 from PySide6.QtGui import QFont, QTextCharFormat, QTextCursor, QKeySequence, QShortcut, QDesktopServices, QIcon, QPixmap, QColor, QImageReader
@@ -38,7 +45,6 @@ from process_jobs import ProcessJobs
 from workspace_outputs import register_output
 from scene_browser import prepare_viewer, preview_request, verified_viewer
 import task_checklist
-from updates import is_store_package, VERSION
 from amd_runtime import ensure_amd_tunnel
 from mail_connectors import gmail_connect, gmail_status
 from skynet_mode import run_improvement
@@ -84,7 +90,6 @@ def conversation_prose(content):
     return '\n'.join(lines).strip(),False
 
 SOURCE = Path(__file__).resolve().parent
-STORE_PACKAGE = is_store_package()
 STATE = state_dir(STORE_PACKAGE)
 HOME = desktop_home(SOURCE, STATE)
 STATE.mkdir(parents=True, exist_ok=True)

@@ -2,6 +2,7 @@
 from functools import lru_cache
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -104,11 +105,54 @@ def command_environment(project):
     return interpreter, env
 
 
+_PYTHON_COMMAND = re.compile(r'^[ \t]*python(?:3)?(?:\.exe)?(?=[ \t]|$)', re.I)
+_LITERAL_ARG = re.compile(r'''[ \t]+(?:'((?:[^'\r\n]|'')*)'|"([^"`$\r\n]*)"|([\w./:\\+%=-]+))(?=[ \t]|$)''')
+
+
+def _literal_python_args(command):
+    """Read only literal PowerShell native arguments. Leave shell syntax to PowerShell."""
+    command = command.rstrip(' \t')
+    match = _PYTHON_COMMAND.match(command)
+    if not match or '\n' in command or '\r' in command:
+        return None
+    at, args = match.end(), []
+    while at < len(command):
+        token = _LITERAL_ARG.match(command, at)
+        if not token or token[3] == '--%':
+            return None
+        single, quoted, plain = token.groups()
+        args.append(single.replace("''", "'") if single is not None else quoted if quoted is not None else plain)
+        at = token.end()
+    return args
+
+
+def _store_python_alias():
+    # Windows owns this per-user command registration, including for a redirected app-data profile.
+    import ctypes
+    folder = ctypes.create_unicode_buffer(260)
+    if ctypes.windll.shell32.SHGetFolderPathW(None, 28, None, 0, folder) == 0:
+        return Path(folder.value) / 'Microsoft' / 'WindowsApps' / 'talktoai-project-python.exe'
+    return None
+
+
 def project_shell(command, project):
     interpreter, env = command_environment(project)
     if os.name == 'nt':
         header = ''
         if interpreter:
+            from updates import is_store_package
+            if interpreter == bundled_python() and is_store_package():
+                # A system PowerShell child does not inherit this MSIX's right to start its private
+                # interpreter. Keep literal commands in the app, and use the registered alias in a shell.
+                args = _literal_python_args(command)
+                if args is not None:
+                    return [str(interpreter), *args], env
+                alias = _store_python_alias()
+                if alias and alias.is_file():
+                    env['TALKTOAI_PROJECT_PYTHON'] = str(alias)
+                    header = ("foreach ($name in 'python', 'python3', 'python.exe', 'python3.exe') "
+                              "{ Set-Alias -Name $name -Value $env:TALKTOAI_PROJECT_PYTHON }\n")
+                    return ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', header + command], env
             # The python.org installer and many project venvs supply only python.exe.
             if not (interpreter.parent / 'python3.exe').is_file():
                 header = "Set-Alias -Name python3 -Value $env:TALKTOAI_PROJECT_PYTHON\n"

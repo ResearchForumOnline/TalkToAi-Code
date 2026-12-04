@@ -16,6 +16,33 @@ import project_python
 
 
 class ProjectPythonTests(unittest.TestCase):
+    def test_store_literal_arguments_preserve_power_shell_values(self):
+        parse = project_python._literal_python_args
+        self.assertEqual(parse("""python3.exe 'folder with spaces/art.py' '' 'it''s' "two words" C:\\draw\\a.py"""),
+                         ['folder with spaces/art.py', '', "it's", 'two words', r'C:\draw\a.py'])
+        self.assertEqual(parse('python -m pip --version'), ['-m', 'pip', '--version'])
+        for shell in ('python a.py | Tee-Object output', 'python "$env:NAME"', 'python a.py; dir',
+                      'python --% foo', 'python $x', 'python *.py', 'python a.py\nwhoami', 'pythonish args'):
+            self.assertIsNone(parse(shell), shell)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Store execution')
+    def test_store_uses_its_interpreter_and_shell_alias_only_for_the_bundled_runtime(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            bundled, alias = root/'python.exe', root/'talktoai-project-python.exe'
+            alias.touch()
+            with patch.object(project_python, 'command_environment', side_effect=lambda _: (bundled, {})), \
+                 patch.object(project_python, 'bundled_python', return_value=bundled), \
+                 patch('updates.is_store_package', return_value=True), \
+                 patch.object(project_python, '_store_python_alias', return_value=alias):
+                argv, _ = project_python.project_shell("python 'make art.py'", root)
+                self.assertEqual(argv, [str(bundled), 'make art.py'])
+                mixed = "python -c 'print(2)' | ForEach-Object { $_ }"
+                argv, env = project_python.project_shell(mixed, root)
+                self.assertEqual(argv[0], 'powershell.exe')
+                self.assertTrue(argv[-1].endswith(mixed))
+                self.assertEqual(env['TALKTOAI_PROJECT_PYTHON'], str(alias))
+
     def test_off_path_python_creates_project_art_even_with_spaces(self):
         with tempfile.TemporaryDirectory(prefix='TalkToAi project ') as temp:
             root = Path(temp).resolve()
