@@ -82,12 +82,12 @@ class PersonStage(QWidget):
             self.warm_video()
 
     def warm_video(self):
-        if self.isVisible() and self.motion and self.live_gpu and (not self.original_speech or self.priority):
+        if self.isVisible() and self.motion and self.live_gpu and not self.original_speech:
             self.neural.start()
 
     def set_original_speech(self,enabled):
         self.original_speech=enabled
-        if enabled and not self.priority:
+        if enabled:
             self.neural.close()
         else:
             self.warm_video()
@@ -149,7 +149,7 @@ class PersonStage(QWidget):
 
     def prepare(self,file,track):
         role=self.deck.performance.key if self.priority else 'speaking'
-        if self.original_speech and role=='speaking':
+        if self.original_speech:
             return
         self.warm_video()
         self.neural.prepare(file,track,role if role and self.deck.available(role) else 'idle')
@@ -175,7 +175,7 @@ class PersonStage(QWidget):
 
     def _lips(self,p,now):
         moving=self.deck.current
-        if self.original_speech and moving.key=='speaking':
+        if self.original_speech:
             return
         matrix=self.deck.face_matrix()
         if matrix is None or (self.track is None and (not self.word_text or now-self.word_at>.42)):

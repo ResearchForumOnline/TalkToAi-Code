@@ -200,6 +200,11 @@ class LivePersonTests(unittest.TestCase):
         self.assertEqual(cue.feed('dy] Oh,'),('mardy','Oh,'))
         self.assertEqual(cue.feed(' really?'),(None,' really?'))
         self.assertEqual(Direction().feed('[York]'),(None,'[York]'))
+        gesture = Direction()
+        self.assertEqual(gesture.feed('[wa'),(None,''))
+        self.assertEqual(gesture.feed('ve] Hello!'),('wave','Hello!'))
+        from ai_person import person_prompt
+        self.assertIn('male AI person',person_prompt())
         self.assertEqual(requested_mood('Can you give me a really sad face?'),'sad')
         self.assertIsNone(requested_mood('My friend is angry.'))
 

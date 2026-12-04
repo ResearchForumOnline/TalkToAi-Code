@@ -19,13 +19,11 @@ from session_store import atomic_write
 from voice_call_bar import CallBar
 
 
-PROMPT = ("You are Zero, the conversational AI in TalkToAi Code. You are in a live, private conversation. "
-          "Speak directly to the other person. Keep most turns to one or two natural sentences unless asked for detail. "
-          "Respond in the user's language. You may start a reply with one silent expression cue: "
-          "[neutral], [happy], [sad], [angry], [mardy], [curious], [sympathetic], [smile] or [smirk]. "
-          "In Nottingham, mardy means sulky or grumpy. If local speech sounds like Mardi, clarify the spelling when needed. "
-          "Ask when a dictated name or word is ambiguous. Match the tone and explicit requests. Avoid stage directions in the words you speak. "
-          "You receive the conversation as text including transcribed speech; do not claim you can see the caller.")
+AGENT_PROFILE = Path(__file__).resolve().parent/'assets'/'zero-avatar'/'agent.json'
+
+def person_prompt():
+    profile = json.loads(AGENT_PROFILE.read_text(encoding='utf-8'))
+    return '\n'.join(profile[field] for field in ('identity','conversation','performance','awareness'))
 MOOD_WORDS = {'happy':r'happy|joyful|delighted|beam', 'smile':r'smile|smiling', 'sad':r'sad|sorrowful|downcast',
               'angry':r'angry|furious|cross', 'mardy':r'mardy|sulky|grumpy|pout', 'curious':r'curious|inquisitive',
               'sympathetic':r'sympathetic|thoughtful|concerned', 'smirk':r'smirk', 'neutral':r'neutral|relaxed|normal'}
@@ -52,7 +50,7 @@ class Direction:
             return None, ''
         self.complete = True
         match = re.match(r'^\[([a-z]+)\]\s*', value, re.I)
-        if match and match[1].lower() in MOODS:
+        if match and (match[1].lower() in MOODS or match[1].lower() in GESTURES):
             return match[1].lower(), value[match.end():]
         return None, self.buffer
 
@@ -181,7 +179,7 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
         return
     performance = {'num_ctx':8192, 'resident_context':resident.get('context_length'),
                    'show_thinking':False, 'effort':'balanced'}
-    prompt=PROMPT+' '+performance_note if performance_note else PROMPT
+    prompt=person_prompt()+'\n'+performance_note
     guard=_EchoGuard(question,emit)
     conversational_reply(url,model,history,stop,guard,performance,stream,system_prompt=prompt)
     if guard.echo and not stop.is_set():
@@ -482,12 +480,21 @@ class PersonPage(QWidget):
         self.explicit = requested_mood(text)
         self.select_expression()
         actions=self.actions=actions_for(text)
-        performance_note=''
+        from person_stage import MOOD_CLIPS
+        gestures=[key for key in GESTURES if key not in ('idle','thinking','speaking') and self.stage.deck.available(key)]
+        moods=[key for key in MOODS if key=='neutral' or MOOD_CLIPS.get(key,key) in gestures]
+        performance_note = ('Voice call is active.' if self.voice.active else 'This turn is typed. Voice call is off.')
+        if self.voice.active:
+            performance_note += ' Microphone is muted.' if self.voice.muted else ' Microphone input is enabled.'
+        if self.stage.motion:
+            performance_note += ' Available silent cues: '+', '.join(dict.fromkeys([*moods,*gestures]))+'.'
+        else:
+            performance_note += ' Motion is off. Respond in words only.'
         if actions:
             actual=self.stage.perform(actions)
             missing=[GESTURES[a] for a in actions if a not in actual]
             if actual:
-                performance_note='The video player accepted these visible actions: '+', '.join(GESTURES[a] for a in actual)+'.'
+                performance_note+=' The video player accepted these visible actions: '+', '.join(GESTURES[a] for a in actual)+'.'
             if missing:
                 performance_note+=' The video could not perform '+', '.join(missing)+'.'
                 self.warn('Add a performance under Video options for '+', '.join(missing)+'.')
@@ -522,7 +529,10 @@ class PersonPage(QWidget):
 
     def take(self, mood, content):
         if mood and not self.explicit and not self.actions and self.mood.currentData()=='auto':
-            self.stage.expression(mood)
+            if mood in MOODS:
+                self.stage.expression(mood)
+            elif self.stage.motion and self.stage.deck.available(mood):
+                self.stage.perform([mood])
         if content:
             self.part += content
             self.voice.feed(content)
