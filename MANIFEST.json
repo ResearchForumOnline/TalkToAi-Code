@@ -45,7 +45,7 @@
   },
   {
     "path": "README.md",
-    "sha256": "99f3d4b1710de0766f37b03b00214cc31df52e2cef6ab6a6ca06dc90597f202b"
+    "sha256": "1a3dd41e88382b005fe4a4d73274f7dc7eecb7fe5f3610873e83e00137c3dda7"
   },
   {
     "path": "RELEASE-NOTES.md",
@@ -1349,7 +1349,7 @@
   },
   {
     "path": "store/RELEASE_NOTES_1.11.1.0.md",
-    "sha256": "0ebabaf0fab1b58bf54a1c45c947b815a9cf8ade18d6c7867c135cb00db42b03"
+    "sha256": "8faaa41b6e05b9f68e13e3ed05ade25883a866256423c1c72bbd8ed0ef781a23"
   },
   {
     "path": "store/TalkToAiCode.manifest",
