@@ -369,6 +369,8 @@ def configure_request(profile, request, options):
                 'type':'json_schema',
                 'json_schema':{'name':'project_draft', 'schema':schema},
             }
+        elif schema == 'json':
+            request['response_format'] = {'type':'json_object'}
     elif profile.is_groq:
         request['max_completion_tokens']=profile.max_output_tokens
         request['temperature']=options.get('temperature',.1)

@@ -32,6 +32,7 @@ class Qwen4UITests(unittest.TestCase):
         self.assertNotIn('tools', request)
         self.assertGreater(request['max_tokens'], 1536)
         self.assertLessEqual(request['max_tokens'], profile.max_output_tokens)
+        self.assertEqual(configure_request(profile, {'format':'json'}, {})['response_format'], {'type':'json_object'})
 
     def test_native_progress_reports_real_processed_and_cached_token_counts(self):
         from provider_stream import _prompt_progress

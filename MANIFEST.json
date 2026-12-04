@@ -1157,7 +1157,7 @@
   },
   {
     "path": "providers.py",
-    "sha256": "eada5e61e7904b8e60a54df485d38610b0ba8862fe1d0f6267806a5540f16b61"
+    "sha256": "1def87814e445faf9abebb2d021f34f7f0247965c1bf6b7786e0fe826f93944c"
   },
   {
     "path": "qwen4_runtime.py",
@@ -1641,7 +1641,7 @@
   },
   {
     "path": "test_qwen4_ui.py",
-    "sha256": "7ceeaafc0fbf61bd44f8af067230307e1a508949bc1ea2c4037a9237d9ce5680"
+    "sha256": "3a4d7840cfed2fc95180c10b1749e1cfa2d090fb597db5e1a14e8c0dae78aa72"
   },
   {
     "path": "test_reasoning_stream.py",
