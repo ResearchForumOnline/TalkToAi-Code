@@ -50,6 +50,17 @@ class ChatUITests(unittest.TestCase):
         self.stack.callback(close)
         return window
 
+    def test_quantum_command_checks_probabilities_without_starting_a_model(self):
+        self.w.prompt.setPlainText('/quantum 2 | h 0 | cx 0 1')
+        self.w.send()
+        self.app.processEvents()
+        answer = self.w.task['messages'][-1]['content']
+        self.assertIn('|00⟩: 50.00000%', answer)
+        self.assertIn('|11⟩: 50.00000%', answer)
+        self.assertNotIn('|01⟩', answer)
+        self.local.assert_not_called()
+        self.agent.assert_not_called()
+
     def server(self):
         # This fixture deliberately implements the Ollama API and its capacity errors.
         self.w.config['local_large_model'] = studio.QWEN_LOCAL_MODEL

@@ -112,6 +112,20 @@ class BrowserWorkflowTests(unittest.TestCase):
         result=json.loads(self.tools.execute('click','Close report'))
         self.assertIn('Original fixture',result['page']);self.assertEqual(result['url'],self.url)
         self.assertEqual(len(self.tools.context.pages),1)
+
+    def test_popup_closing_before_click_acknowledgment_returns_to_opener(self):
+        from playwright.sync_api import ElementHandle, Error
+        self.tools.execute('click', 'Open report')
+        real_click = ElementHandle.click
+        def delayed_acknowledgment(element, **options):
+            real_click(element, **options)
+            if not self.tools.page.is_closed():
+                self.tools.page.wait_for_event('close', timeout=2500)
+            raise Error('Popup closed while acknowledging click')
+        with patch.object(ElementHandle, 'click', delayed_acknowledgment):
+            result = json.loads(self.tools.execute('click', 'Close report'))
+        self.assertEqual(result['url'], self.url)
+        self.assertIn('Original fixture', result['page'])
     def test_new_tab_waits_for_its_initial_response(self):
         report = json.loads(self.tools.execute('click', 'Open delayed report'))
         self.assertEqual(report['url'], self.url + 'report?delayed')

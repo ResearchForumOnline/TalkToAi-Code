@@ -10,7 +10,7 @@ class AgentFocusTests(unittest.TestCase):
     def test_visible_choices_are_stable_and_old_settings_fall_back_to_auto(self):
         self.assertEqual(FOCUS_CHOICES, (
             ('auto', 'Auto'), ('game', 'Games'), ('coding', 'Coding'),
-            ('research', 'Research'), ('writing', 'Writing'), ('shopping', 'Shopping'),
+            ('research', 'Research'), ('quantum', 'Quantum Math'), ('writing', 'Writing'), ('shopping', 'Shopping'),
             ('everyday', 'Everyday'),
         ))
         self.assertEqual(normalize_focus('  CODING '), 'coding')
@@ -36,6 +36,7 @@ class AgentFocusTests(unittest.TestCase):
             'Fix the C++ runtime error.': 'coding',
             'Find primary sources on Godot collision behavior and write a report.': 'research',
             'Compare published studies about eye tracking.': 'research',
+            'Why does the Bell state have two outcomes?': 'quantum',
             'Review sources, compare the evidence, and summarize your findings.': 'research',
             'Review source code for likely errors.': 'coding',
             'Write a short email about the Unity editor.': 'writing',
@@ -109,14 +110,24 @@ class AgentFocusTests(unittest.TestCase):
         for key, check in (
             ('game', 'playtest'), ('coding', 'normal entry point'),
             ('research', 'primary sources'), ('writing', 'intended audience'),
+            ('quantum', 'normalization'),
             ('shopping', 'current total price'),
         ):
             with self.subTest(focus=key):
                 self.assertIn(check, guidance[key])
-        self.assertEqual(len(set(guidance.values())), 6)
+        self.assertEqual(len(set(guidance.values())), 7)
         self.assertEqual(guidance['auto'], '')
         self.assertEqual(guidance['everyday'], '')
         self.assertEqual(focus_guidance('unknown'), '')
+
+    def test_quantum_verifier_keeps_phase_and_rejects_invalid_gates(self):
+        from quantum_math import quantum_reply, simulate
+        amplitudes = simulate(1, [('x', (0,)), ('t', (0,)), ('t', (0,))])
+        self.assertAlmostEqual(amplitudes[1].imag, 1.)
+        self.assertAlmostEqual(amplitudes[1].real, 0.)
+        self.assertIn('distinct qubit indices', quantum_reply('/quantum 2 | cx 0 0'))
+        self.assertIn('at most 64 gates', quantum_reply('/quantum 1' + ' | h 0' * 65))
+        self.assertIsNone(quantum_reply('/quantum-not-a-command'))
 
 
 if __name__ == '__main__':

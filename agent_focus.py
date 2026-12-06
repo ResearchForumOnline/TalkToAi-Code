@@ -10,6 +10,7 @@ FOCUS_CHOICES = (
     ('game', 'Games'),
     ('coding', 'Coding'),
     ('research', 'Research'),
+    ('quantum', 'Quantum Math'),
     ('writing', 'Writing'),
     ('shopping', 'Shopping'),
     ('everyday', 'Everyday'),
@@ -153,6 +154,13 @@ _SHOPPING_EXCLUDED = re.compile(
 )
 
 _GUIDANCE = {
+    'quantum': (
+        'Work as Agent Zero’s quantum and mathematics specialist. Define the state, basis, assumptions, '
+        'and units. Derive the result and independently check normalization, limiting cases, or invariants. '
+        'Use conventional mathematics and distinguish theoretical derivations from measured results. '
+        'For small circuits, explain how the user can verify gate sequences with the local /quantum command. '
+        'Never claim you executed a circuit unless a tool result actually demonstrates it.'
+    ),
     'game': (
         'Work as a game developer. Identify the project engine and the affected scenes, scripts, '
         'and assets from project evidence. Use available engine or asset tools where they fit. '
@@ -220,6 +228,8 @@ def _prompt_focus(prompt: str) -> str:
         return 'game'
     if _CODING_TASK.search(prompt) or (technical_request and _CODE.search(prompt)):
         return 'coding'
+    if re.search(r'\b(?:qubits?|bell states?|quantum circuits?|state[- ]vectors?|density matri(?:x|ces))\b', prompt, re.I):
+        return 'quantum'
     return 'everyday'
 
 

@@ -71,6 +71,7 @@ from activity_bar import create_activity_bar
 from zero_avatar import ZeroAvatar
 from effort import LEVELS as EFFORT_LEVELS, PROFILES as EFFORT_PROFILES, DEFAULT_EFFORT, normalize_effort
 from chat_web import lookup_chat_web
+from quantum_math import quantum_reply
 
 
 def local_model_name(model):
@@ -1990,6 +1991,11 @@ class Studio(QMainWindow):
     def natural_control(self,text):
         normalized=text.strip().lower().rstrip('.!')
         body = request_body(text)
+        if (result := quantum_reply(text)) is not None:
+            self.begin_local_run(text)
+            self.bus.event.emit('app_reply', result)
+            self.bus.event.emit('finished', None)
+            return True
         preview = preview_request(body, self.task.get('artifacts', []))
         if preview:
             self.start_scene_preview(text, *preview)

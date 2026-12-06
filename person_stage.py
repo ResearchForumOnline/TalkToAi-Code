@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QWidget
 
 from neural_video import NeuralVideo, feather
 from person_video import LIBRARY, VideoDeck
-from procedural_person import lip_pose, paint_portrait
+from procedural_person import PortraitMotion, lip_pose, paint_portrait
 from recorded_speech import RecordedSpeech
 
 
@@ -40,6 +40,7 @@ class PersonStage(QWidget):
         self.motion=motion
         self.procedural=False
         self.animation_start=time.monotonic()
+        self.portrait_motion=PortraitMotion()
         self.live_gpu=True
         self.original_speech=True
         art = Path(__file__).resolve().parent/'assets'/'zero-avatar'
@@ -108,6 +109,7 @@ class PersonStage(QWidget):
             self.neural.close()
             self.film.playback(None,time.monotonic())
             self.animation_start=time.monotonic()
+            self.portrait_motion=PortraitMotion()
         self._clock()
         if not enabled:
             if self.original_speech:
@@ -283,7 +285,9 @@ class PersonStage(QWidget):
         if self.procedural:
             p.setRenderHint(QPainter.Antialiasing)
             track = self.track if self.motion and self.phase=='speaking' else None
-            paint_portrait(p, QRectF(self.rect()), seconds=now-self.animation_start, phase=self.phase, mood=self.mood,
+            seconds=now-self.animation_start
+            attitude=self.portrait_motion.sample(seconds,self.phase,self.mood,self.motion)
+            paint_portrait(p, QRectF(self.rect()), seconds=seconds, attitude=attitude,
                            lips=lip_pose(track,now-self.track_start), motion=self.motion)
         else:
             self._paint_video(p,now,w,h)

@@ -83,6 +83,33 @@ class ZeroAvatarTests(unittest.TestCase):
 
 
 class LivePersonTests(unittest.TestCase):
+    def test_zero_does_not_assume_a_callers_location(self):
+        from ai_person import person_prompt
+        prompt = person_prompt()
+        self.assertNotIn('Nottingham', prompt)
+        self.assertIn('Never infer where the caller lives', prompt)
+
+    def test_zero_checks_circuit_phase_without_starting_a_model(self):
+        from ai_person import reply
+        from threading import Event
+        from unittest.mock import Mock, patch
+        say = Mock()
+        with patch('ai_person.installed_choice') as model:
+            reply(Path('.'), [{'role':'user', 'content':'/quantum 1 | h 0 | z 0 | h 0'}], 'auto', Event(), say)
+        model.assert_not_called()
+        self.assertIn('|1⟩: 100.00000%', say.call_args.args[1]['content'])
+
+    def test_procedural_head_and_expression_blend_across_state_changes(self):
+        from procedural_person import PortraitMotion
+        motion = PortraitMotion()
+        start = motion.sample(0., 'ready', 'neutral', True)
+        transition = motion.sample(.03, 'thinking', 'happy', True)
+        self.assertLess(start[0], transition[0])
+        self.assertLess(transition[0], .13)
+        self.assertGreater(transition[4], 0.)
+        self.assertLess(transition[4], 8.)
+        self.assertEqual(motion.sample(.04, 'thinking', 'happy', False)[:5], (0., 0., 0., 0., 8))
+
     def test_call_search_sends_only_the_public_query_and_keeps_links_out_of_speech(self):
         from ai_person import PersonPage
         from unittest.mock import Mock, patch

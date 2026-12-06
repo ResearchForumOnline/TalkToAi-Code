@@ -34,11 +34,34 @@ def lip_pose(track, elapsed):
     return tuple(a + (b - a) * blend for a, b in zip(before, after))
 
 
-def paint_portrait(painter, target, *, seconds, phase, mood, lips, motion):
+class PortraitMotion:
+    def __init__(self):
+        self.last = 0.
+        self.values = (0., 0., 0., 0., 0., 0., 1.)
+
+    def sample(self, seconds, phase, mood, motion):
+        expression = EXPRESSIONS.get(mood, (0, 0, 1))
+        if not motion:
+            self.values = (0., 0., 0., 0., *expression)
+            self.last = seconds
+            return self.values
+        yaw = .11 * math.sin(seconds * .85) + (.13 if phase == 'thinking' else 0.)
+        pitch = .035 * math.sin(seconds * 1.4) + (.06 if phase == 'listening' else 0.)
+        lift = 1.7 * math.sin(seconds * 1.6)
+        gaze = 2 * math.sin(seconds * .7) + (3.5 if phase == 'thinking' else 0.)
+        dt = max(0., min(.1, seconds - self.last))
+        blend = -math.expm1(-9 * dt)
+        target = (yaw, pitch, lift, gaze, *expression)
+        self.values = tuple(a + (b - a) * blend for a, b in zip(self.values, target))
+        self.last = seconds
+        return self.values
+
+
+def paint_portrait(painter, target, *, seconds, attitude, lips, motion):
     """Draw facial layers from the same depth coordinates so they track the head."""
     background = QRadialGradient(target.center(), max(target.width(), target.height()) * .63)
-    background.setColorAt(0, QColor('#203f4d'))
-    background.setColorAt(1, QColor('#0a141c'))
+    background.setColorAt(0, QColor('#34464a'))
+    background.setColorAt(1, QColor('#141d26'))
     painter.fillRect(target, background)
     painter.save()
     scale = min(target.width() / 310, target.height() / 295)
@@ -46,11 +69,7 @@ def paint_portrait(painter, target, *, seconds, phase, mood, lips, motion):
     painter.scale(scale, scale)
     painter.setPen(Qt.NoPen)
 
-    yaw = pitch = lift = 0.
-    if motion:
-        yaw = .14 * math.sin(seconds * .95) + (.16 if phase == 'thinking' else 0.)
-        pitch = .05 * math.sin(seconds * 1.6) + (.07 if phase == 'listening' else 0.)
-        lift = 2.5 * math.sin(seconds * 1.8)
+    yaw, pitch, lift, gaze, smile, brow, openness = attitude
     cos_yaw, sin_yaw = math.cos(yaw), math.sin(yaw)
     cos_pitch, sin_pitch = math.cos(pitch), math.sin(pitch)
 
@@ -66,52 +85,95 @@ def paint_portrait(painter, target, *, seconds, phase, mood, lips, motion):
         painter.setBrush(colour)
         painter.drawPolygon(QPolygonF([point(*vertex) for vertex in vertices]))
 
-    def curve(start, first, second, end, colour, width):
+    def surface(start, *segments):
         path = QPainterPath(point(*start))
-        path.cubicTo(point(*first), point(*second), point(*end))
+        for first, second, end in segments:
+            path.cubicTo(point(*first), point(*second), point(*end))
+        return path
+
+    def draw_surface(brush, path):
+        painter.setBrush(brush)
+        painter.drawPath(path)
+
+    def curve(start, first, second, end, colour, width):
         painter.setPen(QPen(QColor(colour), width, Qt.SolidLine, Qt.RoundCap))
         painter.setBrush(Qt.NoBrush)
-        painter.drawPath(path)
+        painter.drawPath(surface(start, (first, second, end)))
         painter.setPen(Qt.NoPen)
 
     # The jacket stays planted while the head and neck move above it.
-    painter.setBrush(QColor('#284450'))
+    painter.setBrush(QColor('#243540'))
     painter.drawRoundedRect(QRectF(-113, 91, 226, 91), 40, 40)
-    facet(QColor('#5b797d'), (-25, 55, 2), (25, 55, 2), (30, 98, 0), (0, 111, 2), (-30, 98, 0))
-    painter.setBrush(QColor('#366675'))
-    painter.drawRoundedRect(QRectF(-41, 116, 82, 4), 2, 2)
+    neck = QLinearGradient(point(-26, 75, 2), point(30, 100, 2))
+    neck.setColorAt(0, QColor('#ad7562'))
+    neck.setColorAt(1, QColor('#69463f'))
+    draw_surface(neck, surface((-24, 50, 3), ((-24, 80, 3), (-24, 88, 3), (-30, 96, 1)),
+                               ((-19, 116, 0), (19, 116, 0), (30, 96, 1)),
+                               ((24, 88, 3), (24, 80, 3), (24, 50, 3))))
     for side in (-1, 1):
         ear = point(side * 66, -13, 1)
-        painter.setBrush(QColor('#52777b'))
-        painter.drawEllipse(ear, 11, 21)
+        painter.setBrush(QColor('#a16d5e'))
+        painter.drawEllipse(ear, 9, 19)
+        painter.setBrush(QColor('#885346'))
+        painter.drawEllipse(ear, 5, 12)
 
-    skin = QLinearGradient(point(-55, -105, 15), point(55, 64, 10))
-    skin.setColorAt(0, QColor('#bee2d7'))
-    skin.setColorAt(.52, QColor('#87bcb6'))
-    skin.setColorAt(1, QColor('#527e85'))
-    facet(skin, (-58, -86, 5), (-28, -111, 18), (29, -111, 18), (58, -86, 5),
-          (67, -40, 3), (59, 24, 7), (36, 59, 17), (0, 74, 23), (-36, 59, 17),
-          (-59, 24, 7), (-67, -40, 3))
-    facet(QColor('#416672'), (-58, -86, 6), (-28, -111, 19), (29, -111, 19), (58, -86, 6),
-          (63, -66, 7), (34, -82, 29), (-19, -78, 29), (-61, -57, 7))
-    facet(QColor('#6fa6a7'), (67, -39, 4), (50, -11, 24), (39, 48, 23), (59, 24, 8))
-    facet(QColor('#acd4ca'), (-66, -39, 4), (-44, -13, 24), (-25, 22, 31), (-59, 24, 8))
-    facet(QColor('#6c9e9e'), (0, -40, 31), (10, 12, 41), (0, 18, 45), (-10, 12, 41))
+    face = surface((0, -112, 17), ((43, -112, 12), (67, -88, 3), (67, -42, 3)),
+                   ((68, 9, 3), (57, 49, 12), (29, 65, 21)),
+                   ((12, 76, 24), (-12, 76, 24), (-29, 65, 21)),
+                   ((-57, 49, 12), (-68, 9, 3), (-67, -42, 3)),
+                   ((-67, -88, 3), (-43, -112, 12), (0, -112, 17)))
+    skin = QLinearGradient(point(-58, -83, 15), point(57, 70, 10))
+    skin.setColorAt(0, QColor('#f4c9a9'))
+    skin.setColorAt(.48, QColor('#d6a084'))
+    skin.setColorAt(1, QColor('#98675a'))
+    draw_surface(skin, face)
+    painter.save()
+    painter.setClipPath(face, Qt.IntersectClip)
+    for x, y, radius, colour in ((-34, 5, 32, QColor(255, 208, 165, 120)),
+                                 (40, 8, 35, QColor(137, 65, 62, 95)),
+                                 (0, 60, 28, QColor(110, 61, 54, 110))):
+        light = QRadialGradient(point(x, y, 20), radius)
+        light.setColorAt(0, colour)
+        light.setColorAt(1, QColor(colour.red(), colour.green(), colour.blue(), 0))
+        draw_surface(light, face)
+    painter.restore()
+    hair = QLinearGradient(point(-36, -118, 20), point(36, -60, 23))
+    hair.setColorAt(0, QColor('#51433c'))
+    hair.setColorAt(1, QColor('#261e20'))
+    draw_surface(hair, surface((-67, -45, 4), ((-76, -92, 7), (-39, -119, 19), (-3, -118, 26)),
+                               ((42, -122, 19), (75, -94, 9), (66, -47, 5)),
+                               ((55, -61, 18), (42, -81, 27), (24, -85, 29)),
+                               ((-5, -73, 32), (-40, -84, 22), (-67, -45, 4))))
+    nose = QLinearGradient(point(-11, -36, 33), point(13, 12, 40))
+    nose.setColorAt(0, QColor(245, 198, 170, 0))
+    nose.setColorAt(.65, QColor(245, 195, 161, 190))
+    nose.setColorAt(1, QColor(133, 77, 66, 190))
+    draw_surface(nose, surface((0, -39, 33), ((2, -17, 35), (8, -5, 41), (11, 11, 40)),
+                               ((6, 18, 43), (-6, 18, 43), (-11, 11, 40)),
+                               ((-8, -5, 41), (-2, -17, 35), (0, -39, 33))))
 
-    smile, brow, openness = EXPRESSIONS.get(mood, (0, 0, 1))
     if motion:
-        blink = max(0., 1 - abs(seconds % 4.3 - 3.8) / .13)
+        blink = max(0., 1 - abs(seconds % 4.7 - 4.1) / .15)
         openness *= 1 - .94 * blink
     for side in (-1, 1):
-        eye = point(side * 29, -30, 29)
-        painter.setBrush(QColor('#244047'))
-        painter.drawEllipse(eye, 14, max(1., 7 * openness))
-        if openness > .21:
-            painter.setBrush(QColor('#c5fff0'))
-            gaze = point(side * 29 + (4 if phase == 'thinking' else 0), -31, 30)
-            painter.drawEllipse(gaze, 3.8, min(5., 6 * openness))
+        center = side * 29
+        left, right = (center - 13, -30, 27), (center + 13, -30, 27)
+        lid = max(.55, 7 * openness)
+        eye = surface(left, ((center - 7, -31 - lid, 31), (center + 7, -31 - lid, 31), right),
+                      ((center + 6, -29 + lid * .65, 31), (center - 6, -29 + lid * .65, 31), left))
+        draw_surface(QColor('#f2e6d9'), eye)
+        painter.save()
+        painter.setClipPath(eye, Qt.IntersectClip)
+        pupil = point(center + gaze, -30, 31)
+        for colour, radius in (('#58666b', 6), ('#22282a', 3.1)):
+            painter.setBrush(QColor(colour))
+            painter.drawEllipse(pupil, radius, radius)
+        painter.setBrush(QColor('#fff7e7'))
+        painter.drawEllipse(pupil + QPointF(-1.8, -2.1), 1.1, 1.1)
+        painter.restore()
+        curve(left, (center - 7, -31 - lid, 31), (center + 7, -31 - lid, 31), right, '#583f38', 1.5)
         curve((side * 14, -47 + brow * .55, 30), (side * 23, -53, 30),
-              (side * 34, -53, 27), (side * 44, -46 - brow * .65, 23), '#31575d', 3)
+              (side * 34, -53, 27), (side * 44, -46 - brow * .65, 23), '#614737', 3)
 
     width, opening, teeth = lips
     half = 22 * width
@@ -120,12 +182,15 @@ def paint_portrait(painter, target, *, seconds, phase, mood, lips, motion):
     mouth = QPainterPath(point(-half, corner, 27))
     mouth.cubicTo(point(-half * .45, top, 35), point(half * .45, top, 35), point(half, corner, 27))
     mouth.cubicTo(point(half * .55, bottom, 35), point(-half * .55, bottom, 35), point(-half, corner, 27))
-    painter.setBrush(QColor('#233d43'))
-    painter.drawPath(mouth)
+    draw_surface(QColor('#4d292b'), mouth)
     if teeth > .12 and opening > .08:
         painter.save()
         painter.setClipPath(mouth, Qt.IntersectClip)
-        facet(QColor('#e1f1e9'), (-half, top - 2, 32), (half, top - 2, 32),
+        facet(QColor('#e9dbca'), (-half, top - 2, 32), (half, top - 2, 32),
               (half, top + 3 + 5 * teeth, 33), (-half, top + 3 + 5 * teeth, 33))
         painter.restore()
+    curve((-half, corner, 27), (-half * .45, top, 35), (half * .45, top, 35), (half, corner, 27),
+          '#91574d', 2.1)
+    curve((half, corner, 27), (half * .55, bottom, 35), (-half * .55, bottom, 35), (-half, corner, 27),
+          '#b77765', 2.6)
     painter.restore()

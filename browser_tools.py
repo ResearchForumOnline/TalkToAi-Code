@@ -500,7 +500,16 @@ class BrowserTools:
             try:
                 if action=='press':page.keyboard.press(target)
                 elif action=='fill':element.fill(value,timeout=2500)
-                else:element.click(timeout=2500)
+                else:
+                    opener = page.opener()
+                    try:
+                        element.click(timeout=2500)
+                    except PlaywrightError:
+                        # A popup can close itself before Playwright reports the click.
+                        # Observe its surviving opener without repeating any input.
+                        if not page.is_closed() or opener not in self._pages():
+                            raise
+                        self.page = opener
                 if not page.is_closed() and not self.cancel.is_set():
                     page.wait_for_timeout(60)
                 # First responses can arrive in different orders. Wait for outstanding

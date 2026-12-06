@@ -15,6 +15,7 @@ from chat_intent import chat_web_query, media_request, requests_new_blender_scen
 from chat_web import lookup_chat_web, public_source_url
 from model_library import DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL
 from qwen4_runtime import QWEN4_LABEL, QWEN4_MODEL
+from quantum_math import quantum_reply
 from person_stage import MOODS, PersonStage
 from person_video import GESTURES, actions_for, import_clip, imported
 from session_store import atomic_write
@@ -153,7 +154,14 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
     from agent_core import stream_chat
     from conversation import conversational_reply
     from routing import LOCAL_PORT, ensure_local_model
+    from agent_focus import resolve_focus
     question=history[-1]['content']
+    if stop.is_set():
+        return
+    local_result = quantum_reply(question)
+    if local_result is not None:
+        emit('message', {'role': 'assistant', 'content': local_result})
+        return
     query = chat_web_query(re.sub(r'^\s*(?:(?:hi|hey|hello)\s+)?zero\b[\s,:!–—-]+', '', question, flags=re.I))
     previous=next((m['content'] for m in reversed(history[:-1]) if m.get('role')=='user'),'')
     if not query and previous and re.search(r'\bwhat (?:I|I had) just asked(?: about)?[?.!\s]*$|\bwhat did I (?:just|last) ask(?: (?:you|about)){0,2}[?.!\s]*$',question,re.I):
@@ -203,13 +211,14 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
     performance = {'num_ctx':8192, 'resident_context':resident.get('context_length'), 'show_sources_separately':True,
                    'show_thinking':False, 'effort':'balanced'}
     prompt=person_prompt()+'\n'+performance_note
+    focus='quantum' if resolve_focus('auto', question)=='quantum' else None
     guard=_EchoGuard(question,emit)
-    conversational_reply(url,model,history,stop,guard,performance,stream,system_prompt=prompt)
+    conversational_reply(url,model,history,stop,guard,performance,stream,focus=focus,system_prompt=prompt)
     if guard.echo and not stop.is_set():
         emit('status','Trying your question again…')
         retry=_EchoGuard(question,emit)
         conversational_reply(url,model,history,stop,retry,performance,stream,
-                             system_prompt=prompt+' Answer the latest request in your own words. Your previous attempt only repeated it.')
+                             focus=focus,system_prompt=prompt+' Answer the latest request in your own words. Your previous attempt only repeated it.')
         if retry.echo and not stop.is_set():
             raise ValueError('The model repeated the question twice. Rephrase it or select another local model.')
 
