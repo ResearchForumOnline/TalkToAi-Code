@@ -99,6 +99,48 @@ class LivePersonTests(unittest.TestCase):
         model.assert_not_called()
         self.assertIn('|1⟩: 100.00000%', say.call_args.args[1]['content'])
 
+    def test_zero_greets_locally_even_with_saved_location_history(self):
+        from ai_person import reply
+        from threading import Event
+        from unittest.mock import Mock, patch
+
+        history = [
+            {'role': 'user', 'content': 'I once visited Nottingham.'},
+            {'role': 'assistant', 'content': 'How is Nottingham?'},
+            {'role': 'user', 'content': 'Hey Zero, how’s it going?'},
+        ]
+        say = Mock()
+        with patch('ai_person.installed_choice') as model:
+            reply(Path('.'), history, 'auto', Event(), say)
+            model.assert_not_called()
+        say.assert_called_once_with('message', {'role': 'assistant', 'content': 'Hi! How can I help?'})
+
+    def test_zero_can_explain_call_web_search_without_a_model(self):
+        from ai_person import reply
+        from threading import Event
+        from unittest.mock import Mock, patch
+
+        say = Mock()
+        with patch('ai_person.installed_choice') as model, patch('ai_person.lookup_chat_web') as lookup:
+            reply(Path('.'), [{'role': 'user', 'content': 'Zero, can you search the web?'}], 'auto', Event(), say)
+        model.assert_not_called()
+        lookup.assert_not_called()
+        self.assertIn('AI person in TalkToAi Code', say.call_args.args[1]['content'])
+        self.assertIn('show the sources', say.call_args.args[1]['content'])
+
+    def test_zero_reports_an_unavailable_search_without_inventing_sources(self):
+        from ai_person import reply
+        from threading import Event
+        from unittest.mock import Mock, patch
+
+        say = Mock()
+        with patch('ai_person.lookup_chat_web', side_effect=OSError('lookup offline')), \
+                patch('ai_person.installed_choice') as model:
+            reply(Path('.'), [{'role': 'user', 'content': 'Search the web for Python releases'}], 'auto', Event(), say)
+        model.assert_not_called()
+        self.assertEqual([call.args[0] for call in say.call_args_list], ['status', 'message'])
+        self.assertIn('couldn’t verify', say.call_args.args[1]['content'])
+
     def test_procedural_head_and_expression_blend_across_state_changes(self):
         from procedural_person import PortraitMotion
         motion = PortraitMotion()
@@ -376,7 +418,7 @@ class LivePersonTests(unittest.TestCase):
             previous.write_bytes(b'previous')
             (previous.parent.parent/'clips.json').write_text(json.dumps({'wave':old_name}))
             clip=import_clip(state,'one',LIBRARY/'one.mp4')
-            self.assertEqual(clip.parent,root/'selected'/'person-clips')
+            self.assertEqual(clip.parent,(root/'selected'/'person-clips').resolve())
             self.assertEqual(imported(state),{'wave':previous,'one':clip})
             media.write_text(json.dumps({'directory':str(root/'new-drive')}))
             self.assertEqual(imported(state)['one'],clip)

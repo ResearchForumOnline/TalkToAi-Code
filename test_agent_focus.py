@@ -129,6 +129,44 @@ class AgentFocusTests(unittest.TestCase):
         self.assertIn('at most 64 gates', quantum_reply('/quantum 1' + ' | h 0' * 65))
         self.assertIsNone(quantum_reply('/quantum-not-a-command'))
 
+    def test_quantum_verifier_checks_rotation_phase_and_entanglement(self):
+        from quantum_math import quantum_reply
+
+        bell = quantum_reply('/quantum bell | expect 00=1/2 11=0.5')
+        self.assertIn('q0 · P(1) 50.0000% · ⟨Z⟩ 0.000000 · purity 0.500000', bell)
+        self.assertIn('Expected probabilities match', bell)
+        ghz = quantum_reply('Zero, simulate a 3-qubit GHZ circuit.')
+        self.assertIn('|000⟩: 50.00000%', ghz)
+        self.assertIn('|111⟩: 50.00000%', ghz)
+
+        for gates, outcome in (
+            ('h 0 | rz 0 pi | h 0', '1'),
+            ('rx 0 π | ry 0 pi', '0'),
+            ('h 0 | x 1 | cp 1 0 pi | h 0 | swap 0 1', '11'),
+            ('x 0 | x 1 | ccx 0 1 2 | swap 0 2', '111'),
+            ('x 0 | swap 0 2', '100'),
+        ):
+            with self.subTest(gates=gates):
+                reply = quantum_reply(f'/quantum {len(outcome)} | {gates}')
+                self.assertIn(f'|{outcome}⟩: 100.00000%', reply)
+                self.assertIn('purity 1.000000', reply)
+
+    def test_quantum_verifier_reports_unexpected_outcomes_and_invalid_claims(self):
+        from quantum_math import quantum_reply
+
+        self.assertIn('Expected probabilities differ', quantum_reply('/quantum bell | expect 00=1'))
+        for circuit, error in (
+            ('2 | rz 1 pi/0', 'finite angle'),
+            ('1 | ry 0 nan', 'finite angle'),
+            ('2 | ccx 0 0 1', 'distinct qubit indices'),
+            ('2 | expect 0=1', '2-bit label'),
+            ('1 | expect 0=1/2', 'must add up to 1'),
+            ('1 | expect 0=1/2 0=1/2', 'appears more than once'),
+            ('1 | expect 0=1e99999999', 'decimals or fractions'),
+        ):
+            with self.subTest(circuit=circuit):
+                self.assertIn(error, quantum_reply('/quantum ' + circuit))
+
 
 if __name__ == '__main__':
     unittest.main()

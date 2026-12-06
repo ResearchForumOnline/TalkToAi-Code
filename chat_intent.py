@@ -8,6 +8,22 @@ from remote_intent import requests_remote_work
 from task_navigation import public_current_query, public_freshness_request, public_search_allowed
 
 
+_HOW_ARE_YOU = r"(?:how are you(?: doing)?|how(?:'s| is) it going)"
+_NEUTRAL_GREETING = re.compile(
+    rf"(?:(?:hi|hey|hello|good (?:morning|afternoon|evening))(?:[ ,]+(?:there|(?:agent )?zero))?"
+    rf"(?:[,.!? ]+{_HOW_ARE_YOU})?|(?:(?:agent )?zero[, ]+)?{_HOW_ARE_YOU})[.!?]*",
+    re.I,
+)
+
+
+def neutral_greeting(text):
+    """Reply to a standalone greeting without consulting saved conversation or a model."""
+    normalized = ' '.join(text.replace('’', "'").split())
+    if _NEUTRAL_GREETING.fullmatch(normalized):
+        return 'Hi! How can I help?'
+    return None
+
+
 _PREFIX = re.compile(
     r"^(?:(?:hi|hello|hey|sir|talktoai|agent zero|please)[ ,!:.]+|"
     r"(?:can|could|would|will) you\s+|i (?:want|need|would like) you to\s+|"

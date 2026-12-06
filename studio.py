@@ -65,7 +65,7 @@ from conversation_export import format_conversation, save_conversation
 from project_templates import create_project_template
 from model_storage import clean_stale_partials
 
-from chat_intent import chat_requests_tools, chat_web_query, media_request, request_body, scene_creation_brief
+from chat_intent import chat_requests_tools, chat_web_query, media_request, neutral_greeting, request_body, scene_creation_brief
 from chat_intent import scene_location_question, scene_revision_request
 from activity_bar import create_activity_bar
 from zero_avatar import ZeroAvatar
@@ -78,6 +78,15 @@ def local_model_name(model):
     names={DEFAULT_LOCAL_MODEL.casefold():'OpenZero 1.7B', QWEN_LOCAL_MODEL.casefold():'Qwen3.6 35B A3B',
            QWEN4_MODEL:QWEN4_LABEL}
     return names.get(str(model).casefold(),model)
+
+
+WORKSPACE_IDS = ('chat', 'code', 'quantum')
+
+
+def task_workspace(task):
+    kind = task.get('kind', 'code')
+    # Quantum uses Chat's tools and session format with a separate history list.
+    return 'quantum' if kind == 'chat' and task.get('workspace') == 'quantum' else kind
 
 
 def conversation_prose(content):
@@ -302,8 +311,8 @@ class Studio(QMainWindow):
                 if job.get('state')=='running':job['state']='interrupted';job['note']='Previous app session; no current process attached.'
         self.task = None
         previous = self.config.get('last_workspace')
-        self.workspace = previous if previous in ('chat','code') else next(
-            (t.get('kind','code') for t in self.tasks if not t.get('archived')), 'chat')
+        self.workspace = previous if previous in WORKSPACE_IDS else next(
+            (task_workspace(t) for t in self.tasks if not t.get('archived')), 'chat')
         self.build()
         if self.config.get('preferred_route') in MODEL_ROUTES[:self.route.count()]:
             self.route.setCurrentIndex(MODEL_ROUTES.index(self.config['preferred_route']))
@@ -400,9 +409,12 @@ class Studio(QMainWindow):
         spaces=QHBoxLayout()
         self.chat_space=self.button('◉  Chat',lambda:self.switch_workspace('chat'),spaces)
         self.code_space=self.button('⌘  Code',lambda:self.switch_workspace('code'),spaces)
-        for button in (self.chat_space,self.code_space):
+        side.addLayout(spaces)
+        self.quantum_space=self.button('∿  Quantum Zero',lambda:self.switch_workspace('quantum'),side)
+        self.quantum_space.setToolTip('Open the quantum math workspace and its conversations.')
+        for button in (self.chat_space,self.code_space,self.quantum_space):
             button.setObjectName('workspace');button.setCheckable(True)
-        self.code_space.setChecked(True);side.addLayout(spaces)
+        self.code_space.setChecked(True)
         self.person_button = self.button('☎  AI Person · Zero', self.open_person, side)
         self.person_button.setToolTip('Call Zero locally with voice, live facial expressions and a saved conversation.')
         self.new_button = self.button('+  New code task', self.new_task, side)
@@ -467,6 +479,19 @@ class Studio(QMainWindow):
         self.skynet_button=self.button('⚡ Skynet Mode',self.start_skynet,shortcuts)
         self.skynet_button.setToolTip('Automatically inspect the project, improve a separate copy in 64-cycle passes, then use three local Super Agents to review security, performance and architecture. Review the report and diff before applying the candidate.')
         chat.addWidget(self.code_actions)
+        self.quantum_actions = QWidget()
+        circuit_actions = QHBoxLayout(self.quantum_actions)
+        circuit_actions.setContentsMargins(0, 0, 0, 0)
+        for label, draft in (
+                ('Bell check', '/quantum bell | expect 00=1/2 11=1/2'),
+                ('GHZ circuit', '/quantum ghz 3'),
+                ('Rotation demo', '/quantum 1 | ry 0 pi/2'),
+                ('Circuit help', '/quantum')):
+            button = self.button(label, lambda checked=False, text=draft: self.fill_chat_draft(text), circuit_actions)
+            button.setToolTip('Fill the message with an editable example.')
+        circuit_actions.addStretch()
+        self.quantum_actions.hide()
+        chat.addWidget(self.quantum_actions)
         self.model_setup=QFrame()
         model_setup_row=QHBoxLayout(self.model_setup)
         model_setup_row.setContentsMargins(0,0,0,0)
@@ -502,9 +527,9 @@ class Studio(QMainWindow):
         self.media_card.hide();chat.addWidget(self.media_card)
         self.chat_welcome=QWidget();welcome=QVBoxLayout(self.chat_welcome)
         welcome.setContentsMargins(18,12,18,12);welcome.setSpacing(16);welcome.addStretch()
-        greeting=QLabel('What’s on your mind?');greeting.setAlignment(Qt.AlignCenter)
-        greeting.setStyleSheet('font-size:32px; font-weight:600; color:#e8f5f1;')
-        welcome.addWidget(greeting)
+        self.chat_greeting=QLabel('What’s on your mind?');self.chat_greeting.setAlignment(Qt.AlignCenter)
+        self.chat_greeting.setStyleSheet('font-size:32px; font-weight:600; color:#e8f5f1;')
+        welcome.addWidget(self.chat_greeting)
         ideas=QHBoxLayout();ideas.addStretch()
         for label,draft in [('Explain something','Explain how '),('Help me write','Help me write '),('Search the web','Search the web for '),('Create an image','Create an image of ')]:
             self.button(label,lambda checked=False,text=draft:self.fill_chat_draft(text),ideas)
@@ -1009,7 +1034,7 @@ class Studio(QMainWindow):
         self.refresh_tasks()
 
     def switch_workspace(self, kind):
-        if self.busy or kind not in ('chat','code'):return
+        if self.busy or kind not in WORKSPACE_IDS:return
         if self.task:self.task['draft']=self.prompt.toPlainText()
         self.workspace=kind
         self.config['last_workspace']=kind
@@ -1020,7 +1045,7 @@ class Studio(QMainWindow):
         else:self.new_task()
 
     def new_in_workspace(self, kind):
-        had_tasks=any(t.get('kind','code')==kind and not t.get('archived') for t in self.tasks)
+        had_tasks=any(task_workspace(t)==kind and not t.get('archived') for t in self.tasks)
         self.switch_workspace(kind)
         if had_tasks:self.new_task()
 
@@ -1156,7 +1181,7 @@ class Studio(QMainWindow):
 
     def make_chat_menu(self):
         menu=QMenu(self)
-        for title,callback in [('Rename',self.rename_task),('Unpin' if self.task.get('pinned') else 'Pin to top',self.toggle_pin_task),('Move to Code' if self.task.get('kind')=='chat' else 'Move to Chat',self.move_task_workspace),('Branch conversation',self.fork_task),('Restore from archive' if self.task.get('archived') else 'Archive conversation',self.toggle_archive_task),('Reuse last prompt',self.reuse_last_prompt),('Copy last reply',self.copy_last_reply),('Copy conversation',self.copy_conversation),('Export conversation',self.export_conversation),('Find in conversation · Ctrl+F',self.find_in_chat),('Export task report',self.export_task)]:
+        for title,callback in [('Rename',self.rename_task),('Unpin' if self.task.get('pinned') else 'Pin to top',self.toggle_pin_task),('Move to Code' if self.workspace=='chat' else 'Move to Chat',self.move_task_workspace),('Branch conversation',self.fork_task),('Restore from archive' if self.task.get('archived') else 'Archive conversation',self.toggle_archive_task),('Reuse last prompt',self.reuse_last_prompt),('Copy last reply',self.copy_last_reply),('Copy conversation',self.copy_conversation),('Export conversation',self.export_conversation),('Find in conversation · Ctrl+F',self.find_in_chat),('Export task report',self.export_task)]:
             action=menu.addAction(title,callback)
             if self.busy and callback!=self.find_in_chat:action.setEnabled(False)
         return menu
@@ -1198,9 +1223,12 @@ class Studio(QMainWindow):
     def move_task_workspace(self):
         if self.busy or not self.task:return
         self.save_draft()
-        self.task['kind']='code' if self.task.get('kind')=='chat' else 'chat'
-        target=self.task['kind'];self.persist();self.switch_workspace(target)
-        self.select_task_by_id(self.task['id'])
+        task = self.task
+        target = 'code' if task_workspace(task)=='chat' else 'chat'
+        task['kind'] = target
+        task.pop('workspace', None)
+        self.persist();self.switch_workspace(target)
+        self.select_task_by_id(task['id'])
         self.status.setText('Conversation moved to '+target.title())
 
     def select_task_by_id(self, task_id):
@@ -1230,6 +1258,7 @@ class Studio(QMainWindow):
         actions += [('Open example game · Score Arena',lambda:self.quick_command('open score arena'))]
         actions += [('Project workbench · playbooks and experiments',self.project_workbench)]
         actions += [('Local tools · no AI required',self.local_tools)]
+        actions.append(('New Quantum Zero chat',lambda:self.new_in_workspace('quantum')))
         actions += [('Continue unfinished work',self.continue_task),('Managed process jobs',lambda:self.right.setCurrentIndex(self.jobs_tab)),('Add project output to Evidence',self.add_output)]
         actions.append(('Integrations and MCP plugins',self.integrations_dialog))
         actions.append(('Game assets',self.game_assets_dialog))
@@ -1248,7 +1277,7 @@ class Studio(QMainWindow):
         self.task_list.blockSignals(True); self.task_list.clear()
         ordered = sorted(enumerate(self.tasks), key=lambda pair: (not pair[1].get('pinned', False), pair[0]))
         for _, task in ordered:
-            if task.get('kind','code')!=self.workspace:continue
+            if task_workspace(task)!=self.workspace:continue
             view=self.task_view.currentIndex()
             if view==0 and task.get('archived'):continue
             if view==1 and not task.get('archived'):continue
@@ -1265,7 +1294,10 @@ class Studio(QMainWindow):
         if self.busy: return
         self.task_search.clear();self.task_view.setCurrentIndex(0)
         folder = project or (self.task['project'] if self.task else self.config['project'])
-        task={'id':uuid.uuid4().hex,'title':'New chat' if self.workspace=='chat' else 'New task','project':str(folder),'messages':[],'changes':[],'pinned':False,'archived':False,'kind':self.workspace,'keep_going':bool(self.config.get('keep_going',True))}
+        kind = 'code' if self.workspace == 'code' else 'chat'
+        task={'id':uuid.uuid4().hex,'title':'New chat' if kind=='chat' else 'New task','project':str(folder),'messages':[],'changes':[],'pinned':False,'archived':False,'kind':kind,'keep_going':bool(self.config.get('keep_going',True))}
+        if self.workspace == 'quantum':
+            task.update(workspace='quantum', agent_focus='quantum')
         self.tasks.insert(0,task); self.refresh_tasks(); self.select_task_by_id(task['id']); self.persist()
 
     def select_task(self,row):
@@ -1278,7 +1310,8 @@ class Studio(QMainWindow):
         if not self.task:return
         kind=self.task.get('kind','code')
         is_chat=kind=='chat'
-        preference = self.saved_focus_key(self.task.get('agent_focus'))
+        is_quantum = task_workspace(self.task) == 'quantum'
+        preference = self.saved_focus_key(self.task.get('agent_focus', 'quantum' if is_quantum else 'auto'))
         self.task['agent_focus'] = preference
         with QSignalBlocker(self.agent_focus):
             self.agent_focus.setCurrentIndex(self.agent_focus.findData(preference))
@@ -1287,9 +1320,11 @@ class Studio(QMainWindow):
         if self.voice_task_id and self.voice_task_id != task_id:
             self.voice_task_id = None
             self.voice.stop('')
-        self.chat_space.setChecked(is_chat);self.code_space.setChecked(not is_chat)
-        self.new_button.setText('+  New chat' if is_chat else '+  New code task')
-        self.space_label.setText('CHATS' if is_chat else 'CODE CONVERSATIONS')
+        self.chat_space.setChecked(is_chat and not is_quantum);self.code_space.setChecked(not is_chat)
+        self.quantum_space.setChecked(is_quantum)
+        self.new_button.setText('+  New quantum chat' if is_quantum else '+  New chat' if is_chat else '+  New code task')
+        self.space_label.setText('QUANTUM CHATS' if is_quantum else 'CHATS' if is_chat else 'CODE CONVERSATIONS')
+        self.chat_greeting.setText('Quantum Zero' if is_quantum else 'What’s on your mind?')
         self.task_search.setPlaceholderText('Search chats…' if is_chat else 'Search chats & projects…')
         for widget in (self.access_label,self.connections_button,
                        self.gmail_button,self.mail_status_label,self.connection_label,self.health_label,self.reconnect_button,
@@ -1303,10 +1338,12 @@ class Studio(QMainWindow):
         self.compose_hint.setText('Enter to send  ·  Shift+Enter for a new line' if is_chat else 'Enter to send  ·  Shift+Enter for a new line  ·  Drag files onto the message  ·  Ctrl+O to open a project')
         self.keep_going.blockSignals(True);self.keep_going.setChecked(bool(self.task.setdefault('keep_going',self.config.get('keep_going',True))));self.keep_going.blockSignals(False);self.keep_going.setVisible(kind=='code');self.work_duration.setVisible(kind=='code')
         self.mode.setCurrentText('Plan' if self.config.get('approval_policy')=='plan' else 'Act')
-        self.prompt.setPlaceholderText('Message TalkToAi…' if is_chat else f'Ask {AGENT_NAME} to find your game and fix its menu…')
+        self.prompt.setPlaceholderText('Ask Quantum Zero…' if is_quantum else 'Message TalkToAi…' if is_chat
+                                       else f'Ask {AGENT_NAME} to find your game and fix its menu…')
         self.prompt.setFixedHeight(76 if is_chat else 104)
         self.right.setVisible(kind=='code')
         self.code_actions.setVisible(kind=='code')
+        self.quantum_actions.setVisible(is_quantum)
         self.partial=''; self.current_file=None; self.editor.clear(); self.output.clear()
         self.prompt.setPlainText(self.task.get('draft',''))
         self.task.setdefault('artifacts',[]);self.task.setdefault('activity',[]);self.refresh_artifacts()
@@ -1991,9 +2028,12 @@ class Studio(QMainWindow):
     def natural_control(self,text):
         normalized=text.strip().lower().rstrip('.!')
         body = request_body(text)
-        if (result := quantum_reply(text)) is not None:
+        result = quantum_reply(text)
+        if result is None and not self.task.get('pending_question'):
+            result = neutral_greeting(text)
+        if result is not None:
             self.begin_local_run(text)
-            self.bus.event.emit('app_reply', result)
+            self.bus.event.emit('message', {'role': 'assistant', 'source': 'local', 'content': result})
             self.bus.event.emit('finished', None)
             return True
         preview = preview_request(body, self.task.get('artifacts', []))
@@ -2885,7 +2925,7 @@ class Studio(QMainWindow):
         steer=busy and self.execution_kind!='conversation'
         self.prompt.setEnabled(True);self.send_button.setEnabled(not busy or steer);self.send_button.setText('✦  Steer' if steer else '↑  Send')
         self.stop.setVisible(busy or self.workspace=='code')
-        self.retry_button.setVisible(not busy and self.workspace=='chat' and self.retry_index() is not None)
+        self.retry_button.setVisible(not busy and self.workspace!='code' and self.retry_index() is not None)
         self.stop.setEnabled(busy)
         if self.tray:self.tray.setToolTip('TalkToAi Code — '+('working in background' if busy else 'ready'))
 

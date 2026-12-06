@@ -11,7 +11,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QSplitter, QTextBrowser, QVBoxLayout, QWidget, QFileDialog, QInputDialog, QMenu, QToolButton)
 from live_voice import LiveVoice
-from chat_intent import chat_web_query, media_request, requests_new_blender_scene
+from chat_intent import chat_web_query, media_request, neutral_greeting, requests_new_blender_scene
 from chat_web import lookup_chat_web, public_source_url
 from model_library import DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL
 from qwen4_runtime import QWEN4_LABEL, QWEN4_MODEL
@@ -23,6 +23,15 @@ from voice_call_bar import CallBar
 
 
 AGENT_PROFILE = Path(__file__).resolve().parent/'assets'/'zero-avatar'/'agent.json'
+_ZERO_ADDRESS = re.compile(r'^\s*(?:(?:hi|hey|hello)\s+)?(?:agent )?zero\b[\s,:!–—-]+', re.I)
+_PERSON_CAPABILITIES = re.compile(
+    r"(?:(?:who|what) are you|what(?:'s| is) your name|what can you do|"
+    r"(?:can you|are you able to) (?:search|browse) the (?:web|internet)|"
+    r"do you have (?:web|internet) access)[.!?]*", re.I,
+)
+_PERSON_INTRO = ('I’m Zero, the AI person in TalkToAi Code. You can talk to me or type a message. '
+                 'Ask me to search the web for a public topic and I’ll show the sources in the conversation. '
+                 'I can also check small quantum circuits locally.')
 
 def person_prompt():
     profile = json.loads(AGENT_PROFILE.read_text(encoding='utf-8'))
@@ -151,18 +160,21 @@ class _EchoGuard:
 
 def reply(state, history, choice, stop, emit, *, native_profile=None, native_ready=False, performance_note='',
           browser_name='auto', search_engine='auto'):
+    question=history[-1]['content']
+    if stop.is_set():
+        return
+    body = _ZERO_ADDRESS.sub('', question).strip()
+    local_result = neutral_greeting(question) or quantum_reply(question)
+    if not local_result and _PERSON_CAPABILITIES.fullmatch(body.replace('’', "'")):
+        local_result = _PERSON_INTRO
+    if local_result is not None:
+        emit('message', {'role': 'assistant', 'content': local_result})
+        return
     from agent_core import stream_chat
     from conversation import conversational_reply
     from routing import LOCAL_PORT, ensure_local_model
     from agent_focus import resolve_focus
-    question=history[-1]['content']
-    if stop.is_set():
-        return
-    local_result = quantum_reply(question)
-    if local_result is not None:
-        emit('message', {'role': 'assistant', 'content': local_result})
-        return
-    query = chat_web_query(re.sub(r'^\s*(?:(?:hi|hey|hello)\s+)?zero\b[\s,:!–—-]+', '', question, flags=re.I))
+    query = chat_web_query(body)
     previous=next((m['content'] for m in reversed(history[:-1]) if m.get('role')=='user'),'')
     if not query and previous and re.search(r'\bwhat (?:I|I had) just asked(?: about)?[?.!\s]*$|\bwhat did I (?:just|last) ask(?: (?:you|about)){0,2}[?.!\s]*$',question,re.I):
         if not stop.is_set():
@@ -176,9 +188,11 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
             evidence = lookup_chat_web(query, stop, state, browser_name=browser_name, search_engine=search_engine)
         except InterruptedError:
             return
+        except (OSError, ValueError, RuntimeError):
+            evidence = None
         if stop.is_set():
             return
-        if not evidence['sources']:
+        if not evidence or not evidence['sources']:
             emit('message', {'role': 'assistant', 'content':
                 'I couldn’t verify any public sources. Try a more specific search, or check your connection and web search settings.'})
             return

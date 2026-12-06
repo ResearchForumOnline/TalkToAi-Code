@@ -61,6 +61,18 @@ class ChatUITests(unittest.TestCase):
         self.local.assert_not_called()
         self.agent.assert_not_called()
 
+    def test_standalone_greeting_bypasses_personal_history_and_model(self):
+        self.w.task['messages'].extend([
+            {'role': 'user', 'content': 'I visited Nottingham on holiday.'},
+            {'role': 'assistant', 'content': 'Welcome back to Nottingham.'},
+        ])
+        with patch('studio.run_conversation') as model:
+            self.submit('Hello, Zero! How are you?')
+            model.assert_not_called()
+        self.assertEqual(self.w.task['messages'][-1]['content'], 'Hi! How can I help?')
+        self.local.assert_not_called()
+        self.agent.assert_not_called()
+
     def server(self):
         # This fixture deliberately implements the Ollama API and its capacity errors.
         self.w.config['local_large_model'] = studio.QWEN_LOCAL_MODEL
@@ -269,7 +281,7 @@ class ChatUITests(unittest.TestCase):
         w = self.w
         _, requests, received, release = self.server()
         w.route.setCurrentIndex(3)
-        self.submit('Hello')
+        self.submit('Help me plan tomorrow.')
         self.wait_for(lambda: received.is_set() and w.run_phase=='Waiting for reply')
         w.started_at -= 20
         w.tick()

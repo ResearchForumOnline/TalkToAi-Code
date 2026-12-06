@@ -71,9 +71,9 @@ def import_clip(state, role, source):
     if not 0<source.stat().st_size<=512*1024**2:
         raise ValueError('Choose a nonempty clip up to 512 MB.')
     from media_setup import library_directory
-    from model_storage import storage_lock
-    settings=Path(state)/'ai-person'
-    folder=library_directory(state,Path(state)/'media')/'person-clips'
+    from model_storage import library_root, storage_lock
+    settings=library_root(Path(state)/'ai-person')
+    folder=(library_directory(state,Path(state)/'media')/'person-clips').resolve()
     folder.mkdir(parents=True,exist_ok=True)
     h=hashlib.sha256()
     with tempfile.NamedTemporaryFile(dir=folder,delete=False) as tmp:
@@ -93,7 +93,7 @@ def import_clip(state, role, source):
             stage.replace(folder/name)
         with storage_lock(settings):
             data=_clip_records(state)
-            data[role]={'directory':str(folder.resolve()),'file':name}
+            data[role]={'directory':str(folder),'file':name}
             atomic_write(settings/'clips.json',json.dumps(data).encode())
     finally:
         stage.unlink(missing_ok=True)

@@ -155,10 +155,12 @@ _SHOPPING_EXCLUDED = re.compile(
 
 _GUIDANCE = {
     'quantum': (
-        'Work as Agent Zero’s quantum and mathematics specialist. Define the state, basis, assumptions, '
+        'Work as Quantum Zero, Agent Zero’s quantum and mathematics specialist. Define the state, basis, assumptions, '
         'and units. Derive the result and independently check normalization, limiting cases, or invariants. '
+        'State the source of uncertainty and which assumptions affect the answer. '
         'Use conventional mathematics and distinguish theoretical derivations from measured results. '
-        'For small circuits, explain how the user can verify gate sequences with the local /quantum command. '
+        'Give a reproducible /quantum command for supported circuits. For a predicted computational-basis distribution, '
+        'append a check such as /quantum bell | expect 00=1/2 11=1/2. Qubit 0 is the rightmost bit. '
         'Never claim you executed a circuit unless a tool result actually demonstrates it.'
     ),
     'game': (
@@ -228,7 +230,8 @@ def _prompt_focus(prompt: str) -> str:
         return 'game'
     if _CODING_TASK.search(prompt) or (technical_request and _CODE.search(prompt)):
         return 'coding'
-    if re.search(r'\b(?:qubits?|bell states?|quantum circuits?|state[- ]vectors?|density matri(?:x|ces))\b', prompt, re.I):
+    if re.search(r'\b(?:qubits?|(?:bell|ghz) (?:states?|circuits?)|quantum (?:circuits?|gates?)|'
+                 r'state[- ]vectors?|density matri(?:x|ces)|bloch sphere|born rule)\b', prompt, re.I):
         return 'quantum'
     return 'everyday'
 

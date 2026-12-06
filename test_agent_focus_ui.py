@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 
 import studio
 from agent_core import OllamaCapacityError
@@ -73,6 +73,44 @@ class AgentFocusUITests(unittest.TestCase):
         self.assertGreaterEqual(index, 0)
         w.agent_focus.setCurrentIndex(index)
 
+    def test_quantum_workspace_keeps_its_own_chats_and_reuses_chat_controls(self):
+        w = self.window()
+        ordinary_chat = w.task['id']
+        self.send(w, 'Help me plan tomorrow.')
+
+        QTest.mouseClick(w.quantum_space, Qt.MouseButton.LeftButton)
+        self.assertEqual(w.workspace, 'quantum')
+        self.assertEqual(w.agent_focus.currentData(), 'quantum')
+        self.assertTrue(w.quantum_actions.isVisible())
+        self.assertTrue(w.chat_models.isVisible())
+        self.assertTrue(w.search_web_button.isVisible())
+        self.assertEqual(w.task['messages'], [])
+        self.assertEqual(w.task_list.count(), 1)
+        quantum_chat = w.task['id']
+        bell = next(button for button in w.quantum_actions.findChildren(QPushButton) if button.text() == 'Bell check')
+        QTest.mouseClick(bell, Qt.MouseButton.LeftButton)
+        self.assertTrue(w.prompt.toPlainText().startswith('/quantum bell'))
+        QTest.keyClick(w.prompt, Qt.Key.Key_Return)
+        self.wait(w)
+        self.assertIn('Expected probabilities match', w.task['messages'][-1]['content'])
+
+        self.send(w, 'Explain why the individual qubits look mixed.')
+        from conversation import _conversation_payload
+        _, model, messages, *_ = self.chat.call_args.args
+        self.assertEqual(self.chat.call_args.kwargs['focus'], 'quantum')
+        payload = _conversation_payload(model, messages, {}, focus='quantum')
+        self.assertIn('Expected probabilities match', str(payload['messages']))
+        self.assertNotIn('Help me plan tomorrow', str(payload['messages']))
+        QTest.mouseClick(w.chat_space, Qt.MouseButton.LeftButton)
+        self.assertEqual(w.task['id'], ordinary_chat)
+        self.assertFalse(w.quantum_actions.isVisible())
+        QTest.mouseClick(w.quantum_space, Qt.MouseButton.LeftButton)
+        self.assertEqual(w.task['id'], quantum_chat)
+        restored = self.window()
+        self.assertEqual(restored.workspace, 'quantum')
+        self.assertEqual(restored.task['id'], quantum_chat)
+        self.assertIn('individual qubits', restored.transcript.toPlainText())
+
     def test_legacy_and_unknown_preferences_default_to_auto_and_choices_survive_restart(self):
         old = {'id':'old','kind':'chat','title':'Earlier chat','project':str(self.root),
                'messages':[{'role':'user','content':'An earlier message.'}]}
@@ -108,10 +146,10 @@ class AgentFocusUITests(unittest.TestCase):
         self.send(w, 'Please write a short story about a train.')
         self.assertEqual(self.chat.call_args.kwargs['focus'], 'writing')
         self.assertEqual(w.task['agent_focus'], 'auto')
-        self.send(w, 'Hello!')
+        self.send(w, 'What can you help me with?')
         self.assertNotIn('focus', self.chat.call_args.kwargs)
         self.choose(w, 'research')
-        self.send(w, 'Hello!')
+        self.send(w, 'Can you help me choose a weekend hobby?')
         self.assertEqual(self.chat.call_args.kwargs['focus'], 'research')
         self.choose(w, 'everyday')
         self.send(w, 'Please write a short story about a train.')
@@ -187,7 +225,7 @@ class AgentFocusUITests(unittest.TestCase):
         restored = self.window()
         restored.select_task_by_id(w.task['id'])
         self.assertEqual(restored.agent_focus.currentData(), 'custom:atlas')
-        self.send(restored, 'Hello!')
+        self.send(restored, 'What can you help me with?')
         from agent_focus import CustomSpecialist, focus_guidance
         self.assertIn('cite primary sources', focus_guidance(self.chat.call_args.kwargs['focus']))
         restored.switch_workspace('code')
