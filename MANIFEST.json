@@ -12,6 +12,10 @@
     "sha256": "530efff1555ddcd49f6a201d646aa6dc3076ff0a961c3ef9bad6fc4eea361c56"
   },
   {
+    "path": ".github/workflows/publish-desktop-release.yml",
+    "sha256": "ee0e5bc4478e3456b79b949d44bea19da2addc6004e2a821b995880daf2cb30b"
+  },
+  {
     "path": ".github/workflows/release-apps.yml",
     "sha256": "474a8a373c5aced4da82f3d8bf60bcc56067fa3a026f65e89eed55be88520ad7"
   },

@@ -1,0 +1,90 @@
+name: Publish desktop release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (for example v9.2.12)
+        required: true
+        type: string
+      build_run:
+        description: Successful Release apps run ID for that tag
+        required: true
+        type: string
+
+concurrency:
+  group: desktop-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ inputs.tag }}
+      BUILD_RUN: ${{ inputs.build_run }}
+    steps:
+      - name: Verify the build and tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v9\.[0-9]+\.[0-9]+$ && "$BUILD_RUN" =~ ^[0-9]+$ ]]
+          commit=$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha)
+          gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN" |
+            jq -e --arg commit "$commit" --arg tag "$RELEASE_TAG" '
+              .path == ".github/workflows/release-apps.yml" and .event == "push" and
+              .status == "completed" and .conclusion == "success" and
+              .head_sha == $commit and .head_branch == $tag'
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.build_run }}
+          pattern: TalkToAi-Code-*
+          path: artifacts
+      - name: Publish verified platform assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=${RELEASE_TAG#v}
+          IFS=. read -r major minor patch <<< "$version"
+          store_minor=$((9 + 10#$minor))
+          prefix="TalkToAi-Code-$version"
+          mkdir release
+          copy_asset() {
+            local platform=$1 filename=$2
+            local -a matches
+            mapfile -t matches < <(find "artifacts/TalkToAi-Code-$platform" -type f -name "$filename")
+            if [[ ${#matches[@]} != 1 ]]; then
+              printf 'Expected one copy of %s in the %s artifact.\n' "$filename" "$platform" >&2
+              return 1
+            fi
+            cp -- "${matches[0]}" release/
+          }
+          copy_asset Windows "$prefix-Windows-Setup.exe"
+          copy_asset Linux "$prefix-Linux-x86_64.tar.gz"
+          copy_asset Linux "$prefix-x86_64.AppImage"
+          copy_asset macOS "$prefix-macOS-arm64.dmg"
+          gh api "repos/$GH_REPO/contents/store/RELEASE_NOTES_1.$store_minor.$patch.0.md?ref=$RELEASE_TAG" --jq .content |
+            base64 --decode > "$RUNNER_TEMP/release-notes.md"
+          cat >> "$RUNNER_TEMP/release-notes.md" <<'EOF'
+
+          The Windows installer is unsigned. The macOS Apple silicon build is ad hoc signed and has no Apple notarization.
+          EOF
+          cd release
+          sha256sum "$prefix"-* > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+          draft_id=$(gh api --method POST "repos/$GH_REPO/releases" -f tag_name="$RELEASE_TAG" \
+            -f name="TalkToAi Code $version" -F body=@"$RUNNER_TEMP/release-notes.md" -F draft=true --jq .id)
+          gh release upload "$RELEASE_TAG" "$prefix"-* SHA256SUMS.txt
+          gh api "repos/$GH_REPO/releases/$draft_id" --jq '.assets[]|[.digest,.name]|@tsv' > uploaded.tsv
+          while read -r digest filename; do
+            grep -Fx "$(printf 'sha256:%s\t%s' "$digest" "$filename")" uploaded.tsv
+          done < <(cat SHA256SUMS.txt; sha256sum SHA256SUMS.txt)
+          gh api --method PATCH "repos/$GH_REPO/releases/$draft_id" -F draft=false --jq .html_url
