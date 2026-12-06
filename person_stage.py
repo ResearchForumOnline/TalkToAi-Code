@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QWidget
 
 from neural_video import NeuralVideo, feather
 from person_video import LIBRARY, VideoDeck
+from procedural_person import lip_pose, paint_portrait
 from recorded_speech import RecordedSpeech
 
 
@@ -37,6 +38,8 @@ class PersonStage(QWidget):
         self.neural.changed.connect(self.update)
         self.neural.status.connect(self.engineStatus)
         self.motion=motion
+        self.procedural=False
+        self.animation_start=time.monotonic()
         self.live_gpu=True
         self.original_speech=True
         art = Path(__file__).resolve().parent/'assets'/'zero-avatar'
@@ -61,7 +64,8 @@ class PersonStage(QWidget):
 
     def _clock(self):
         if self.isVisible() and self.motion:
-            self.deck.start()
+            if not self.procedural:
+                self.deck.start()
             self.timer.start()
         else:
             self.deck.pause()
@@ -90,8 +94,26 @@ class PersonStage(QWidget):
             self.warm_video()
 
     def warm_video(self):
-        if self.isVisible() and self.motion and self.live_gpu and not self.original_speech:
+        if self.isVisible() and self.motion and self.live_gpu and not self.original_speech and not self.procedural:
             self.neural.start()
+
+    def set_procedural(self, enabled):
+        self.procedural=enabled
+        name='3D avatar' if enabled else 'live performance video'
+        self.setAccessibleName('Zero · '+name)
+        self.priority=False
+        self.reaction.stop()
+        if enabled:
+            self.deck.pause()
+            self.neural.close()
+            self.film.playback(None,time.monotonic())
+            self.animation_start=time.monotonic()
+        self._clock()
+        if not enabled:
+            if self.original_speech:
+                self.film.playback(self.track,self.track_start)
+            self._after_action()
+            self.warm_video()
 
     def set_original_speech(self,enabled):
         self.original_speech=enabled
@@ -113,6 +135,8 @@ class PersonStage(QWidget):
             self.neural.close()
 
     def perform(self,keys,*,brief=False):
+        if self.procedural:
+            return []
         self.reaction.stop()
         self.priority=True
         accepted=self.deck.perform(keys)
@@ -122,6 +146,10 @@ class PersonStage(QWidget):
         return accepted
 
     def _finish_reaction(self):
+        if self.procedural:
+            self.mood='neutral'
+            self.update()
+            return
         self.priority = False
         self.deck.interrupt()
         self._after_action()
@@ -154,7 +182,12 @@ class PersonStage(QWidget):
         if name not in MOODS:
             return
         self.mood=name
-        if name!='neutral':
+        if self.procedural:
+            self.reaction.stop()
+            if brief and self.motion:
+                self.reaction.start(2400)
+            self.update()
+        elif name!='neutral':
             self.perform([MOOD_CLIPS.get(name,name)],brief=brief)
         else:
             self.interrupt()
@@ -173,18 +206,19 @@ class PersonStage(QWidget):
 
     def prepare(self,file,track):
         role=self.deck.performance.key if self.priority else 'speaking'
-        if self.original_speech:
+        if self.original_speech or self.procedural:
             return
         self.warm_video()
         self.neural.prepare(file,track,role if role and self.deck.available(role) else 'idle')
 
     def playback(self,track):
         self.track,self.track_start=track,time.monotonic()
-        if self.original_speech:
+        if self.original_speech and not self.procedural:
             self.film.playback(track, self.track_start)
         if self.phase=='speaking':
             self._automatic('speaking')
-        self.neural.playback(track)
+        if not self.procedural:
+            self.neural.playback(track)
         self.word_text=''
 
     def word(self,word):
@@ -246,6 +280,28 @@ class PersonStage(QWidget):
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         w,h=self.width(),self.height()
         p.fillRect(self.rect(),QColor('#091116'))
+        if self.procedural:
+            p.setRenderHint(QPainter.Antialiasing)
+            track = self.track if self.motion and self.phase=='speaking' else None
+            paint_portrait(p, QRectF(self.rect()), seconds=now-self.animation_start, phase=self.phase, mood=self.mood,
+                           lips=lip_pose(track,now-self.track_start), motion=self.motion)
+        else:
+            self._paint_video(p,now,w,h)
+        gradient=QLinearGradient(0,h-94,0,h)
+        gradient.setColorAt(0,QColor(5,12,16,0))
+        gradient.setColorAt(1,QColor(5,12,16,212))
+        p.fillRect(0,max(0,h-94),w,94,gradient)
+        p.setPen(QColor('#f4f4ee'))
+        p.setFont(QFont('Segoe UI',21,QFont.DemiBold))
+        p.drawText(22,h-38,'Zero')
+        p.setFont(QFont('Segoe UI',10))
+        p.setPen(QColor('#d4e6dc'))
+        p.drawText(23,h-16,p.fontMetrics().elidedText(self.label,Qt.ElideRight,max(w-46,1)))
+        p.end()
+        self.last=now
+        self.frameDrawn.emit(now)
+
+    def _paint_video(self,p,now,w,h):
         # Preserve the full height of a performance, including hands and shoes. The supplied
         # widescreen clips have generous space at the sides, so a narrower stage can trim that margin.
         meta=self.deck.current.meta.get('size')
@@ -266,16 +322,3 @@ class PersonStage(QWidget):
         else:
             p.drawImage(target,picture)
         p.restore()
-        gradient=QLinearGradient(0,h-94,0,h)
-        gradient.setColorAt(0,QColor(5,12,16,0))
-        gradient.setColorAt(1,QColor(5,12,16,212))
-        p.fillRect(0,max(0,h-94),w,94,gradient)
-        p.setPen(QColor('#f4f4ee'))
-        p.setFont(QFont('Segoe UI',21,QFont.DemiBold))
-        p.drawText(22,h-38,'Zero')
-        p.setFont(QFont('Segoe UI',10))
-        p.setPen(QColor('#d4e6dc'))
-        p.drawText(23,h-16,p.fontMetrics().elidedText(self.label,Qt.ElideRight,max(w-46,1)))
-        p.end()
-        self.last=now
-        self.frameDrawn.emit(now)

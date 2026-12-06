@@ -1,13 +1,25 @@
 import json
+import os
+import sys
 import tempfile
 import threading
+from types import ModuleType
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from computer_tools import ComputerTools
 
 
 class ComputerTests(unittest.TestCase):
     def setUp(self):
+        if os.name != 'nt':
+            # The desktop is already a mock. Supply the Windows-only exception
+            # type so these tests can also exercise the action routing on Linux.
+            class NoPatternInterfaceError(Exception):
+                pass
+
+            uia_defines = ModuleType('pywinauto.uia_defines')
+            uia_defines.NoPatternInterfaceError = NoPatternInterfaceError
+            self.enterContext(patch.dict(sys.modules, {'pywinauto.uia_defines': uia_defines}))
         self.desktop=MagicMock();self.window=MagicMock();self.control=MagicMock()
         self.desktop.window.return_value.wrapper_object.return_value=self.window
         self.window.descendants.return_value=[self.control]
@@ -109,6 +121,17 @@ class ComputerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'ambiguous'):
             self.engine.execute('click','Player name')
         self.control.invoke.assert_not_called()
+
+    def test_incomplete_scan_requires_explicit_control_id(self):
+        self.window.descendants.return_value = [self.control, self.control]
+        with patch('computer_tools._MAX_SCANNED_CONTROLS', 1):
+            snapshot = json.loads(self.inspect())
+        self.assertTrue(snapshot['scan_truncated'])
+        with self.assertRaisesRegex(ValueError, 'scan was incomplete'):
+            self.engine.execute('fill', 'Player name', 'Builder')
+        self.control.set_edit_text.assert_not_called()
+        self.engine.execute('fill', self.control_id, 'Builder')
+        self.control.set_edit_text.assert_called_once_with('Builder')
 
     def test_changed_control_id_or_label_blocks_delivery(self):
         self.control.element_info.runtime_id=[3,4,1]

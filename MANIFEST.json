@@ -45,7 +45,7 @@
   },
   {
     "path": "README.md",
-    "sha256": "b057589ea559461c27218493497b731871e9bec905f9ca38abf5eaf5603cb449"
+    "sha256": "660c2ec48fe4cfe170c97afd3c212499cf3ebd9491032922f0b16f25e0e253c7"
   },
   {
     "path": "RELEASE-NOTES.md",
@@ -61,7 +61,7 @@
   },
   {
     "path": "TalkToAi-Code.iss",
-    "sha256": "c38236273718ead7f756f4259c6e0c79399d51364c9a2e107cf9ced9c5699717"
+    "sha256": "9bd715a8017945646b891eb10ce4768504e398cb32d355726acedabfc264aeed"
   },
   {
     "path": "activity_bar.py",
@@ -81,7 +81,7 @@
   },
   {
     "path": "ai_person.py",
-    "sha256": "d6ecbcebb5f5fa329c0cf062d8793b56a7b0b68becd8d66dfbfa16713acc8574"
+    "sha256": "91f6e9ab87453b116dd0983ffed957945b5ea40ab717cf25897cbb344aaef537"
   },
   {
     "path": "amd_runtime.py",
@@ -597,11 +597,11 @@
   },
   {
     "path": "chat_web.py",
-    "sha256": "3f267b1f5ead7c18e69e3b2b5377346c9b1c3fed79a747eaa639fffc8945a48d"
+    "sha256": "8dbd69794cad2b45c5d685871a2c3e2e1505acccac661aeba36e181bcaad2825"
   },
   {
     "path": "computer_tools.py",
-    "sha256": "bce76051ffeb2aa0cf95093e54b9b7f8c1592f50fa75f01e47ba68a61109d7c6"
+    "sha256": "06eda9977e6b3bca346515f6ddea98b1d6412c85724e9ac6be41bca9bc132bff"
   },
   {
     "path": "control_cancel.py",
@@ -613,7 +613,7 @@
   },
   {
     "path": "conversation.py",
-    "sha256": "bd7ae80bfe31d0c42504527e1377d1091062e078b8a97628d28c286163fc2613"
+    "sha256": "cb486273ba9e0440ee8cb24fc477f20238fb5fc3aa906954ecffa1d203d40582"
   },
   {
     "path": "conversation_export.py",
@@ -1101,7 +1101,7 @@
   },
   {
     "path": "person_stage.py",
-    "sha256": "df17533982c06020c96ea8126c5a8bb1379e2f3ddf5f27127a9c6e8a1dc77a60"
+    "sha256": "73cf34eaf6ca9d264a1d89a5929e4476dc124b81c5c71fbe6a4556a6bf36d974"
   },
   {
     "path": "person_video.py",
@@ -1114,6 +1114,10 @@
   {
     "path": "platform_paths.py",
     "sha256": "c3fbd11476c4cbbd9f0f55b7f5be0d6ae92be7938cd6f78acabb19884d894f36"
+  },
+  {
+    "path": "procedural_person.py",
+    "sha256": "659baaa7f44722f77791a7f84307a998d026cdd3469e7355e2d03588251651db"
   },
   {
     "path": "process_jobs.py",
@@ -1376,6 +1380,10 @@
     "sha256": "364c102dd29ea9bc9c2f33a423131176f502b540a8f977d2b99b43634e678e14"
   },
   {
+    "path": "store/RELEASE_NOTES_1.11.11.0.md",
+    "sha256": "7586a077ed552a8128a872b88bf2fbc9c7445b3a942814585b6bff66f63c4022"
+  },
+  {
     "path": "store/RELEASE_NOTES_1.11.2.0.md",
     "sha256": "4576ae4046f41142543bb9b440a66d54bf184f1b051f6fb59e49a394b68d42e3"
   },
@@ -1413,11 +1421,11 @@
   },
   {
     "path": "store/build-msix.ps1",
-    "sha256": "bf3e082ee700470e8e051744347f1cf3b511162417ff32e208654cc91b8417d0"
+    "sha256": "5a7fbed5fe9537a8615c50d69b77b95377ea2c3983ba56be809170952727b950"
   },
   {
     "path": "store/build-payload.ps1",
-    "sha256": "54b7f2f3f4b9242a25943497a80e87f17815dabcfe5c4c9954518b1d644ff4b5"
+    "sha256": "94cacdf278a540ffc974ed96666179d91a3b91d67a42f7c08f88e00bcf1cf4b4"
   },
   {
     "path": "stream_dictation.py",
@@ -1425,7 +1433,7 @@
   },
   {
     "path": "studio.py",
-    "sha256": "f7c2986ed46f2b72e3fbc8d546fa2502cc632d19b020e10133353e006f266512"
+    "sha256": "4fe9eeb548b5aa785c0724df8d777a30cf87225821aa8e98ee535c2bc18a645a"
   },
   {
     "path": "task_checklist.py",
@@ -1449,7 +1457,7 @@
   },
   {
     "path": "test_agent_core.py",
-    "sha256": "cee182a63587772071d006adbfd153f73ac76f61a887f6667d361dc1da8110b2"
+    "sha256": "e6dd28d9a05b1c3abbc06f22124f8bc1de7fce05048ed8de918780620b688590"
   },
   {
     "path": "test_agent_focus.py",
@@ -1525,7 +1533,7 @@
   },
   {
     "path": "test_computer.py",
-    "sha256": "a538318914c3b7ad00bf6e4eb05099a90fa567bd701f63e284f15340fab5517e"
+    "sha256": "6f34ebe2b4fa33704e6066ff9203552e36a19c3f6af63a6fcef493f61bc3744e"
   },
   {
     "path": "test_computer_route.py",
@@ -1821,7 +1829,7 @@
   },
   {
     "path": "test_zero_avatar.py",
-    "sha256": "38cdbad327b1de29b64dc450f860c68c98916534c4465dbee99daced0e764123"
+    "sha256": "14f7711d430b3137f825bb0f57c34a4abec1a4e2fd9dca428aa954b4b5f5bbe4"
   },
   {
     "path": "tool_chains.py",
@@ -1845,7 +1853,7 @@
   },
   {
     "path": "updates.py",
-    "sha256": "2adf07e244559c2c2ae74b4385e3db1270d820927db571ec1ad096abae7e024c"
+    "sha256": "03821e1392fe84a09abf801a529c2038701a423cf21c5af751c47fed64a21852"
   },
   {
     "path": "voice_call_bar.py",

@@ -83,6 +83,84 @@ class ZeroAvatarTests(unittest.TestCase):
 
 
 class LivePersonTests(unittest.TestCase):
+    def test_call_search_sends_only_the_public_query_and_keeps_links_out_of_speech(self):
+        from ai_person import PersonPage
+        from unittest.mock import Mock, patch
+        QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as directory:
+            page = PersonPage(directory, web_settings=lambda: {'search_engine': 'bing'})
+            self.addCleanup(page.close)
+            page.history.append({'role': 'user', 'content': 'Private earlier conversation'})
+            page.voice.feed = Mock()
+            source = {'title': 'Python releases', 'url': 'https://www.python.org/downloads/',
+                      'snippet': 'Python 3.14 is listed.'}
+            frames = [{'message': {'content': 'Python.org lists Python 3.14.'}, 'done': True}]
+            with patch('ai_person.lookup_chat_web', return_value={'sources': [source]}) as lookup, \
+                 patch('ai_person.installed_choice', return_value=('fixture', True, {})), \
+                 patch('agent_core.stream_chat', return_value=iter(frames)) as stream:
+                page.submit('Hey Zero, search the web for Python releases')
+                for _ in range(100):
+                    if page.stop_event is None:
+                        break
+                    QTest.qWait(10)
+                self.assertIsNone(page.stop_event)
+                self.assertEqual(lookup.call_args.args[0], 'Python releases')
+                self.assertEqual(lookup.call_args.kwargs['search_engine'], 'bing')
+                payload = stream.call_args.args[1]
+                self.assertIn(source['snippet'], payload['messages'][-1]['content'])
+                self.assertIn('displays the links', payload['messages'][0]['content'])
+            page.voice.feed.assert_called_once_with('Python.org lists Python 3.14.')
+            self.assertEqual(page.history[-1]['sources'], [{'title': source['title'], 'url': source['url']}])
+            self.assertIn('href="https://www.python.org/downloads/"', page.transcript.toHtml())
+
+    def test_call_search_failures_do_not_invent_results_or_share_private_queries(self):
+        from ai_person import reply
+        from threading import Event
+        from unittest.mock import Mock, patch
+        emit = Mock()
+        with patch('ai_person.lookup_chat_web', return_value={'sources': []}) as lookup, \
+             patch('ai_person.installed_choice') as model:
+            reply(Path('.'), [{'role': 'user', 'content': 'Search the web for Python releases'}],
+                  'auto', Event(), emit)
+            model.assert_not_called()
+            self.assertIn('couldn’t verify', emit.call_args.args[1]['content'])
+            lookup.reset_mock()
+            stop = Event()
+            model.side_effect = lambda *_: (stop.set() or 'fixture', True, {})
+            reply(Path('.'), [{'role': 'user', 'content': 'Search the web for my private file'}],
+                  'auto', stop, emit)
+            lookup.assert_not_called()
+
+    def test_procedural_avatar_renders_pose_and_keeps_film_as_default(self):
+        from ai_person import PersonPage
+        from person_audio import SpeechTrack
+        from procedural_person import VISEMES, lip_pose
+        app = QApplication.instance() or QApplication([])
+        track = SpeechTrack((('rest', 0.), ('round', 1.), ('rest', 0.)), .04)
+        self.assertEqual(lip_pose(track, .04), VISEMES['rest'])
+        self.assertEqual(lip_pose(track, .065), VISEMES['round'])
+        self.assertEqual(lip_pose(track, .11), VISEMES['rest'])
+        with tempfile.TemporaryDirectory() as directory:
+            page = PersonPage(directory, motion=False)
+            self.addCleanup(page.close)
+            self.assertFalse(page.stage.procedural)
+            page._video_menu()
+            page.video_menu.actions()[0].trigger()
+            self.assertTrue(page.stage.procedural)
+            page.resize(1000, 680)
+            page.show()
+            app.processEvents()
+            neutral = page.stage.grab().toImage()
+            self.assertFalse(neutral.isNull())
+            page.stage.expression('happy')
+            self.assertNotEqual(neutral, page.stage.grab().toImage())
+            self.assertFalse(page.stage.timer.isActive())
+            restored = PersonPage(directory)
+            self.addCleanup(restored.close)
+            self.assertTrue(restored.stage.procedural)
+            restored.stage.set_procedural(False)
+            self.assertFalse(restored.stage.procedural)
+
     def test_film_matches_measured_pauses_without_freezing_or_jumping(self):
         from recorded_speech import plan_frames
         from person_audio import SpeechTrack

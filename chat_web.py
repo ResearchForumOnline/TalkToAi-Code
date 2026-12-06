@@ -31,7 +31,7 @@ def _matches_query(query, title, url, snippet):
                for term in terms)
 
 
-def _source_url(value):
+def public_source_url(value):
     if not isinstance(value, str) or len(value) > 800 or any(c.isspace() or c in '<>\\' for c in value):
         return None
     try:
@@ -74,7 +74,7 @@ def _select_sources(query, links, snippets):
         title = ' '.join(str(link.get('title') or '').split())
         if not title or 'https://' in title or title.casefold() == 'read more':
             continue
-        url = _source_url(link.get('url'))
+        url = public_source_url(link.get('url'))
         snippet = str(link.get('snippet') or snippets.get(title, ''))[:450]
         if url and url not in seen and _matches_query(query, title, url, snippet):
             sources.append({'title': title[:140], 'url': url, 'snippet': snippet})
@@ -94,7 +94,7 @@ def lookup_chat_web(query, cancel, project, *, browser_name='auto', search_engin
         if primary and not cancel.is_set():
             try:
                 page = json.loads(browser.execute('open', primary))
-                url = _source_url(page.get('url'))
+                url = public_source_url(page.get('url'))
                 if url and urlsplit(url).hostname == urlsplit(primary).hostname:
                     excerpt = page.get('page', '').partition('Visible page text\n')[-1].strip()
                     if excerpt:
@@ -171,7 +171,7 @@ def evidence_text(evidence):
 def source_footer(evidence, answer):
     links = []
     for source in evidence.get('sources', []):
-        url = _source_url(source.get('url'))
+        url = public_source_url(source.get('url'))
         if url and url not in answer:
             label = str(source.get('title') or urlsplit(url).hostname).replace('\\', '\\\\')
             label = ' '.join(label.split()).replace('[', '\\[').replace(']', '\\]').replace('<', '‹').replace('>', '›')

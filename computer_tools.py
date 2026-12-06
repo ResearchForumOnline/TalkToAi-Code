@@ -39,6 +39,7 @@ class ComputerTools:
     def __init__(self, project, cancel, desktop=None):
         self.project=Path(project);self.cancel=cancel;self.desktop=desktop
         self.window=None;self.controls={};self.observed=0;self.handles=set()
+        self.scan_truncated=False
         self.window_bounds=None;self.pixel_observed=0;self.pixel_bounds=None
         self.window_handle=None;self.window_identity=None
         self.native=desktop is None
@@ -123,6 +124,8 @@ class ComputerTools:
         target=str(target).strip()
         if target in self.controls:
             return self.controls[target]
+        if self.scan_truncated:
+            raise ValueError('The last scan was incomplete. Use a control id from it or inspect with a more specific filter.')
         matches=[item for item in self.controls.values() if target and item.name.casefold()==target.casefold()]
         if len(matches)>1:
             raise ValueError('This control name is ambiguous. Use the intended control id from the latest inspect result.')
@@ -227,12 +230,17 @@ class ComputerTools:
                                     'enabled':bool(control.is_enabled()),
                                     'bounds':list(bounds)})
                     self.controls[key]=observed
-                except Exception:continue
+                except Exception:
+                    truncated=True
+                    continue
+            self.scan_truncated=truncated
             self.observed=time.monotonic()
             window_rect=self.window.rectangle()
             self.window_bounds=(window_rect.left,window_rect.top,window_rect.right,window_rect.bottom)
+            targeting = ('Scan incomplete. Use a control id or inspect with a narrower filter.' if truncated else
+                         'Use a control id or unique exact name from this snapshot.')
             return json.dumps({'title':self.window.window_text(),'handle':str(self.window_handle),'window_bounds':list(self.window_bounds),'controls':entries,'scan_truncated':truncated,
-                               'instruction':'Use a control id or unique exact name from this snapshot. Input spends it. Inspect again with no target to refresh this window. Point clicks require a fresh screenshot.'})
+                               'instruction':targeting+' Input spends it. Inspect again with no target to refresh this window. Point clicks require a fresh screenshot.'})
         if action == 'wait_for':
             expected = str(value).strip()
             if not self.window or not expected:

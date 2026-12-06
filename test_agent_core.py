@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -138,7 +139,7 @@ class CoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):tools.execute('write_file_checked',{'path':'code.py','content':'lost','expected_sha256':fingerprint['sha256']})
             self.assertEqual(p.read_text(),'after')
 
-    def test_pilot_tool_is_available_for_act_desktop_tasks(self):
+    def test_pilot_tool_is_available_for_act_desktop_tasks_on_windows(self):
         received=[]
         class Handler(BaseHTTPRequestHandler):
             def log_message(self,*a):pass
@@ -153,7 +154,8 @@ class CoreTests(unittest.TestCase):
             agent_core.set_agent_preferences(desktop_access=True,pc_pilot=True)
             with tempfile.TemporaryDirectory() as folder,patch.object(agent_core,'model_supports_vision',return_value=False):
                 run_agent(f'http://127.0.0.1:{server.server_port}','fixture',[{'role':'user','content':'Build the game'}],folder,True,threading.Event(),lambda *_:None)
-            self.assertIn('computer',{tool['function']['name'] for tool in received[-1]['tools']})
+            offered = {tool['function']['name'] for tool in received[-1]['tools']}
+            self.assertEqual('computer' in offered, os.name == 'nt')
         finally:
             agent_core.set_agent_preferences()
             server.shutdown();server.server_close()

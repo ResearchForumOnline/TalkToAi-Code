@@ -1345,7 +1345,9 @@ class Studio(QMainWindow):
             self.person = PersonPage(STATE, self, motion=self.config.get('zero_avatar_motion', True) is not False,
                                      native_profile=lambda cancel,notify:self.qwen4_profile(cancel,notify),
                                      native_ready=lambda:bool(installed_weights(self._qwen4_folder())),
-                                     native_release=self._release_person_qwen4, create_in_studio=self.create_from_person)
+                                     native_release=self._release_person_qwen4, create_in_studio=self.create_from_person,
+                                     web_settings=lambda:dict(browser_name=self.config.get('web_browser', 'auto'),
+                                                              search_engine=self.config.get('web_search', 'auto')))
             self.person.back.connect(lambda: self.pages.setCurrentIndex(0))
             self.person.models.connect(self.models_dialog)
             self.person.setup.connect(self.setup_call_models)

@@ -11,7 +11,8 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QSplitter, QTextBrowser, QVBoxLayout, QWidget, QFileDialog, QInputDialog, QMenu, QToolButton)
 from live_voice import LiveVoice
-from chat_intent import media_request, requests_new_blender_scene
+from chat_intent import chat_web_query, media_request, requests_new_blender_scene
+from chat_web import lookup_chat_web, public_source_url
 from model_library import DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL
 from qwen4_runtime import QWEN4_LABEL, QWEN4_MODEL
 from person_stage import MOODS, PersonStage
@@ -147,16 +148,35 @@ class _EchoGuard:
             self.emit(kind,value)
 
 
-def reply(state, history, choice, stop, emit, *, native_profile=None, native_ready=False, performance_note=''):
+def reply(state, history, choice, stop, emit, *, native_profile=None, native_ready=False, performance_note='',
+          browser_name='auto', search_engine='auto'):
     from agent_core import stream_chat
     from conversation import conversational_reply
     from routing import LOCAL_PORT, ensure_local_model
     question=history[-1]['content']
+    query = chat_web_query(re.sub(r'^\s*(?:(?:hi|hey|hello)\s+)?zero\b[\s,:!–—-]+', '', question, flags=re.I))
     previous=next((m['content'] for m in reversed(history[:-1]) if m.get('role')=='user'),'')
-    if previous and re.search(r'\bwhat (?:I|I had) just asked(?: about)?[?.!\s]*$|\bwhat did I (?:just|last) ask(?: (?:you|about)){0,2}[?.!\s]*$',question,re.I):
+    if not query and previous and re.search(r'\bwhat (?:I|I had) just asked(?: about)?[?.!\s]*$|\bwhat did I (?:just|last) ask(?: (?:you|about)){0,2}[?.!\s]*$',question,re.I):
         if not stop.is_set():
             emit('message',{'role':'assistant','content':'You asked, “'+previous.strip()+'”'})
         return
+    if stop.is_set():
+        return
+    if query:
+        emit('status', 'Checking public web sources…')
+        try:
+            evidence = lookup_chat_web(query, stop, state, browser_name=browser_name, search_engine=search_engine)
+        except InterruptedError:
+            return
+        if stop.is_set():
+            return
+        if not evidence['sources']:
+            emit('message', {'role': 'assistant', 'content':
+                'I couldn’t verify any public sources. Try a more specific search, or check your connection and web search settings.'})
+            return
+        history = [*history[:-1], dict(history[-1], _chat_web=evidence)]
+        emit('sources', [{'title': source['title'], 'url': source['url']} for source in evidence['sources']])
+        emit('status', 'Public sources found. Preparing a reply…')
     model, installed, resident = installed_choice(state, choice, native_ready)
     if stop.is_set():
         return
@@ -180,7 +200,7 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
         ensure_local_model(model, emit=emit, cancel=stop, allow_default_download=model==DEFAULT_LOCAL_MODEL)
     if stop.is_set():
         return
-    performance = {'num_ctx':8192, 'resident_context':resident.get('context_length'),
+    performance = {'num_ctx':8192, 'resident_context':resident.get('context_length'), 'show_sources_separately':True,
                    'show_thinking':False, 'effort':'balanced'}
     prompt=person_prompt()+'\n'+performance_note
     guard=_EchoGuard(question,emit)
@@ -205,19 +225,22 @@ class PersonPage(QWidget):
     setup = Signal()
     setupVideo = Signal()
 
-    def __init__(self, state, parent=None, *, motion=True, native_profile=None, native_ready=None, native_release=None, create_in_studio=None):
+    def __init__(self, state, parent=None, *, motion=True, native_profile=None, native_ready=None, native_release=None,
+                 create_in_studio=None, web_settings=None):
         super().__init__(parent)
         self.state = Path(state)
         self.native_profile = native_profile
         self.native_ready = native_ready or (lambda:False)
         self.native_release = native_release
         self.create_in_studio = create_in_studio
+        self.web_settings = web_settings or dict
         self.file = self.state/'ai-person'/'conversation.json'
         self.history = []
         self.serial = 0
         self.stop_event = None
         self.preload_stop = None
         self.part = ''
+        self.sources = []
         self.direction = Direction()
         self.explicit = None
         self.actions=[]
@@ -298,6 +321,7 @@ class PersonPage(QWidget):
         self.info.setObjectName('muted')
         side.addWidget(self.info)
         self.transcript = QTextBrowser()
+        self.transcript.setOpenExternalLinks(True)
         self.transcript.setAccessibleName('Conversation with Zero')
         self.transcript.setPlaceholderText('Your conversation with Zero appears here.')
         self.transcript.setStyleSheet('QTextBrowser { background:#101c24; border-radius:10px; padding:12px; }')
@@ -310,7 +334,7 @@ class PersonPage(QWidget):
         side.addWidget(self.notice)
         compose = QHBoxLayout()
         self.input = QLineEdit()
-        self.input.setPlaceholderText('Message Zero…')
+        self.input.setPlaceholderText('Message Zero or ask to search the web…')
         self.input.setAccessibleName('Message Zero')
         self.send_button = QPushButton('Send')
         self.input.returnPressed.connect(self.send_input)
@@ -345,6 +369,12 @@ class PersonPage(QWidget):
 
     def _video_menu(self):
         self.video_menu.clear()
+        procedural = self.video_menu.addAction('Use 3D avatar')
+        procedural.setCheckable(True)
+        procedural.setChecked(self.stage.procedural)
+        procedural.toggled.connect(self.stage.set_procedural)
+        procedural.toggled.connect(self.save)
+        self.video_menu.addSeparator()
         original=self.video_menu.addAction('Use audio-paced filmed performance')
         original.setCheckable(True)
         original.setChecked(self.stage.original_speech)
@@ -357,6 +387,10 @@ class PersonPage(QWidget):
         gpu.toggled.connect(self.stage.use_live_gpu)
         gpu.toggled.connect(self.save)
         self.video_menu.addAction('Import a performance video…',self.choose_clip)
+        if self.stage.procedural:
+            original.setEnabled(False)
+            gpu.setEnabled(False)
+            return
         self.video_menu.addSeparator()
         for key,title in GESTURES.items():
             if key!='idle' and self.stage.deck.available(key):
@@ -412,6 +446,7 @@ class PersonPage(QWidget):
                 self.motion.setChecked(data['motion'])
             self.stage.use_live_gpu(data.get('live_gpu',True) is not False)
             self.stage.set_original_speech(data.get('original_speech',True) is not False)
+            self.stage.set_procedural(data.get('procedural') is True)
         except FileNotFoundError:
             pass
         except (OSError, ValueError, UnicodeError):
@@ -422,7 +457,7 @@ class PersonPage(QWidget):
     def save(self, *_):
         data = dict(messages=self.history,model=self.choice.currentData(),headphones=self.controls.headset.isChecked(),
                     voice=self.voice.output.preference,motion=self.motion.isChecked(),live_gpu=self.stage.live_gpu,
-                    original_speech=self.stage.original_speech)
+                    original_speech=self.stage.original_speech,procedural=self.stage.procedural)
         try:
             atomic_write(self.file,json.dumps(data,ensure_ascii=False).encode('utf-8'))
         except OSError as exc:
@@ -498,8 +533,9 @@ class PersonPage(QWidget):
         self.select_expression()
         actions=self.actions=actions_for(text)
         from person_stage import MOOD_CLIPS
-        gestures=[key for key in GESTURES if key not in ('idle','thinking','speaking','hello','goodbye','clarify') and self.stage.deck.available(key)]
-        moods=[key for key in MOODS if key=='neutral' or MOOD_CLIPS.get(key,key) in gestures]
+        gestures=[key for key in GESTURES if not self.stage.procedural
+                  and key not in ('idle','thinking','speaking','hello','goodbye','clarify') and self.stage.deck.available(key)]
+        moods=[key for key in MOODS if self.stage.procedural or key=='neutral' or MOOD_CLIPS.get(key,key) in gestures]
         performance_note = ('Voice call is active.' if self.voice.active else 'This turn is typed. Voice call is off.')
         if self.create_in_studio:
             performance_note += ' A direct request for an image, video or Blender 3D scene opens a creation task in Studio.'
@@ -509,7 +545,10 @@ class PersonPage(QWidget):
             performance_note += ' Available silent cues: '+', '.join(dict.fromkeys([*moods,*gestures]))+'.'
         else:
             performance_note += ' Motion is off. Respond in words only.'
-        if actions:
+        if self.stage.procedural and set(actions)-{'hello','goodbye'}:
+            performance_note += ' The 3D portrait performs facial expressions. Filmed mode is needed for body gestures.'
+            self.warn('Switch off the 3D avatar in Video options for filmed gestures.')
+        elif not self.stage.procedural and actions:
             actual=self.stage.perform(actions)
             missing=[GESTURES[a] for a in actions if a not in actual]
             if actual:
@@ -519,6 +558,7 @@ class PersonPage(QWidget):
                 self.warn('Add a performance under Video options for '+', '.join(missing)+'.')
         self.direction = Direction()
         self.part = ''
+        self.sources = []
         self.history.append({'role':'user','content':text})
         self.save()
         self.draw_transcript()
@@ -531,13 +571,14 @@ class PersonPage(QWidget):
             self.stage.status('thinking','Thinking')
         events = self.events
         def publish(kind, data):
-            if not stop.is_set() and kind in ('status','model','delta','message'):
+            if not stop.is_set() and kind in ('status','model','delta','message','sources'):
                 events.event.emit(serial, kind, data)
         history, selection = list(self.history), self.choice.currentData()
+        web_settings = self.web_settings()
         def work():
             try:
                 reply(self.state,history,selection,stop,publish,native_profile=self.native_profile,
-                      native_ready=self.native_ready(),performance_note=performance_note)
+                      native_ready=self.native_ready(),performance_note=performance_note,**web_settings)
             except Exception as exc:
                 if not stop.is_set():
                     events.event.emit(serial,'error',str(exc) or type(exc).__name__)
@@ -573,14 +614,20 @@ class PersonPage(QWidget):
             self.info.setText('On this device  ·  '+title)
         elif kind=='status':
             self.controls.status.setText(str(data))
+        elif kind=='sources':
+            self.sources = data
         elif kind=='error':
             self.warn(data)
         elif kind=='finished':
             self.stop_event = None
             self.take(*self.direction.feed('',final=True))
             if self.part.strip():
-                self.history.append({'role':'assistant','content':self.part.strip()})
+                entry = {'role':'assistant','content':self.part.strip()}
+                if self.sources:
+                    entry['sources'] = self.sources
+                self.history.append(entry)
             self.part = ''
+            self.sources = []
             self.save()
             self.draw_transcript()
             if self.voice.active:
@@ -598,6 +645,7 @@ class PersonPage(QWidget):
             self.history.append({'role':'assistant','content':self.part.strip(),'interrupted':True})
             self.save()
         self.part = ''
+        self.sources = []
         self.draw_transcript()
 
     def leave(self):
@@ -630,5 +678,15 @@ class PersonPage(QWidget):
             text = escape(entry['content']).replace('\n','<br>')
             interrupted = ' · interrupted' if entry.get('interrupted') else ''
             html.append(f'<p style="margin-top:12px;color:{color}"><b>{title}</b>{interrupted}</p><p style="color:#edf0ed">{text}</p>')
+            sources = entry.get('sources')
+            if not mine and isinstance(sources, list):
+                links = []
+                for source in sources[:4]:
+                    url = public_source_url(source.get('url')) if isinstance(source, dict) else None
+                    if url:
+                        label = escape(str(source.get('title') or url)[:140])
+                        links.append(f'<a href="{escape(url)}">{label}</a>')
+                if links:
+                    html.append('<p>Sources<br>' + '<br>'.join(links) + '</p>')
         self.transcript.setHtml(''.join(html))
         bar.setValue(bar.maximum() if bottom else pos)
