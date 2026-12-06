@@ -61,7 +61,7 @@
   },
   {
     "path": "TalkToAi-Code.iss",
-    "sha256": "464cab3da54d45df9f57f70074dd92f051bc89c2ff91f2681625cf40472aa82e"
+    "sha256": "5c70fee4f89ee91e11c1b2cf946a5f09cc861e214867c41d6aa2a9ba7c7a7b26"
   },
   {
     "path": "activity_bar.py",
@@ -1392,6 +1392,10 @@
     "sha256": "1886f3f3b18851353dd3b98955f8e53691f6851187d97749f8a0dfcc0da43320"
   },
   {
+    "path": "store/RELEASE_NOTES_1.11.13.0.md",
+    "sha256": "0f6513cab0175b155d562174e63a394d8acd43079570b779542eed3118c0c6c7"
+  },
+  {
     "path": "store/RELEASE_NOTES_1.11.2.0.md",
     "sha256": "4576ae4046f41142543bb9b440a66d54bf184f1b051f6fb59e49a394b68d42e3"
   },
@@ -1429,11 +1433,11 @@
   },
   {
     "path": "store/build-msix.ps1",
-    "sha256": "4870ab72d17d027d43badb1c693594758064bf324dae2c9f9c249c66d5632889"
+    "sha256": "07b14e9ba851ccf0fc560fe319d01d872a8b000f56eda88712712aff817b0778"
   },
   {
     "path": "store/build-payload.ps1",
-    "sha256": "f5aa7d072393e79a4a0c3ca17eb5a12025e312bc502df61ce5e5415d8f7ef48f"
+    "sha256": "fd48455ebf606f968ca07dafaf2863cc3ce5a9178a3bf42433faeae6ee5e4504"
   },
   {
     "path": "stream_dictation.py",
@@ -1473,7 +1477,7 @@
   },
   {
     "path": "test_agent_focus_ui.py",
-    "sha256": "9fb9dfa86dc70b09ef51a20b236c0e985170a856bf2b3df6a841559e5c79bd30"
+    "sha256": "523622b2ca8551a12b4693f9ced68f84f4b2926ce5413866e1b774fcaf0656ce"
   },
   {
     "path": "test_agent_workflow.py",
@@ -1861,7 +1865,7 @@
   },
   {
     "path": "updates.py",
-    "sha256": "9d22afddbe4e0838c8d1db92b4ebd81bfe223655207aece391a220eadf68b2cd"
+    "sha256": "fde0c02e3bd10c6440e0c92050087528593a3422cd68d9206ffa13a3e1179643"
   },
   {
     "path": "voice_call_bar.py",
