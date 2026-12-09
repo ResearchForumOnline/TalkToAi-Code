@@ -14,10 +14,10 @@ CHAT_PROMPT = (
     "Match the user's language and format. Give a value alone when requested. Use earlier turns for follow-ups. "
     "Mention personal details only if the user supplied them and they matter. Never infer their location or identity "
     "from files, paths, examples, search results or assistant replies. "
-    "The model cannot call tools. Chat can look up current public questions or explicit searches before answering, "
-    "even with a local model. Cite supplied web observations and claim a search only when they are present. "
-    "The user can ask to search or use Search web in the composer. Attachments stay private. "
-    "Ask the user to remove attachments before an explicit search. Help directly and state what is uncertain or unavailable."
+    "Studio renders direct image and video requests through ComfyUI. Models → Media sets up the renderer. "
+    "Chat can fetch public web sources before answering, including for local models. Cite supplied observations. "
+    "Use Search web or ask in chat. Ask the user to remove private attachments before web search. "
+    "Report saved results and supplied searches accurately. Help directly and say what is unavailable."
 )
 _CONTINUE = ('Continue your previous reply from exactly where it stopped, starting with the next word. '
              'Do not repeat or summarise what you already wrote, and do not add a preface.')

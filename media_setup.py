@@ -13,7 +13,7 @@ from urllib.request import urlopen
 from zipfile import ZipFile
 
 from model_library import DownloadCancelled
-from model_storage import storage_lock
+from model_storage import library_root, storage_lock
 from session_store import atomic_write
 
 
@@ -201,7 +201,7 @@ def prepare(root, key, cancel, notify):
     from media_models import PRESETS
     kind = PRESETS[key].kind
     runtime = root / 'runtime'
-    with storage_lock(runtime):
+    with storage_lock(library_root(runtime)):
         vision = kind in ('image', 'video')
         source = _comfy_source(root, cancel) if vision else None
         folder = runtime / ('comfy-env' if vision else 'voice-env')
@@ -258,7 +258,7 @@ def setup(state, directory, key, cancel, notify, *, accent='us', for_calls=False
     notify('Checking the runtime for ' + preset.name, 0, 0)
     engine = prepare(root, key, cancel, notify)
     _cancelled(cancel)
-    with storage_lock(state / 'media'):
+    with storage_lock(library_root(state / 'media')):
         if preset.kind in ('image', 'video'):
             _save(state / 'media' / 'runtime.json', engine)
         else:
@@ -294,7 +294,7 @@ def setup_stream_dictation(state, root, cancel, notify):
     root, state = Path(root), Path(state)
     name = 'vosk-model-small-en-us-0.15'
     folder = root/'voice'/name
-    with storage_lock(root/'runtime'):
+    with storage_lock(library_root(root/'runtime')):
         notify('Installing the offline English live-caption model',0,0)
         archive = _verified_archive('https://alphacephei.com/vosk/models/'+name+'.zip',41205931,
             '30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498',root/'cache'/(name+'.zip'),cancel)
@@ -324,7 +324,7 @@ def setup_stream_dictation(state, root, cancel, notify):
             _run([uv,'pip','install','--python',python,'vosk==0.3.45','numpy>=1.24,<3'],root,cancel,notify,'Installing the offline streaming recognizer')
         if not _imports(python,'vosk, numpy',root):
             raise RuntimeError('The live-caption engine could not start. Whisper dictation is available.')
-    with storage_lock(state/'media'):
+    with storage_lock(library_root(state/'media')):
         file = state/'voice'/'engines.json'
         voice = _read(file)
         voice.update(stream_python=str(python),stream_model=str(folder))
@@ -342,7 +342,7 @@ def use_custom_workflow(state, kind):
     area = Path(state) / 'media'
     if kind not in ('image', 'video') or not (area / f'{kind}.workflow.json').is_file():
         raise FileNotFoundError('Save an API workflow in Local media settings before selecting it.')
-    with storage_lock(area):
+    with storage_lock(library_root(area)):
         options = _read(area / 'models.json')
         options[kind] = 'custom'
         _save(area / 'models.json', options)

@@ -283,8 +283,19 @@ def wants_screen_action(text):
     return bool(_SCREEN_ACTION.match(request_body(text)))
 
 
-def media_request(text):
+_MEDIA_RETRY = re.compile(r"^(?:(?:please|try|redo|retry|regenerate|make|do|it|again|the|last|same|one|a|an|longer|shorter|but|for|at|image|video|clip)\b[ ,.!?]*)+$", re.I)
+MEDIA_SECONDS = re.compile(r'(?<![\w.])(\d{1,4}(?:\.\d{1,3})?)\s*[- ]?\s*(?:seconds?|secs?|s)\b', re.I)
+
+
+def media_request(text, *, previous=None):
     body = request_body(text)
+    # A short conversational lead-in can precede a direct request in a call.
+    body = re.sub(r'^(?:hmm|okay|ok|interesting)[, .]+', '', body, flags=re.I)
+    direct = re.search(r'\b(?:can|could|would) you (?:make|create|generate|render|draw)\b|\btry (?:to )?(?:make|do|generate)\b', body, re.I)
+    if direct and not _ADVICE.match(body):
+        body = re.sub(r'^try (?:to )?(?:make|do|generate)\b', 'make', request_body(body[direct.start():]), flags=re.I)
+    body = re.split(r'\b(?:the last (?:\d+ )?(?:videos?|clips?|images?)|the previous (?:video|clip|image))\s+you\b',
+                    body, maxsplit=1, flags=re.I)[0].strip()
     if _TEXT_FORMAT.search(body) or _VIDEO_GAME.match(body):
         return None
     if '\n' in body:
@@ -293,13 +304,35 @@ def media_request(text):
     if match:
         noun, description = match.groups()
         kind = 'video' if noun.lower() in ('video', 'video clip', 'clip', 'animation') else 'image'
-        if description:
+        if description and not (previous and previous[0] == kind and
+                                not MEDIA_SECONDS.sub('', description).strip(' ,.!?')):
             # Preserve useful style qualifiers such as "poster" or "vertical video".
             return kind, body
-        return None
+        if not previous or previous[0] != kind:
+            return None
     drawing = _DRAW.match(body)
     if drawing and not _WRITING_DRAW.search(drawing[1]):
         return 'image', drawing[1].strip()
+    if previous and (_MEDIA_RETRY.fullmatch(MEDIA_SECONDS.sub('', body).strip()) or
+                     (match and not match[2].strip(' ,.!?'))):
+        kind, earlier = previous
+        if kind == 'video' and (seconds := MEDIA_SECONDS.search(body)):
+            earlier = MEDIA_SECONDS.sub('', earlier).strip(' ,.!?') + ' for ' + seconds[1] + ' seconds'
+        if (kind == 'video' and not re.search(r'\bimage\b', body, re.I)) or (
+                kind == 'image' and not re.search(r'\b(?:video|clip|seconds?)\b', body, re.I)):
+            return kind, earlier
+    return None
+
+
+def recent_media_request(history):
+    for item in reversed(history[-30:]):
+        if item.get('role') != 'user':
+            continue
+        saved = item.get('media_request')
+        if isinstance(saved, dict) and saved.get('kind') in ('image', 'video') and isinstance(saved.get('prompt'), str):
+            return saved['kind'], saved['prompt']
+        if request := media_request(item.get('typed_content') or item.get('content') or ''):
+            return request
     return None
 
 

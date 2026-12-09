@@ -2,6 +2,22 @@
 
 import unittest
 
+
+class MediaFollowupTests(unittest.TestCase):
+    def test_retry_uses_subject_and_new_duration_and_ignores_old_clip_length(self):
+        from chat_intent import media_request
+        from media_generation import video_seconds
+
+        first = media_request('Sir can you make a short video about yourself 4 seconds maybe')
+        kind, prompt = media_request('Interesting came out bad try do 10 second video', previous=first)
+        self.assertEqual(kind, 'video')
+        self.assertIn('about yourself', prompt)
+        self.assertEqual(video_seconds(prompt), 10)
+        kind, prompt = media_request('Hmm try make a video of a forest with trees for 5 seconds the last 2 videos you gave me were just 2 seconds')
+        self.assertEqual(kind, 'video')
+        self.assertEqual(video_seconds(prompt), 5)
+        self.assertEqual(media_request('So you did make an image can you make an image of a tree in a forest')[0], 'image')
+
 from chat_intent import chat_requests_tools, chat_web_query, media_request, requests_project_creation, wants_browser_lookup, wants_screen_action
 
 

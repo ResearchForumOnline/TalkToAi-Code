@@ -66,7 +66,7 @@ from project_templates import create_project_template
 from model_storage import clean_stale_partials
 
 from chat_intent import chat_requests_tools, chat_web_query, media_request, neutral_greeting, request_body, scene_creation_brief
-from chat_intent import scene_location_question, scene_revision_request
+from chat_intent import recent_media_request, scene_location_question, scene_revision_request
 from activity_bar import create_activity_bar
 from zero_avatar import ZeroAvatar
 from effort import LEVELS as EFFORT_LEVELS, PROFILES as EFFORT_PROFILES, DEFAULT_EFFORT, normalize_effort
@@ -439,6 +439,8 @@ class Studio(QMainWindow):
         self.voice_file_action=more_menu.addAction('Transcribe WAV…',self.choose_voice_file)
         more_menu.addAction('Local voice settings…', self.choose_voice_engines)
         more_menu.addAction('Local media settings…', self.choose_media_runtime)
+        more_menu.addAction('Media models…', lambda:self.models_dialog(media=True))
+        more_menu.addAction('GitHub connection…', self.github_connection)
         more_menu.addAction('Project workbench · playbooks & experiments',self.project_workbench)
         performance_menu=more_menu.addMenu('Local model performance')
         performance_menu.addAction('Tune local model',lambda:self.start_local_tuning(preserve_draft=True))
@@ -833,6 +835,9 @@ class Studio(QMainWindow):
             self.autosave_draft()
 
     def open_chat_link(self,url):
+        if url.toString() == 'talktoai-settings://media':
+            self.models_dialog(media=True)
+            return True
         if url.scheme() == 'talktoai-viewer' and url.host() == 'local':
             digest = url.path().removeprefix('/')
             record = next((item for item in self.task.get('artifacts', [])
@@ -1868,6 +1873,8 @@ class Studio(QMainWindow):
             self.status.setText('Local media uses a text description. Remove the attachments to generate from your message.')
             return
         self.begin_local_run(text,kind='media')
+        self.task['messages'][-1]['media_request'] = {'kind': kind, 'prompt': prompt}
+        self.persist()
         self.route_description='Local media'
         self.status.setText('Finding the local media generator…')
         cancel=self.cancel
@@ -1878,11 +1885,21 @@ class Studio(QMainWindow):
                 result=generate_media(kind,prompt,STATE,cancel,bus.publish,output_dir=directory)
                 if not cancel.is_set():
                     bus.publish('artifact',dict(result,media_job=True))
-                    bus.publish('app_reply', f'Your {kind} is ready.\n\n' + str(result['artifact']))
+                    detail = f'Saved the {kind} with local ComfyUI.'
+                    actual, requested = result.get('duration_seconds'), result.get('requested_seconds')
+                    if actual is not None:
+                        detail = f'Saved a {actual:g}-second video with local ComfyUI.'
+                    if requested is not None and (actual is None or abs(actual - requested) > .2):
+                        detail += f' The requested {requested:g}-second duration could not be verified.' if actual is None else f' You requested {requested:g} seconds.'
+                    bus.publish('message', {'role':'assistant', 'source':'local', 'content':detail,
+                                            'display_content':detail + '\n\n' + str(result['artifact'])})
             except InterruptedError:
                 pass
             except (OSError,ValueError,RuntimeError) as exc:
-                if not cancel.is_set():bus.publish('app_reply',str(exc))
+                if not cancel.is_set():
+                    bus.publish('app_reply', str(exc) + '\n\n'
+                                'Open [Media models](talktoai-settings://media) to set up the recommended local models '
+                                'or select your ComfyUI workflow. Your chat model handles the conversation.')
             finally:
                 bus.publish('finished',None)
         threading.Thread(target=work,daemon=True).start()
@@ -2026,8 +2043,20 @@ class Studio(QMainWindow):
         self.performance_label.setText('Local template · no model or API request')
 
     def natural_control(self,text):
+        from github_connector import github_request
         normalized=text.strip().lower().rstrip('.!')
         body = request_body(text)
+        if requested := github_request(body):
+            self.start_github_request(text, *requested)
+            return True
+        if (re.match(r'^(?:so )?(?:do i need|what (?:model|llm)|which (?:model|llm)|how do i (?:install|set up))\b', body, re.I)
+                and re.search(r'\b(?:image|video|media)\b', body, re.I)):
+            self.begin_local_run(text)
+            self.bus.event.emit('app_reply', 'Keep your chat model. Images and videos use a separate ComfyUI renderer. '
+                                'Open [Media models](talktoai-settings://media) → Set up recommended models, '
+                                'or select your own ComfyUI workflow.')
+            self.bus.event.emit('finished', None)
+            return True
         result = quantum_reply(text)
         if result is None and not self.task.get('pending_question'):
             result = neutral_greeting(text)
@@ -2356,7 +2385,8 @@ class Studio(QMainWindow):
                 return
             if self.accept_saved_scene(text) or self.natural_control(text):return
             text=self.prompt.toPlainText().strip()
-        if (generation := media_request(text)) and (not retry or not original.get('document_refs')):
+        media_history = messages[:index] if retry else messages
+        if (generation := media_request(text, previous=recent_media_request(media_history))) and (not retry or not original.get('document_refs')):
             if retry:
                 del messages[index:]
                 self.task.pop('chat_retry_index', None)
@@ -2974,6 +3004,19 @@ class Studio(QMainWindow):
             self.activity.event_received(kind,data)
         if kind=='documents_ready':
             self.documents_ready(data)
+            return
+        if kind == 'github_checkout':
+            if not self.cancel.is_set():
+                action, directory = data
+                self.handle_event('finished', None)
+                self.workspace = 'code'
+                self.config['last_workspace'] = 'code'
+                self.write_config()
+                self.new_task(project=directory)
+                if action in ('build', 'improve'):
+                    goal = ('Identify and build this local project. Verify the build.' if action == 'build'
+                            else 'Inspect this local project and make a focused, verifiable improvement. Run relevant checks.')
+                    self._send_queued(goal + ' Keep changes local.')
             return
         if kind == 'scene_preview':
             if self.cancel.is_set():
@@ -4077,6 +4120,57 @@ Use an available local or server model, stop a task, or steer it into a smaller 
                 self.inkling_runtime.stop()
             self.refresh_route_labels();self.refresh_connection_label();self.refresh_access_label();self.status.setText('Settings saved')
 
+    def github_connection(self):
+        from github_connector import TOKEN
+        token, ok = QInputDialog.getText(
+            self, 'GitHub connection', 'Enter a GitHub token with access to your chosen repositories. Leave blank to disconnect. This connection lasts until the app closes.',
+            QLineEdit.EchoMode.Password)
+        if not ok:
+            return
+        token = token.strip()
+        if token and not TOKEN.fullmatch(token):
+            self.status.setText('Enter a valid GitHub personal access token.')
+            return
+        self.github_token = token
+        self.status.setText('GitHub token set for this session. Try “List my GitHub repositories”.' if token else 'GitHub token cleared.')
+
+    def start_github_request(self, text, action, url):
+        from github_connector import checkout, repositories, repository
+        self.begin_local_run(text)
+        self.route_description = 'GitHub'
+        token = getattr(self, 'github_token', '')
+        cancel, emit = self.cancel, self.bus.publish
+
+        def work():
+            handed_off = False
+            try:
+                emit('status', 'Checking GitHub…')
+                if action == 'account':
+                    rows = repositories(token)
+                    report = '\n'.join(f"- [{row['name']}]({row['url']})" for row in rows)
+                    report = report + '\n\nChoose a repository URL to check, open, build or improve.' if report else 'GitHub returned no accessible repositories.'
+                else:
+                    row = repository(url, token)
+                    report = f"[{row['name']}]({row['url']}) · {row['language']} · default branch `{row['branch']}`"
+                    if action in ('open', 'clone', 'import', 'build', 'compile', 'improve', 'fix'):
+                        emit('status', 'Cloning the repository into a local Code project…')
+                        project = checkout(row, STATE, token, cancel)
+                        if not cancel.is_set():
+                            emit('app_reply', report + '\n\nChecked out to ' + str(project))
+                            handed_off = emit('github_checkout', (action, project))
+                        return
+                if not cancel.is_set():
+                    emit('app_reply', report)
+            except InterruptedError:
+                pass
+            except (OSError, ValueError, RuntimeError) as exc:
+                if not cancel.is_set():
+                    emit('app_reply', str(exc))
+            finally:
+                if not handed_off:
+                    emit('finished', None)
+        threading.Thread(target=work, daemon=True).start()
+
     def integrations_dialog(self):
         from integration_dialog import integration_dialog
         result=integration_dialog(self,self.config.get('mcp_plugins',{}))
@@ -4094,7 +4188,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         dialog.exec()
         self.refresh_files()
 
-    def models_dialog(self, checked=False, *, calls=False, video=False):
+    def models_dialog(self, checked=False, *, calls=False, video=False, media=False):
         if self.busy:return
         from model_library_dialog import ModelLibraryDialog
 
@@ -4107,9 +4201,10 @@ Use an available local or server model, stop a task, or steer it into a smaller 
                                   inkling_acceleration=self.inkling_acceleration(), inkling_model=self.config.get('inkling_model'),
                                   media_state=STATE, qwen4=self.qwen4_runtime, qwen4_root=self._qwen4_folder())
         try:
-            if (calls or video) and dialog.media:
+            if (calls or video or media) and dialog.media:
                 dialog.tabs.setCurrentIndex(next(i for i in range(dialog.tabs.count()) if dialog.tabs.tabText(i)=='Media'))
-                QTimer.singleShot(0, dialog.media.setup_person_video if video else dialog.media.setup_calls)
+                if calls or video:
+                    QTimer.singleShot(0, dialog.media.setup_person_video if video else dialog.media.setup_calls)
             dialog.exec()
         finally:
             if dialog.media and dialog.media.changed and self.voice:

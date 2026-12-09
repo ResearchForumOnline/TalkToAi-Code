@@ -49,7 +49,7 @@
   },
   {
     "path": "README.md",
-    "sha256": "d7b08f4e774ca73654a611b229c3e1c56924eb74d09e28b4d28267e5de5965d0"
+    "sha256": "d60894f64fbfdf0dfa1c16e201a029ef1002b06d8162e456c1f6ceab7a5057c5"
   },
   {
     "path": "RELEASE-NOTES.md",
@@ -65,7 +65,7 @@
   },
   {
     "path": "TalkToAi-Code.iss",
-    "sha256": "c7c8738a7b62fb7a49d16913ccbacea6932fd7c082101c2aecfb21b82977f53d"
+    "sha256": "b429296be011b3422134c622e877b5ad77b7dc0c34073dec8d5cc929becaf500"
   },
   {
     "path": "activity_bar.py",
@@ -597,7 +597,7 @@
   },
   {
     "path": "chat_intent.py",
-    "sha256": "2312038063f9c83203f6f6d2b77e713d27eaa7cb62e47c242ada549b50dc3c8f"
+    "sha256": "1ab7aaf8fc82b0c7e8a101187cb891f58689a6ab9358ace00390ac8ed4ad2968"
   },
   {
     "path": "chat_web.py",
@@ -617,7 +617,7 @@
   },
   {
     "path": "conversation.py",
-    "sha256": "bb7b24a7ce2be397fa839fce1d2547e4760cd23de9dffa621e9252389fae0558"
+    "sha256": "fff4e0b84d8940667f622d2bfd266c75424bffe784167af90c094f0b45083c95"
   },
   {
     "path": "conversation_export.py",
@@ -988,6 +988,10 @@
     "sha256": "a8fac3df64780725a28837f76b8fdff37ec04ea256242abb506d2fc4d359b8d9"
   },
   {
+    "path": "github_connector.py",
+    "sha256": "355eb317698b99394846f8013d1dcb45800072f5571aef514a65cad3091cdce8"
+  },
+  {
     "path": "hardware_probe.py",
     "sha256": "1803804fbc4ab14ed6c85acdac44dcc0df825efd3e19a2760eb1b419d9ef99e9"
   },
@@ -1045,7 +1049,7 @@
   },
   {
     "path": "media_generation.py",
-    "sha256": "c693f33b485249f428e952043747a752abae4394d457a9f7f51c3d64585a4096"
+    "sha256": "9b53d91ca4073082c10717ffea2e34ff853fba393b5fc9e7e68f49d141949bd3"
   },
   {
     "path": "media_models.py",
@@ -1061,7 +1065,7 @@
   },
   {
     "path": "media_setup.py",
-    "sha256": "7a1d3a93c86efd4fcaf36cb40ca444de211bd48f5024a27501354fbde5f2617c"
+    "sha256": "e55b8477ea8efc036099388ff591f94385c45c110c3025618c4e2272656aec9c"
   },
   {
     "path": "model_library.py",
@@ -1404,6 +1408,10 @@
     "sha256": "066a2156d25fc4407bf408a5aca0d8df55f18357f1662a2e42860ca1df6c3971"
   },
   {
+    "path": "store/RELEASE_NOTES_1.11.15.0.md",
+    "sha256": "004ea20e2604ae1523a2d61c9de68d51a766648a55b5e01c63085b5a6470d66a"
+  },
+  {
     "path": "store/RELEASE_NOTES_1.11.2.0.md",
     "sha256": "4576ae4046f41142543bb9b440a66d54bf184f1b051f6fb59e49a394b68d42e3"
   },
@@ -1441,11 +1449,11 @@
   },
   {
     "path": "store/build-msix.ps1",
-    "sha256": "79962d6fa382e60bd9fa1645de0f19c3df39ea42d8a38b73207a6410ca3947ca"
+    "sha256": "0311b817bd57cac54d8f4818c7e5b6288ca1d5b2e3aba1b39097e509197ca6ff"
   },
   {
     "path": "store/build-payload.ps1",
-    "sha256": "d00773d6476a2898af14dd4616b4058d15bcfaef9f3665c8afcafc43035b48b4"
+    "sha256": "6f0bcf273e4492295a2cb3eec0cc0c4587648f97e7a1008530eb6c5422876bd6"
   },
   {
     "path": "stream_dictation.py",
@@ -1453,7 +1461,7 @@
   },
   {
     "path": "studio.py",
-    "sha256": "9664c3682a52c0b69ff487770f9f6d597ff3a0fc9ad4e8afe64a7e4d399b4bbe"
+    "sha256": "b36b11dc3f77ab04148bdaf278ee185cb12d8a43527a57975ec553bbe298ab6c"
   },
   {
     "path": "task_checklist.py",
@@ -1541,11 +1549,11 @@
   },
   {
     "path": "test_chat_intent.py",
-    "sha256": "d5f55bdbc904a788d007c185aa2876dfa331bac8ac20c66f0f12e51eb86095ad"
+    "sha256": "dd59c0b88c0c0b6eac3153b49de23409168e560ad5bcfcae0e26e701a58188fc"
   },
   {
     "path": "test_chat_ui.py",
-    "sha256": "4726f74017cd8df2f26e0e0bda70f035068702e505e0d0b86f0b935a7cc5a9d8"
+    "sha256": "7bb8b4ccf77a81a74ee04a6a19240528f81d0d7302a048bb4dac84129bf0cb88"
   },
   {
     "path": "test_chat_web.py",
@@ -1645,7 +1653,7 @@
   },
   {
     "path": "test_media_generation.py",
-    "sha256": "e002a00fecf838d1f21afe9faeee55457fca289d1a6eb3f11856798603d270a3"
+    "sha256": "dabc12b61127c3b720edd2f0d6cb904f37b28b257a71119df6015061891f299d"
   },
   {
     "path": "test_model_library.py",
@@ -1873,7 +1881,7 @@
   },
   {
     "path": "updates.py",
-    "sha256": "78fd7ee3247efb3e3fe51c92c28779461e97949084c66e61518c3c94fe0084a8"
+    "sha256": "b3134b5fedb35b8e0a667f3f3bcfd9e79f7941cb49a5e3b4213d33d3e926d151"
   },
   {
     "path": "voice_call_bar.py",

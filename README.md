@@ -4,7 +4,7 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.11.14.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.11.15.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
 
 **Talk to your current Chat or Code project.** Select **Voice mode**, speak and pause. The reply plays aloud and the microphone opens for your next turn. **Interrupt** gives you the floor. With headphones, enable **Interrupt by speaking** in Call options.
 
@@ -17,6 +17,8 @@
 Open **Call options → Set up local voice and microphone models** for English live captions, Whisper recognition and Kokoro voices. Zero offers three British male voices: Fable, George and Lewis. Natural prefers Fable when installed. With hands-free interruption enabled, say "Stop Zero", pause for the microphone, then ask your next question. You can also use the Interrupt button. AI Person Auto can use an installed Qwen3.5 9B or Qwen3 8B on an 8 GB GPU. You can choose **Natural** or **Fast** yourself. Under **Video options**, you can import a performance or install MuseTalk for speech-generated mouth movement on a compatible NVIDIA GPU. The included videos and speech animation work on CPU.
 
 For images and video, open **Models → Media**, choose your drive and select **Set up recommended models**.
+
+To work with GitHub, ask “Check this repo https://github.com/owner/repo” or replace “Check” with “Build” or “Improve” to open a local Code project. Open **More → GitHub connection** for private repositories or to list your repositories. A fine-grained token with repository Contents read access works for importing the repositories you select. Use your regular Git sign-in for remote Git operations.
 
 Use **New session in folder…** to work on a different drive. **Memory** shows where the conversation, project and models are stored. You can pin a goal for that session, change the folder for future GGUF downloads and see which earlier user messages were recalled when a long conversation filled the model’s context.
 

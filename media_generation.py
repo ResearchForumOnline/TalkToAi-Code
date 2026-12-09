@@ -13,6 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
+from chat_intent import MEDIA_SECONDS
 
 
 SETUP_URL = 'https://docs.comfy.org/installation/system_requirements'
@@ -180,6 +181,7 @@ def _default_image(cache, cancel, path, preset=None):
 
 
 def _default_video(cache, cancel, path, prompt):
+    seconds = video_seconds(prompt)
     needed = [('UNETLoader', 'unet_name', 'wan2.1_t2v_1.3B_fp16.safetensors'),
               ('CLIPLoader', 'clip_name', 'umt5_xxl_fp8_e4m3fn_scaled.safetensors'),
               ('VAELoader', 'vae_name', 'wan_2.1_vae.safetensors')]
@@ -198,6 +200,8 @@ def _default_video(cache, cancel, path, prompt):
         width, height, frames, steps = 832, 480, 33, 24
     else:
         width, height, frames, steps = 512, 320, 33, 20
+    if seconds is not None:
+        frames = 4 * round((16 * seconds - 1) / 4) + 1
     return {
         '1': {'class_type':'UNETLoader', 'inputs':{'unet_name':models[0], 'weight_dtype':'default'}},
         '2': {'class_type':'CLIPLoader', 'inputs':{'clip_name':models[1], 'type':'wan'}},
@@ -384,6 +388,31 @@ def _mp4_boxes(handle, start, end):
     raise ValueError('Invalid MP4 box structure.')
 
 
+def video_seconds(prompt):
+    matches = list(MEDIA_SECONDS.finditer(prompt))
+    if not matches:
+        return None
+    seconds = float(matches[-1][1])
+    if not 0.5 <= seconds <= 10:
+        raise ValueError('The local video route supports requested durations from 0.5 to 10 seconds.')
+    return seconds
+
+
+def _mp4_duration(handle, size):
+    for tag, start, end in _mp4_boxes(handle, 0, size):
+        if tag == b'moov':
+            for name, left, right in _mp4_boxes(handle, start, end):
+                if name != b'mvhd':
+                    continue
+                handle.seek(left)
+                data = handle.read(min(32, right - left))
+                if len(data) >= 32 and data[0] in (0, 1):
+                    scale, units = struct.unpack_from('>IQ' if data[0] else '>II', data, 20 if data[0] else 12)
+                    if scale and 0 < units / scale < 3600:
+                        return units / scale
+    return None
+
+
 def _valid_mp4(handle, size):
     has_brand = has_samples = has_video = False
     for tag, start, end in _mp4_boxes(handle, 0, size):
@@ -490,7 +519,13 @@ def _media_format(path, extension, kind, size):
         valid = _valid_mp4(handle, size) if extension == '.mp4' else _valid_webm(handle, size)
     if not valid:
         raise ValueError('ComfyUI returned an invalid video container or a file without a video track.')
-    return {'format': extension[1:].upper()}
+    metadata = {'format': extension[1:].upper()}
+    if extension == '.mp4':
+        with path.open('rb') as handle:
+            seconds = _mp4_duration(handle, size)
+        if seconds is not None:
+            metadata['duration_seconds'] = round(seconds, 3)
+    return metadata
 
 
 def _download(name, kind, directory, cancel):
@@ -554,6 +589,8 @@ def generate_media(kind, prompt, state, cancel, emit, output_dir=None):
         raise ValueError('Choose image or video generation.')
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 6000:
         raise ValueError('Enter a media prompt between 1 and 6,000 characters.')
+    seconds = video_seconds(prompt) if kind == 'video' else None
+    prompt = re.sub(r'\b(?:of|about) yourself\b', 'depicting Agent Zero, a fictional hooded digital assistant in dark clothing with violet rim lighting', prompt, flags=re.I)
     _check_cancel(cancel)
     state = Path(state)
     path = state / 'media' / f'{kind}.workflow.json'
@@ -604,5 +641,6 @@ def generate_media(kind, prompt, state, cancel, emit, output_dir=None):
         'title': f'Generated {kind}',
         'backend': 'local-comfyui',
         'prompt_id': job_id,
+        **({'requested_seconds': seconds} if seconds is not None else {}),
         **metadata,
     }

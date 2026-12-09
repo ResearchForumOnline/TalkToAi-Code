@@ -427,8 +427,19 @@ class ChatUITests(unittest.TestCase):
         self.agent.assert_not_called()
         self.assertTrue(self.w.media_card.isVisible())
         self.assertTrue(self.w.media_preview.isVisible())
-        self.assertIn('Your image is ready',self.w.transcript.toPlainText())
+        self.assertIn('Saved the image with local ComfyUI',self.w.transcript.toPlainText())
         self.assertIsNone(self.w.retry_index())
+
+    def test_github_build_hands_the_imported_checkout_to_code(self):
+        remote = {'name':'owner/repo', 'url':'https://github.com/owner/repo', 'language':'Python', 'branch':'main'}
+        with patch('github_connector.repository', return_value=remote), \
+                patch('github_connector.checkout', return_value=self.root) as clone, \
+                patch.object(self.w, '_send_queued') as build:
+            self.submit('I want you to build me this repo https://github.com/owner/repo')
+            self.wait_for(lambda: self.w.workspace == 'code' and not self.w.busy)
+        self.assertEqual(self.w.task['project'], str(self.root))
+        clone.assert_called_once()
+        self.assertIn('Verify the build', build.call_args.args[0])
 
     def test_public_web_question_with_a_tool_free_model_needs_no_project_and_keeps_real_sources(self):
         w = self.w

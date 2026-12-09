@@ -64,7 +64,7 @@ def _image(format='PNG', animated=False):
 class MediaSetupTests(unittest.TestCase):
     def test_pack_uses_verified_existing_file_and_applies_only_after_ready(self):
         with tempfile.TemporaryDirectory() as temp:
-            root, state = Path(temp) / 'model-disk', Path(temp) / 'profile'
+            root, state = Path(temp).resolve() / 'model-disk', Path(temp) / 'profile'
             file = ModelFile('upstream/path/fixture.bin', 4, hashlib.sha256(b'good').hexdigest())
             preset = MediaPreset('Dictation fixture','dictation','Test','org/model','a'*40,((file,'voice'),))
             destination = root / 'voice' / 'fixture.bin'
