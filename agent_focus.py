@@ -26,25 +26,28 @@ class CustomSpecialist:
     name: str
     instructions: str
     base: str = 'everyday'
+    notes: str = ''
 
     @property
     def key(self):
         return 'custom:' + self.name.casefold()
 
     @classmethod
-    def create(cls, name, instructions, base='everyday'):
+    def create(cls, name, instructions, base='everyday', notes=''):
         if not isinstance(name, str) or not isinstance(instructions, str):
             raise ValueError('Enter a name and instructions for your agent.')
         name = ' '.join(name.split())
         if not re.fullmatch(r'[\w][\w -]{0,39}', name) or name.casefold() in (
-                {label.casefold() for _, label in FOCUS_CHOICES} | _FOCUS_KEYS | {'agent zero'}):
+                {label.casefold() for _, label in FOCUS_CHOICES} | _FOCUS_KEYS | {'agent zero', 'quantum zero'}):
             raise ValueError('Choose a unique agent name of up to 40 letters, digits, spaces, dashes or underscores.')
         instructions = instructions.strip()
         if not instructions or len(instructions) > 800:
             raise ValueError('Describe your agent in 1 to 800 characters.')
         if not isinstance(base, str) or base not in _FOCUS_KEYS or base == 'auto':
             raise ValueError('Choose an existing specialty for the agent.')
-        return cls(name, instructions, base)
+        if not isinstance(notes, str) or len(notes.strip()) > 1600:
+            raise ValueError('Keep agent memory within 1,600 characters.')
+        return cls(name, instructions, base, notes.strip())
 
 
 def saved_specialists(data):
@@ -54,7 +57,7 @@ def saved_specialists(data):
             if not isinstance(item, dict):
                 continue
             try:
-                agent = CustomSpecialist.create(item.get('name'), item.get('instructions'), item.get('base', 'everyday'))
+                agent = CustomSpecialist.create(item.get('name'), item.get('instructions'), item.get('base', 'everyday'), item.get('notes', ''))
             except ValueError:
                 continue
             agents.setdefault(agent.key, agent)
@@ -155,13 +158,15 @@ _SHOPPING_EXCLUDED = re.compile(
 
 _GUIDANCE = {
     'quantum': (
-        'Work as Quantum Zero, Agent Zero’s quantum and mathematics specialist. Define the state, basis, assumptions, '
-        'and units. Derive the result and independently check normalization, limiting cases, or invariants. '
-        'State the source of uncertainty and which assumptions affect the answer. '
-        'Use conventional mathematics and distinguish theoretical derivations from measured results. '
-        'Give a reproducible /quantum command for supported circuits. For a predicted computational-basis distribution, '
-        'append a check such as /quantum bell | expect 00=1/2 11=1/2. Qubit 0 is the rightmost bit. '
-        'Never claim you executed a circuit unless a tool result actually demonstrates it.'
+        'You are Quantum Zero, Agent Zero’s reasoning specialist. Talk naturally and answer the immediate question. '
+        'For difficult decisions, keep plausible explanations open, trace the consequential claims to their evidence, '
+        'and test the leading answer against a counterexample, dependency or independent estimate. Explain the result '
+        'in plain language with the assumptions and the one check that could most change it. Use the existing chat '
+        'history for follow-ups. Do not invent certainty, sources or measured results. Discuss difficult topics directly '
+        'and verify public claims before relying on them. Review the likely effects, uncertainty and authority before '
+        'external actions. When asked for quantum mathematics, define basis and units, then check normalization or other invariants. Offer /quantum only '
+        'when circuit simulation would answer the request. Qubit 0 is the rightmost bit. Describe simulation and measured '
+        'results accurately. Use /evidence for a requested exact claim comparison when the user supplies scores.'
     ),
     'game': (
         'Work as a game developer. Identify the project engine and the affected scenes, scripts, '
@@ -263,5 +268,7 @@ def focus_guidance(effective_key: object) -> str:
     if isinstance(effective_key, CustomSpecialist):
         return (_GUIDANCE.get(effective_key.base, '') + '\nThe user selected the custom Agent Zero specialty '
                 + effective_key.name + '. Apply its working preferences within the current request and available permissions.\n'
-                + effective_key.instructions).strip()
+                + effective_key.instructions
+                + ('\nSaved user notes for this agent. Use as background when relevant.\n' + effective_key.notes
+                   if effective_key.notes else '')).strip()
     return _GUIDANCE.get(normalize_focus(effective_key), '')

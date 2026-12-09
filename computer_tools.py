@@ -169,6 +169,29 @@ class ComputerTools:
         if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
         control.click_input(**click_point)
 
+    def _set_checked(self, observed, value):
+        from pywinauto.uia_defines import NoPatternInterfaceError
+
+        if value not in ('on', 'off'):
+            raise ValueError('Use on or off for a checkbox.')
+        control = observed.wrapper
+        try:
+            state = control.get_toggle_state()
+        except (AttributeError, NoPatternInterfaceError):
+            raise ValueError('The observed control does not expose a checkbox state.') from None
+        if type(state) is not int or state not in (0, 1):
+            raise ValueError('The control has an indeterminate or unavailable checkbox state.')
+        expected = int(value == 'on')
+        changed = state != expected
+        if changed:
+            if self.cancel.is_set():
+                raise InterruptedError('Computer control stopped.')
+            control.toggle()
+            self._validate_control(observed)
+            state = control.get_toggle_state()
+        return json.dumps({'requested': value, 'changed': changed, 'observed': state == expected,
+                           'instruction': 'Inspect the window again before another input.'})
+
     def execute(self, action, target='', value=''):
         if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
         self.connect()
@@ -226,10 +249,17 @@ class ComputerTools:
                     key=f'{snapshot}:{len(entries)}'
                     bounds=_bounds(control.rectangle())
                     observed=ObservedControl(control,name,info.control_type,_runtime_id(info),bounds)
-                    entries.append({'id':key,'name':name,'type':observed.role,
-                                    'enabled':bool(control.is_enabled()),
-                                    'bounds':list(bounds)})
-                    self.controls[key]=observed
+                    entry = {'id': key, 'name': name, 'type': observed.role,
+                             'enabled': bool(control.is_enabled()), 'bounds': list(bounds)}
+                    if observed.role == 'CheckBox':
+                        try:
+                            state = control.get_toggle_state()
+                            if type(state) is int and state in (0, 1, 2):
+                                entry['checked'] = ('off', 'on', 'mixed')[state]
+                        except Exception:
+                            pass  # A visible checkbox can lack the Toggle pattern.
+                    entries.append(entry)
+                    self.controls[key] = observed
                 except Exception:
                     truncated=True
                     continue
@@ -283,8 +313,8 @@ class ComputerTools:
             return json.dumps({'artifact':str(path),'type':'image','window_bounds':list(bounds),
                                'coordinate_system':'window-relative x,y',
                                'note':'Use point coordinates only from this screenshot. It expires after 30 seconds or a window move. Inspect after input; screenshot alone does not prove a task result.'})
-        if action not in ('click','fill','select','focus','activate','key','scroll','click_point'):raise ValueError('Unknown computer action.')
-        targets_control=action in ('click','fill','select','focus') or (action=='scroll' and target)
+        if action not in ('click','fill','select','set_checked','focus','activate','key','scroll','click_point'):raise ValueError('Unknown computer action.')
+        targets_control=action in ('click','fill','select','set_checked','focus') or (action=='scroll' and target)
         observed=self._control_for_target(target) if targets_control else None
         control=self._validate_control(observed) if observed else None
         self.observed=0
@@ -302,6 +332,7 @@ class ComputerTools:
                 self._click_control(observed)
         elif action=='fill':control.set_edit_text(value)
         elif action=='select':control.select(value)
+        elif action=='set_checked':return self._set_checked(observed, value)
         elif action=='focus':control.set_focus()
         elif action=='activate':self._activate()
         elif action=='key':

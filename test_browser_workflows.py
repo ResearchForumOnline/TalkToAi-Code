@@ -28,7 +28,10 @@ class Fixture(BaseHTTPRequestHandler):
             html='''<title>Fixture</title><h1>Original fixture</h1>
 <button aria-label="Save project" onclick="document.querySelector('#status').textContent='Saved successfully'">+</button>
 <p id="status">Waiting</p>
-<label>Player name <input oninput="document.querySelector('#status').textContent=this.value"></label>
+<button onclick="setTimeout(() => document.querySelector('#status').textContent='Delayed save verified',420)">Save asynchronously</button>
+<label>Quality <select onchange="document.querySelector('#status').textContent=this.value"><option>Quick</option><option>Balanced</option></select></label>
+<label>Player name <input oninput="document.querySelector('#status').textContent=this.value"
+  onkeydown="if(event.key === 'Enter') document.querySelector('#status').textContent='Name confirmed'"></label>
 <label>Private field <input type="password"></label>
 <button aria-label="Duplicate" onclick="document.querySelector('#status').textContent='Selected first duplicate'">A</button>
 <button aria-label="Duplicate" onclick="document.querySelector('#status').textContent='Selected second duplicate'">B</button>
@@ -58,6 +61,18 @@ class BrowserWorkflowTests(unittest.TestCase):
     def test_accessible_name_click(self):
         result=json.loads(self.tools.execute('click','Save project'))
         self.assertIn('Saved successfully',result['page'])
+    def test_select_targeted_key_and_wait_for_observable_result(self):
+        observation = json.loads(self.tools.execute('select', 'Quality', 'Balanced'))
+        self.assertIn('Balanced', observation['page'])
+        observation = json.loads(self.tools.execute('press', 'Player name', 'Enter'))
+        self.assertIn('Name confirmed', observation['page'])
+        self.tools.execute('click', 'Save asynchronously')
+        waited = json.loads(self.tools.execute('wait_for', 'Delayed save verified', '3'))
+        self.assertTrue(waited['observed'])
+        self.assertFalse(json.loads(self.tools.execute('wait_for', 'Another result', '0'))['observed'])
+        with self.assertRaisesRegex(PermissionError, 'Name one Store package'):
+            self.tools.execute('upload_package', 'Save asynchronously')
+
     def test_ambiguous_name_never_clicks(self):
         with self.assertRaisesRegex(ValueError,'2 visible controls'):
             self.tools.execute('click','Duplicate')

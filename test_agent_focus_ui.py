@@ -87,8 +87,11 @@ class AgentFocusUITests(unittest.TestCase):
         self.assertEqual(w.task['messages'], [])
         self.assertEqual(w.task_list.count(), 1)
         quantum_chat = w.task['id']
-        bell = next(button for button in w.quantum_actions.findChildren(QPushButton) if button.text() == 'Bell check')
-        QTest.mouseClick(bell, Qt.MouseButton.LeftButton)
+        self.assertEqual(w.quantum_actions.text(), 'Advanced')
+        self.assertEqual(w.zero_avatar.title.text(), 'Quantum Zero')
+        actions = {action.text(): action for action in w.quantum_actions.menu().actions()}
+        self.assertIn('Evidence check', actions)
+        actions['Bell check'].trigger()
         self.assertTrue(w.prompt.toPlainText().startswith('/quantum bell'))
         QTest.keyClick(w.prompt, Qt.Key.Key_Return)
         self.wait(w)

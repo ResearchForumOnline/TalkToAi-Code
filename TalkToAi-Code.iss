@@ -3,7 +3,7 @@
 ; %LOCALAPPDATA%\TalkToAiCode, so upgrades/uninstalls do not erase it.
 
 #define AppName "TalkToAi Code"
-#define AppVersion "9.2.15"
+#define AppVersion "9.2.16"
 #define AppExeName "TalkToAiCode.exe"
 #ifndef PayloadDirectory
   #define PayloadDirectory "dist-studio-store\TalkToAiCode"

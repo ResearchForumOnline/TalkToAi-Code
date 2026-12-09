@@ -13,7 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
-from chat_intent import MEDIA_SECONDS
+from chat_intent import MEDIA_SECONDS, video_aspect
 
 
 SETUP_URL = 'https://docs.comfy.org/installation/system_requirements'
@@ -202,6 +202,13 @@ def _default_video(cache, cancel, path, prompt):
         width, height, frames, steps = 512, 320, 33, 20
     if seconds is not None:
         frames = 4 * round((16 * seconds - 1) / 4) + 1
+    aspect = video_aspect(prompt)
+    if aspect in ('16:9', '9:16'):
+        height = 16 * round(width * 9 / 256)
+        if aspect == '9:16':
+            width, height = height, width
+    elif aspect == '1:1':
+        width = height = 16 * int((width * height) ** .5 / 16)
     return {
         '1': {'class_type':'UNETLoader', 'inputs':{'unet_name':models[0], 'weight_dtype':'default'}},
         '2': {'class_type':'CLIPLoader', 'inputs':{'clip_name':models[1], 'type':'wan'}},
@@ -415,6 +422,7 @@ def _mp4_duration(handle, size):
 
 def _valid_mp4(handle, size):
     has_brand = has_samples = has_video = False
+    dimensions = {}
     for tag, start, end in _mp4_boxes(handle, 0, size):
         if tag == b'ftyp' and end - start >= 8:
             handle.seek(start)
@@ -427,15 +435,22 @@ def _valid_mp4(handle, size):
             for name, first, last in _mp4_boxes(handle, start, end):
                 if name != b'trak':
                     continue
+                video_track = False
+                width = height = 0
                 for name, left, right in _mp4_boxes(handle, first, last):
-                    if name != b'mdia':
-                        continue
-                    for name, substart, subend in _mp4_boxes(handle, left, right):
-                        if name == b'hdlr' and subend - substart >= 12:
-                            handle.seek(substart + 8)
-                            if handle.read(4) == b'vide':
-                                has_video = True
-    return has_brand and has_samples and has_video
+                    if name == b'tkhd' and right - left >= 84:
+                        handle.seek(right - 8)
+                        width, height = (n >> 16 for n in struct.unpack('>II', handle.read(8)))
+                    elif name == b'mdia':
+                        for atom, substart, subend in _mp4_boxes(handle, left, right):
+                            if atom == b'hdlr' and subend - substart >= 12:
+                                handle.seek(substart + 8)
+                                video_track = handle.read(4) == b'vide'
+                if video_track:
+                    has_video = True
+                    if width and height and not dimensions:
+                        dimensions = {'width': width, 'height': height}
+    return dimensions if has_brand and has_samples and has_video else None
 
 
 def _vint(handle, element_id=False):
@@ -515,16 +530,20 @@ def _media_format(path, extension, kind, size):
             return {'format': _IMAGE_FORMATS[extension], **dimensions}
         except (OSError, SyntaxError, EOFError, Image.DecompressionBombError):
             raise ValueError('ComfyUI returned an unreadable image or GIF.') from None
+    metadata = {'format': extension[1:].upper()}
     with path.open('rb') as handle:
-        valid = _valid_mp4(handle, size) if extension == '.mp4' else _valid_webm(handle, size)
+        if extension == '.mp4':
+            video = _valid_mp4(handle, size)
+            valid = video is not None
+            if valid:
+                metadata.update(video)
+                seconds = _mp4_duration(handle, size)
+                if seconds is not None:
+                    metadata['duration_seconds'] = round(seconds, 3)
+        else:
+            valid = _valid_webm(handle, size)
     if not valid:
         raise ValueError('ComfyUI returned an invalid video container or a file without a video track.')
-    metadata = {'format': extension[1:].upper()}
-    if extension == '.mp4':
-        with path.open('rb') as handle:
-            seconds = _mp4_duration(handle, size)
-        if seconds is not None:
-            metadata['duration_seconds'] = round(seconds, 3)
     return metadata
 
 

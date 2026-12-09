@@ -156,9 +156,9 @@ class ZeroAvatar(QFrame):
         copy.setContentsMargins(0, 6, 0, 6)
         copy.setSpacing(5)
         copy.addStretch()
-        title = QLabel('Agent Zero')
-        title.setStyleSheet('color:#f2effa; font-size:24px; font-weight:700;')
-        copy.addWidget(title)
+        self.title = QLabel('Agent Zero')
+        self.title.setStyleSheet('color:#f2effa; font-size:24px; font-weight:700;')
+        copy.addWidget(self.title)
         self.status = QLabel()
         self.status.setTextFormat(Qt.PlainText)
         self.status.setWordWrap(True)
@@ -175,6 +175,10 @@ class ZeroAvatar(QFrame):
         self.after_wake = 'connecting'
         self.set_motion(motion)
         self.display('idle', self.label)
+
+    def set_agent_name(self, name):
+        self.title.setText(name)
+        self.setAccessibleName(name + ' live status')
 
     def set_motion(self, enabled):
         self.portrait.set_motion(enabled)

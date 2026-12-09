@@ -22,7 +22,7 @@ class NativeDesktopAcceptance(unittest.TestCase):
             script.write_text('''Add-Type -AssemblyName System.Windows.Forms
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'TalkToAi disposable control acceptance'
-$form.Width = 520; $form.Height = 220
+$form.Width = 520; $form.Height = 250
 $inputBox = New-Object System.Windows.Forms.TextBox
 $inputBox.AccessibleName = 'Acceptance player name'
 $inputBox.Left = 20; $inputBox.Top = 20; $inputBox.Width = 250
@@ -39,7 +39,10 @@ $button.Add_Click({
     $label.Text = 'Hello ' + $inputBox.Text
     if ($script:clicks -gt 1) { $label.Text += ' click ' + $script:clicks }
 })
-$form.Controls.AddRange(@($inputBox,$button,$label,$plain))
+$check = New-Object System.Windows.Forms.CheckBox
+$check.Text = 'Verify checkbox'
+$check.Left = 20; $check.Top = 166; $check.Width = 170
+$form.Controls.AddRange(@($inputBox,$button,$label,$plain,$check))
 [System.Windows.Forms.Application]::Run($form)
 ''',encoding='utf-8')
             fixture=subprocess.Popen(['powershell.exe','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',str(script)],
@@ -77,6 +80,12 @@ $form.Controls.AddRange(@($inputBox,$button,$label,$plain))
                 session.execute('click','Click plain label')
                 observed=json.loads(session.execute('inspect','','Plain label received one click'))
                 self.assertEqual([control['name'] for control in observed['controls']],['Plain label received one click'])
+                checkbox = json.loads(session.execute('inspect', '', 'Verify checkbox'))['controls'][0]
+                self.assertEqual(checkbox['checked'], 'off')
+                receipt = json.loads(session.execute('set_checked', checkbox['id'], 'on'))
+                self.assertTrue(receipt['observed'])
+                checkbox = json.loads(session.execute('inspect', '', 'Verify checkbox'))['controls'][0]
+                self.assertEqual(checkbox['checked'], 'on')
                 session.close()
                 self.assertTrue(any(item['handle']==target['handle'] for item in json.loads(session.execute('windows'))))
             finally:

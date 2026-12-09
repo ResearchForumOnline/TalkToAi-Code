@@ -14,6 +14,34 @@ from test_openai_provider import responses_fixture
 
 
 class LocalChatRetentionTests(unittest.TestCase):
+    def test_quantum_review_runs_only_when_requested_and_shows_the_final_answer(self):
+        from conversation import conversational_reply
+        calls = []
+        emitted = []
+
+        def stream(url, payload, cancel):
+            calls.append(payload)
+            content = ('An independent check would use traffic history.'
+                       if len(calls) == 1 else 'Allow a larger travel buffer.')
+            yield {'message': {'content': content}}
+            yield {'done': True}
+
+        history = [{'role':'user','content':'How long will it take?'},
+                   {'role':'assistant','content':'About an hour.'},
+                   {'role':'user','content':'Double-check your answer.'}]
+        conversational_reply(None, 'fixture', history, threading.Event(), lambda *event: emitted.append(event),
+                             {}, stream, focus='quantum')
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]['options']['num_predict'], 384)
+        prompt = calls[1]['messages'][0]['content']
+        self.assertIn('independent check would use traffic history', prompt)
+        self.assertIn('About an hour.', str(calls[1]['messages']))
+        self.assertEqual([v for k, v in emitted if k == 'delta'], ['Allow a larger travel buffer.'])
+        calls.clear()
+        conversational_reply(None, 'fixture', history[:1], threading.Event(), lambda *_: None,
+                             {}, stream, focus='quantum')
+        self.assertEqual(len(calls), 1)
+
     def test_old_decisions_and_corrections_reach_the_model_at_multiple_depths(self):
         from copy import deepcopy
         from session_recall import recall

@@ -31,8 +31,8 @@ CHROMIUM_PROGRAMS = {
     'brave': (('brave-browser', 'brave-browser-stable', 'brave'), 'BraveSoftware/Brave-Browser/Application/brave.exe', 'Brave Browser'),
     'chromium': (('chromium', 'chromium-browser'), '', 'Chromium'),
 }
-_ACTIONS = {'search','open','tabs','switch','new_tab','inspect','click','fill','press','back','reload','screenshot'}
-_INPUT_ACTIONS = {'click', 'fill', 'press'}
+_ACTIONS = {'search','open','tabs','switch','new_tab','inspect','click','fill','select','press','upload_package','wait_for','back','reload','screenshot'}
+_INPUT_ACTIONS = {'click', 'fill', 'select', 'press', 'upload_package'}
 _REF = re.compile(r'(?:f[0-9]+)?e[0-9]+\Z')
 _ACCESSIBLE_NODE = re.compile(r'^(?P<indent>\s*)- (?P<role>[a-z][a-z0-9-]*)(?: (?P<name>"(?:[^"\\]|\\.)*"))?(?P<rest>.*)$')
 _NODE_PROPERTY = re.compile(r'^\s*\[([^\]\r\n]+)\]')
@@ -330,7 +330,7 @@ class BrowserTools:
     def _execute(self, action, target, value):
         if self.cancel.is_set():raise InterruptedError('Task stopped.')
         if action not in _ACTIONS:
-            raise ValueError('Use search, open, tabs, switch, new_tab, inspect, click, fill, press, back, reload or screenshot.')
+            raise ValueError('Use search, open, tabs, switch, new_tab, inspect, click, fill, select, press, upload_package, wait_for, back, reload or screenshot.')
         if (action=='open' or (action=='new_tab' and target)) and not web_url(target):
             raise ValueError('Enter an http(s) page URL without credentials.')
         preferred=str(value or self.search_engine).strip().lower() if action=='search' else ''
@@ -394,6 +394,7 @@ class BrowserTools:
         elif action=='open':
             self.page.goto(target,wait_until='domcontentloaded',timeout=25000)
         elif action in _INPUT_ACTIONS:self._input(action,target,value)
+        elif action=='wait_for':return self._wait_for(target, value)
         elif action=='back':self.page.go_back(wait_until='domcontentloaded',timeout=15000)
         elif action=='reload':self.page.reload(wait_until='domcontentloaded',timeout=15000)
         elif action=='screenshot':
@@ -414,6 +415,60 @@ class BrowserTools:
             raise ValueError('The browser navigated to a non-web page. List the tabs and select an HTTP or HTTPS page.')
         self.page.wait_for_load_state('domcontentloaded',timeout=8000)
         return self._observe()
+
+    def _upload_partner_package(self, page, element):
+        from playwright.sync_api import Error as PlaywrightError
+
+        original = getattr(self, 'approved_partner_package', None)
+        if original is None:
+            raise PermissionError('Name one Store package in the current request before asking to upload it.')
+        path = (self.project / original).resolve(strict=True)
+        if not path.is_relative_to(self.project.resolve()) or not path.is_file():
+            raise ValueError('Use a Store package inside the selected project.')
+        if not re.fullmatch(r'\.(?:msix|appx)(?:bundle|upload)?', path.suffix, re.I):
+            raise ValueError('Use an MSIX or APPX Store package.')
+        if (urlsplit(page.url).netloc.lower() != 'partner.microsoft.com' or urlsplit(page.url).scheme != 'https'
+                or not element.evaluate("el => el.ownerDocument.location.origin === 'https://partner.microsoft.com'")):
+            raise PermissionError('Use the observed Packages page in Microsoft Partner Center.')
+        self._require_observation()
+        if element.evaluate("el => el.matches('input[type=file]')"):
+            self._require_observation()
+            element.set_input_files(str(path), timeout=3500)
+        else:
+            try:
+                with page.expect_file_chooser(timeout=3500) as pending:
+                    element.click(timeout=2500)
+                chooser = pending.value
+            except PlaywrightError:
+                raise ValueError('The selected control did not open a file chooser. Inspect the current Packages page.') from None
+            if not chooser.element.evaluate("el => el.ownerDocument.location.origin === 'https://partner.microsoft.com'"):
+                raise PermissionError('The file chooser belongs to a different site.')
+            self._require_observation()
+            chooser.set_files(str(path), timeout=3500)
+
+    def _wait_for(self, target, value):
+        expected = ' '.join(str(target).split())
+        try:
+            seconds = float(value or 5)
+        except (TypeError, ValueError):
+            raise ValueError('Use a timeout from 0 to 10 seconds.') from None
+        if not expected or len(expected) > 250 or not 0 <= seconds <= 10:
+            raise ValueError('Use exact visible text up to 250 characters and a timeout from 0 to 10 seconds.')
+        page = self.page
+        deadline = time.monotonic() + seconds
+        while True:
+            if page.is_closed():
+                raise ValueError('The selected page closed during the wait. List tabs before resuming.')
+            result = json.loads(self._observe())
+            # Check bounded rendered text and independently exposed accessible names.
+            _, separator, visible = result['page'].partition('\n\nVisible page text\n')
+            names = (entry[2] for entry in self.observed_refs.values())
+            keys = [*names, *(visible.splitlines() if separator else ())]
+            matched = any(' '.join(key.split()).casefold() == expected.casefold() for key in keys)
+            if matched or time.monotonic() >= deadline:
+                result.update(observed=matched, expected=expected)
+                return json.dumps(result)
+            page.wait_for_timeout(200)
 
     def _configure_page(self,page):
         if page in self.page_generations:return
@@ -466,7 +521,7 @@ class BrowserTools:
         from playwright.sync_api import Error as PlaywrightError
         self._require_observation()
         page=self.page
-        element=self._target(target) if action!='press' else None
+        element = self._target(target) if action != 'press' or value else None
         opened=[]
         try:
             expects_popup = action == 'click' and element.evaluate("""el => {
@@ -474,11 +529,12 @@ class BrowserTools:
                 return !!link && (link.getAttribute('target') ||
                     link.ownerDocument.querySelector('base[target]')?.target || '').toLowerCase() === '_blank';
             }""")
-            if action=='fill' and element.evaluate(r"""el => el.matches('input[type=password]') ||
+            if element and action in ('fill', 'press') and element.evaluate(r"""el => el.matches('input[type=password]') ||
                     /(?:^|\s)(?:current-password|new-password|one-time-code)(?:\s|$)/i.test(el.autocomplete || '')"""):
                 raise ValueError('The password field or verification-code field requires user input.')
             self._require_observation()
-            self.observed_page=None
+            if action != 'upload_package':
+                self.observed_page = None
             def on_popup(popup):
                 opened.append(popup)
             provisional = 0
@@ -498,8 +554,14 @@ class BrowserTools:
             self.context.on('request', on_request)
             self.context.on('page', on_page)
             try:
-                if action=='press':page.keyboard.press(target)
+                if action=='press':
+                    if element:
+                        element.press(value, timeout=2500)
+                    else:
+                        page.keyboard.press(target)
                 elif action=='fill':element.fill(value,timeout=2500)
+                elif action=='select':element.select_option(label=value, timeout=2500)
+                elif action=='upload_package':self._upload_partner_package(page, element)
                 else:
                     opener = page.opener()
                     try:
@@ -524,6 +586,7 @@ class BrowserTools:
                 self.context.remove_listener('page', on_page)
                 page.remove_listener('popup',on_popup)
         finally:
+            self.observed_page = None
             if element:
                 try:element.dispose()
                 except Exception as exc:

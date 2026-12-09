@@ -72,6 +72,7 @@ from zero_avatar import ZeroAvatar
 from effort import LEVELS as EFFORT_LEVELS, PROFILES as EFFORT_PROFILES, DEFAULT_EFFORT, normalize_effort
 from chat_web import lookup_chat_web
 from quantum_math import quantum_reply
+from evidence_graph import EXAMPLE as EVIDENCE_EXAMPLE, evidence_reply
 
 
 def local_model_name(model):
@@ -481,19 +482,21 @@ class Studio(QMainWindow):
         self.skynet_button=self.button('⚡ Skynet Mode',self.start_skynet,shortcuts)
         self.skynet_button.setToolTip('Automatically inspect the project, improve a separate copy in 64-cycle passes, then use three local Super Agents to review security, performance and architecture. Review the report and diff before applying the candidate.')
         chat.addWidget(self.code_actions)
-        self.quantum_actions = QWidget()
-        circuit_actions = QHBoxLayout(self.quantum_actions)
-        circuit_actions.setContentsMargins(0, 0, 0, 0)
+        self.quantum_actions = QPushButton('Advanced')
+        self.quantum_actions.setAccessibleName('Quantum Zero advanced tools')
+        self.quantum_actions.setToolTip('Evidence comparison and optional circuit simulations')
+        advanced = QMenu(self.quantum_actions)
+        advanced.addAction('Evidence check', lambda: self.fill_chat_draft(EVIDENCE_EXAMPLE))
+        advanced.addSection('Circuit simulations')
         for label, draft in (
                 ('Bell check', '/quantum bell | expect 00=1/2 11=1/2'),
                 ('GHZ circuit', '/quantum ghz 3'),
                 ('Rotation demo', '/quantum 1 | ry 0 pi/2'),
                 ('Circuit help', '/quantum')):
-            button = self.button(label, lambda checked=False, text=draft: self.fill_chat_draft(text), circuit_actions)
-            button.setToolTip('Fill the message with an editable example.')
-        circuit_actions.addStretch()
+            advanced.addAction(label, lambda checked=False, text=draft: self.fill_chat_draft(text))
+        self.quantum_actions.setMenu(advanced)
         self.quantum_actions.hide()
-        chat.addWidget(self.quantum_actions)
+        bar.insertWidget(bar.count() - 2, self.quantum_actions)
         self.model_setup=QFrame()
         model_setup_row=QHBoxLayout(self.model_setup)
         model_setup_row.setContentsMargins(0,0,0,0)
@@ -893,12 +896,12 @@ class Studio(QMainWindow):
         self.refresh_specialists(self.task.get('agent_focus', 'auto'))
         self.autosave_draft()
 
-    def specialists_dialog(self, checked=False, *, proposed_name='', specialty='everyday'):
+    def specialists_dialog(self, checked=False, *, proposed_name='', specialty='everyday', agent_key=None):
         if self.busy:
             return
         dialog = QDialog(self)
         dialog.setWindowTitle('Your Agent Zero specialists')
-        dialog.resize(470, 360)
+        dialog.resize(500, 530)
         form = QVBoxLayout(dialog)
         choose = QComboBox()
         choose.addItem('Create a new agent', None)
@@ -917,12 +920,15 @@ class Studio(QMainWindow):
         instructions = QPlainTextEdit()
         instructions.setPlaceholderText('What should this agent help with?')
         form.addWidget(QLabel('Instructions')); form.addWidget(instructions)
+        notes = QPlainTextEdit()
+        notes.setPlaceholderText('Facts and preferences to remember across chats with this agent')
+        form.addWidget(QLabel('Agent memory')); form.addWidget(notes)
         status = QLabel(); status.setWordWrap(True); form.addWidget(status)
         row = QHBoxLayout(); form.addLayout(row)
 
         def save():
             try:
-                agent = CustomSpecialist.create(name.text(), instructions.toPlainText(), base.currentData())
+                agent = CustomSpecialist.create(name.text(), instructions.toPlainText(), base.currentData(), notes.toPlainText())
                 if choose.currentData() is None and agent.key in self.specialists:
                     raise ValueError('This name is in use. Select the saved agent above to edit it.')
                 self.store_specialist(agent)
@@ -950,10 +956,13 @@ class Studio(QMainWindow):
             name.setReadOnly(agent is not None)
             name.setText(agent.name if agent else proposed_name)
             instructions.setPlainText(agent.instructions if agent else '')
+            notes.setPlainText(agent.notes if agent else '')
             base.setCurrentIndex(base.findData(agent.base if agent else specialty))
             delete.setEnabled(agent is not None); status.clear()
         choose.currentIndexChanged.connect(select)
+        choose.setCurrentIndex(max(0, choose.findData(agent_key)))
         select()
+        (instructions if agent_key else name).setFocus()
         return dialog.exec() == QDialog.Accepted
 
     def autosave_draft(self):
@@ -1349,6 +1358,7 @@ class Studio(QMainWindow):
         self.right.setVisible(kind=='code')
         self.code_actions.setVisible(kind=='code')
         self.quantum_actions.setVisible(is_quantum)
+        self.zero_avatar.set_agent_name('Quantum Zero' if is_quantum else 'Agent Zero')
         self.partial=''; self.current_file=None; self.editor.clear(); self.output.clear()
         self.prompt.setPlainText(self.task.get('draft',''))
         self.task.setdefault('artifacts',[]);self.task.setdefault('activity',[]);self.refresh_artifacts()
@@ -1817,7 +1827,7 @@ class Studio(QMainWindow):
                 continue
             if path.is_file() and any(path.is_relative_to(root) for root in roots) and path.suffix.lower() in {
                     '.png','.jpg','.jpeg','.webp','.gif','.mp4','.webm','.mov','.mkv'}:
-                return path,record['type']
+                return path,record
         return None
 
     def refresh_media_card(self):
@@ -1825,9 +1835,17 @@ class Studio(QMainWindow):
         output=self.generated_media_path()
         self.media_card.setVisible(output is not None)
         if output is None:return
-        path,kind=output
-        self.media_title.setText(path.name)
-        self.media_open.setText('Open video' if kind=='video' else 'Open image')
+        path, record = output
+        kind = record['type']
+        detail = [path.name]
+        width, height = record.get('width'), record.get('height')
+        if type(width) is int and type(height) is int and width > 0 and height > 0:
+            detail.append(f'{width} × {height}')
+        seconds = record.get('duration_seconds')
+        if type(seconds) in (int, float) and seconds > 0:
+            detail.append(f'{seconds:g} s')
+        self.media_title.setText(' · '.join(detail))
+        self.media_open.setText('Play video' if kind=='video' else 'Open image')
         if kind=='image':
             reader=QImageReader(str(path))
             size=reader.size()
@@ -1838,9 +1856,61 @@ class Studio(QMainWindow):
                     self.media_preview.setPixmap(preview);self.media_preview.show()
 
     def open_generated_media(self):
-        output=self.generated_media_path()
-        if output:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(output[0])))
+        output = self.generated_media_path()
+        if output is None:
+            return
+        path, record = output
+        url = QUrl.fromLocalFile(str(path))
+        if record['type'] != 'video' or path.suffix.lower() == '.gif':
+            QDesktopServices.openUrl(url)
+            return
+        from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+        from PySide6.QtMultimediaWidgets import QVideoWidget
+        from PySide6.QtWidgets import QSlider
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle(path.name)
+        dialog.resize(680, 460)
+        layout = QVBoxLayout(dialog)
+        video = QVideoWidget()
+        layout.addWidget(video, 1)
+        player = QMediaPlayer(dialog)
+        audio = QAudioOutput(dialog)
+        player.setAudioOutput(audio)
+        player.setVideoOutput(video)
+        seek = QSlider(Qt.Horizontal)
+        seek.setAccessibleName('Video position')
+        seek.setEnabled(False)
+        layout.addWidget(seek)
+        error = QLabel()
+        error.setTextFormat(Qt.PlainText)
+        error.setWordWrap(True)
+        error.hide()
+        layout.addWidget(error)
+        controls = QHBoxLayout()
+        layout.addLayout(controls)
+        play = self.button('Pause', lambda: player.pause() if player.isPlaying() else player.play(), controls)
+        self.button('Open in default player', lambda: QDesktopServices.openUrl(url), controls)
+        controls.addStretch()
+        self.button('Close', dialog.accept, controls)
+        player.playingChanged.connect(lambda active: play.setText('Pause' if active else 'Play'))
+        player.durationChanged.connect(lambda duration: seek.setRange(0, duration))
+        player.seekableChanged.connect(seek.setEnabled)
+        player.positionChanged.connect(lambda position: seek.setValue(position) if not seek.isSliderDown() else None)
+        seek.sliderReleased.connect(lambda: player.setPosition(seek.value()))
+
+        def playback_error(_error, detail):
+            error.setText(detail or 'This video could not be played here. Try the default player.')
+            error.show()
+            play.setEnabled(False)
+
+        player.errorOccurred.connect(playback_error)
+        player.setSource(url)
+        player.play()
+        dialog.exec()
+        player.stop()
+        player.setSource(QUrl())
+        dialog.deleteLater()
 
     def local_tools(self):
         if self.busy:
@@ -2057,7 +2127,7 @@ class Studio(QMainWindow):
                                 'or select your own ComfyUI workflow.')
             self.bus.event.emit('finished', None)
             return True
-        result = quantum_reply(text)
+        result = quantum_reply(text) or evidence_reply(text)
         if result is None and not self.task.get('pending_question'):
             result = neutral_greeting(text)
         if result is not None:
@@ -3007,16 +3077,33 @@ class Studio(QMainWindow):
             return
         if kind == 'github_checkout':
             if not self.cancel.is_set():
-                action, directory = data
+                action, directory, readme, request = data
                 self.handle_event('finished', None)
                 self.workspace = 'code'
                 self.config['last_workspace'] = 'code'
                 self.write_config()
                 self.new_task(project=directory)
-                if action in ('build', 'improve'):
+                if readme is not None:
+                    self.task['github_readme'] = readme
+                    self.persist()
+                    self._send_queued(
+                        f"Read {readme['path']} and inspect the repository context first. Improve this GitHub landing "
+                        f"page according to the user's request below. Edit {readme['path']} locally, check links and "
+                        "preserve verified project details. Report the local change. Keep the changes local until "
+                        "the user uses the Publish GitHub README action in this chat.\n\n" + request)
+                elif action in ('build', 'improve'):
                     goal = ('Identify and build this local project. Verify the build.' if action == 'build'
                             else 'Inspect this local project and make a focused, verifiable improvement. Run relevant checks.')
                     self._send_queued(goal + ' Keep changes local.')
+            return
+        if kind == 'github_readme_published':
+            if self.cancel.is_set():
+                return
+            self.task['github_readme']['sha'] = data['sha']
+            self.persist()
+            report = ('GitHub already has these README contents.' if data['unchanged']
+                      else 'Published the README. [View the verified commit](' + data['commit_url'] + ')')
+            self.handle_event('app_reply', report)
             return
         if kind == 'scene_preview':
             if self.cancel.is_set():
@@ -3914,10 +4001,47 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         from project_workers import worker_limit
         dialog=QDialog(self);dialog.setWindowTitle('TalkToAi Code settings');dialog.resize(620,580)
         layout=QVBoxLayout(dialog)
-        intro=QLabel('Control the defaults that make the agent feel automatic while keeping remote access explicit.')
-        intro.setWordWrap(True);intro.setObjectName('muted');layout.addWidget(intro)
+        tabs = QTabWidget()
+        layout.addWidget(tabs, 1)
         scroll=QScrollArea();scroll.setWidgetResizable(True)
-        form_widget=QWidget();form=QVBoxLayout(form_widget);scroll.setWidget(form_widget);layout.addWidget(scroll,1)
+        form_widget=QWidget();form=QVBoxLayout(form_widget);scroll.setWidget(form_widget)
+        tabs.addTab(scroll, 'General')
+        agents = QWidget()
+        agent_layout = QVBoxLayout(agents)
+        agents_list = QListWidget()
+        agents_list.setAccessibleName('Saved agents')
+        agent_layout.addWidget(agents_list, 1)
+        agent_row = QHBoxLayout()
+        agent_layout.addLayout(agent_row)
+
+        def refresh_agents():
+            agents_list.clear()
+            specialties = dict(FOCUS_CHOICES)
+            for agent in sorted(self.specialists.values(), key=lambda item: item.name.casefold()):
+                item = QListWidgetItem(f'{agent.name} · {specialties[agent.base]}')
+                item.setData(Qt.UserRole, agent.key)
+                agents_list.addItem(item)
+            if agents_list.count():
+                agents_list.setCurrentRow(0)
+            edit_agent.setEnabled(agents_list.currentItem() is not None)
+
+        def edit_selected():
+            item = agents_list.currentItem()
+            if item and self.specialists_dialog(agent_key=item.data(Qt.UserRole)):
+                refresh_agents()
+
+        self.button('Create agent…', lambda: (self.specialists_dialog() and refresh_agents()), agent_row, True)
+        edit_agent = self.button('Edit selected…', edit_selected, agent_row)
+        agents_list.itemDoubleClicked.connect(lambda _: edit_selected())
+        agents_list.currentItemChanged.connect(lambda item, _: edit_agent.setEnabled(item is not None))
+        tabs.addTab(agents, 'Agents')
+        refresh_agents()
+        connections = QWidget()
+        connection_page = QVBoxLayout(connections)
+        self.button('GitHub connection…', self.github_connection, connection_page)
+        self.button('Manage connectors…', self.integrations_dialog, connection_page)
+        connection_page.addStretch()
+        tabs.addTab(connections, 'Connections')
         server_name=QLineEdit(self.server_name());server_name.setObjectName('server_label');server_name.setMaxLength(48)
         server_name.setPlaceholderText('Server');form.addWidget(QLabel('Server name'));form.addWidget(server_name)
         model_fields={}
@@ -4135,7 +4259,16 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         self.status.setText('GitHub token set for this session. Try “List my GitHub repositories”.' if token else 'GitHub token cleared.')
 
     def start_github_request(self, text, action, url):
-        from github_connector import checkout, repositories, repository
+        from github_connector import checkout, profile_repository, publish_readme, readme_target, repositories, repository
+        target = self.task.get('github_readme')
+        project_root = self.task['project']
+        if action == 'publish_readme':
+            if not target:
+                self.status.setText('Start by asking to improve a GitHub README in this chat.')
+                return
+            if self.mode.currentText() != 'Act':
+                self.status.setText('Switch to Act mode to publish the reviewed README.')
+                return
         self.begin_local_run(text)
         self.route_description = 'GitHub'
         token = getattr(self, 'github_token', '')
@@ -4145,19 +4278,29 @@ Use an available local or server model, stop a task, or steer it into a smaller 
             handed_off = False
             try:
                 emit('status', 'Checking GitHub…')
-                if action == 'account':
+                if action == 'publish_readme':
+                    result = publish_readme(target, project_root, token, cancel)
+                    if not cancel.is_set():
+                        emit('github_readme_published', result)
+                    return
+                if action == 'account' or (action == 'readme' and not url and not target):
                     rows = repositories(token)
                     report = '\n'.join(f"- [{row['name']}]({row['url']})" for row in rows)
                     report = report + '\n\nChoose a repository URL to check, open, build or improve.' if report else 'GitHub returned no accessible repositories.'
                 else:
-                    row = repository(url, token)
+                    row = profile_repository(token) if action == 'profile' else repository(url or target['url'], token)
                     report = f"[{row['name']}]({row['url']}) · {row['language']} · default branch `{row['branch']}`"
-                    if action in ('open', 'clone', 'import', 'build', 'compile', 'improve', 'fix'):
-                        emit('status', 'Cloning the repository into a local Code project…')
-                        project = checkout(row, STATE, token, cancel)
+                    if action in ('open', 'clone', 'import', 'build', 'compile', 'improve', 'fix', 'readme', 'profile'):
+                        readme = readme_target(row, token) if action in ('readme', 'profile') else None
+                        emit('status', 'Opening the repository in a local Code project…')
+                        project = (checkout(row, STATE, token, cancel, readme=readme) if readme
+                                   else checkout(row, STATE, token, cancel))
                         if not cancel.is_set():
-                            emit('app_reply', report + '\n\nChecked out to ' + str(project))
-                            handed_off = emit('github_checkout', (action, project))
+                            details = '\n\nChecked out to ' + str(project)
+                            if readme:
+                                details += '\n\nReview the README in Code, then say “Publish GitHub README” to commit that file.'
+                            emit('app_reply', report + details)
+                            handed_off = emit('github_checkout', (action, project, readme, text))
                         return
                 if not cancel.is_set():
                     emit('app_reply', report)

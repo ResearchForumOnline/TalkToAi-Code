@@ -52,6 +52,19 @@ class ComputerTests(unittest.TestCase):
         self.control.set_edit_text.assert_called_once_with('Builder')
         with self.assertRaises(ValueError):self.engine.execute('click',self.control_id)
 
+    def test_set_checked_uses_observed_state_and_never_repeats_the_toggle(self):
+        self.control.element_info.control_type = 'CheckBox'
+        self.control.get_toggle_state.return_value = 0
+        self.assertEqual(json.loads(self.inspect())['controls'][0]['checked'], 'off')
+        self.control.toggle.side_effect = lambda: setattr(self.control.get_toggle_state, 'return_value', 1)
+        receipt = json.loads(self.engine.execute('set_checked', self.control_id, 'on'))
+        self.assertEqual((receipt['changed'], receipt['observed']), (True, True))
+        self.control.toggle.assert_called_once()
+        self.inspect()
+        receipt = json.loads(self.engine.execute('set_checked', self.control_id, 'on'))
+        self.assertEqual((receipt['changed'], receipt['observed']), (False, True))
+        self.control.toggle.assert_called_once()
+
     def test_cancel_prevents_input(self):
         self.inspect();self.cancel.set()
         with self.assertRaises(InterruptedError):self.engine.execute('click',self.control_id)

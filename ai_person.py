@@ -16,6 +16,7 @@ from chat_web import lookup_chat_web, public_source_url
 from model_library import DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL
 from qwen4_runtime import QWEN4_LABEL, QWEN4_MODEL
 from quantum_math import quantum_reply
+from evidence_graph import evidence_reply
 from person_stage import MOODS, PersonStage
 from person_video import GESTURES, actions_for, import_clip, imported
 from session_store import atomic_write
@@ -164,7 +165,7 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
     if stop.is_set():
         return
     body = _ZERO_ADDRESS.sub('', question).strip()
-    local_result = neutral_greeting(question) or quantum_reply(question)
+    local_result = neutral_greeting(question) or quantum_reply(question) or evidence_reply(question)
     if not local_result and _PERSON_CAPABILITIES.fullmatch(body.replace('’', "'")):
         local_result = _PERSON_INTRO
     if local_result is not None:

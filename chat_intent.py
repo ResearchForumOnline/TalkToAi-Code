@@ -129,7 +129,7 @@ _DRAW = re.compile(r"^(?:draw|paint|illustrate)\s+(.+)$", re.I)
 _MEDIA = re.compile(
     r"^(?:make|create|generate|render|produce|design)\s+"
     r"(?:me\s+)?(?:(?:a|an|the)\s+)?(?:(?:short|small|simple|realistic|digital|animated|vertical|"
-    r"horizontal|cartoon|photorealistic|cinematic|detailed|high[- ](?:quality|detail|resolution)|"
+    r"horizontal|portrait|landscape|square|cartoon|photorealistic|cinematic|detailed|high[- ](?:quality|detail|resolution)|"
     r"\d{3,4}(?:p|px)|ai|\d{1,2}[- ](?:second|minute)s?)\s+){0,4}"
     r"(image|picture|photo|illustration|logo|poster|icon|video(?!\s+game\b)(?: clip)?|clip|animation)\b"
     r"(?:\s*(?:of|about|showing|with|for)\b)?[\s:,-]*(.*)$",
@@ -156,6 +156,18 @@ _PUBLIC_SEARCH = re.compile(
     r'(?:find|cite) (?:some |official |primary )?sources (?:for|on|about)\s+)(.+?)\s*[?!.]?$', re.I)
 _PUBLIC_QUESTION = re.compile(r"^(?:what(?:['’]s|\s+(?:is|are|was|were|changed|happened|will))|"
                               r"who|when|which|where|how (?:much|many)|is|are|has|have|did)\b", re.I)
+_PUBLIC_CLAIM = re.compile(
+    r"^(?:is it true(?: that)?|did|was|were|has|have|verify(?: whether| that)?|check (?:whether|if)|"
+    r"(?:i (?:heard|read)|people say|did you (?:hear|see))(?: that)?)\s+(?P<claim>.+)$", re.I)
+_PUBLIC_SUBJECT = re.compile(r"\b(?:ceo|founder|executive|president|minister|governor|mayor|company|business|"
+                             r"government|court|agency|regulator|university|research team)\b", re.I)
+_PUBLIC_EVENT = re.compile(r"\b(?:fir(?:e[ds]?|ing)|rehir(?:e[ds]?|ing)|resign\w*|dismiss\w*|charg(?:ed|es)|"
+                           r"appoint\w*|alleg(?:ed|ation|ations)|accus\w*|reported|confirm\w*|indict\w*|"
+                           r"stepped down|caught|investigat\w*|acqui(?:re\w*|sition)|merger)\b", re.I)
+_PARTNER_CENTER = re.compile(r'\b(?:microsoft partner cent(?:er|re)|(?:ms|microsoft) partners?|partner cent(?:er|re)|'
+                             r'partner\.microsoft\.com|(?:ms|microsoft) store)\b', re.I)
+_PARTNER_ACTION = re.compile(r'^(?:open|go to|navigate to|connect to|log ?in to|sign ?in to|log into|sign into|'
+                             r'upload|submit|update|publish|check|view|inspect)\b', re.I)
 _PERSONAL_CONTEXT = re.compile(
     r"\b(?:my|our|mine|your|me|we|i|you|here|above|attached|uploaded|file|document|spreadsheet|"
     r"workspace|project|repository|codebase|logs?|email|address|phone|passport|medical record|account|"
@@ -174,11 +186,16 @@ def chat_web_query(text, *, attached=False, document_history=False):
     if attached or not public_search_allowed(body) or len(body) > 240 or _COMPOUND_SEARCH.search(body):
         return None
     explicit = _PUBLIC_SEARCH.fullmatch(body)
-    topic = (explicit[1] if explicit else body).strip().rstrip('?! .')
+    claim = _PUBLIC_CLAIM.fullmatch(body)
+    topic = (explicit[1] if explicit else claim['claim'] if claim else body).strip().rstrip('?! .')
     if not topic or _PERSONAL_CONTEXT.search(topic) or wants_shopping_lookup(body):
         return None
     if explicit:
         return public_current_query(topic) or topic
+    if not document_history and _PUBLIC_SUBJECT.search(topic) and _PUBLIC_EVENT.search(topic):
+        if claim or body.endswith('?'):
+            # Search public reporting before deciding whether the premise holds.
+            return topic
     if document_history or not _PUBLIC_QUESTION.match(body):
         return None
     if public_freshness_request(body) or re.search(r'\b(?:weather forecast|forecast in|weather in|breaking news)\b', body, re.I):
@@ -269,6 +286,22 @@ def scene_max_effort(text, brief, history):
     return False
 
 
+def wants_partner_center(text):
+    body = request_body(text)
+    return bool(_PARTNER_ACTION.match(body) and _PARTNER_CENTER.search(body)
+                and not re.search(r'\b(?:offline|no browser|do not (?:browse|upload|submit)|without (?:a |the )?browser)\b', body, re.I))
+
+
+def partner_package(text):
+    if not wants_partner_center(text) or not re.search(r'\b(?:upload|submit|publish|update)\b', text, re.I):
+        return ''
+    extension = r'\.(?:msix|appx)(?:bundle|upload)?'
+    pattern = r'"([^"\r\n]{1,300}' + extension + r')"|(?<![\w.\\/:-])([\w./\\-]{1,240}' + extension + r')(?=[\s.,!?)]|$)'
+    matches = re.findall(pattern, text, re.I)
+    packages = set(quoted or plain for quoted, plain in matches)
+    return packages.pop() if len(packages) == 1 else ''
+
+
 def wants_browser_lookup(text):
     body = request_body(text)
     return bool(not _ADVICE.match(body) and (_WEB_LOOKUP.match(body) or shopping_lookup_request(body)))
@@ -284,6 +317,31 @@ def wants_screen_action(text):
 
 
 _MEDIA_RETRY = re.compile(r"^(?:(?:please|try|redo|retry|regenerate|make|do|it|again|the|last|same|one|a|an|longer|shorter|but|for|at|image|video|clip)\b[ ,.!?]*)+$", re.I)
+VIDEO_ASPECT = re.compile(
+    r'(?<![\w:])(?P<ratio>16\s*:\s*9|9\s*:\s*16|1\s*:\s*1)(?![\w:])|'
+    r'\b(?:(?P<modifier>vertical|portrait|horizontal|landscape|square)\s+(?:video|clip|format|framing|orientation)|'
+    r'(?:in|to|as)\s+(?P<mode>vertical|portrait|horizontal|landscape|square)(?!\s+of\b))\b',
+    re.I,
+)
+_VIDEO_ASPECTS = {'vertical':'9:16', 'portrait':'9:16', 'horizontal':'16:9', 'landscape':'16:9', 'square':'1:1'}
+_VIDEO_ASPECT_FOLLOWUP = re.compile(
+    r'^(?:make (?:it|the (?:video|clip)|the same (?:video|clip))|redo (?:it|the (?:video|clip))|'
+    r'render (?:it|the same (?:video|clip))|same (?:video|clip)),?\s+'
+    r'(?:(?:but|in|as)\s+)*(?:portrait|vertical|landscape|horizontal|square|16\s*:\s*9|9\s*:\s*16|1\s*:\s*1)'
+    r'(?:\s+(?:format|framing|orientation))?[.!?]*$', re.I,
+)
+
+
+def video_aspect(text):
+    matches = list(VIDEO_ASPECT.finditer(text))
+    if matches:
+        last = matches[-1]
+        if last['ratio']:
+            return ''.join(last['ratio'].split())
+        return _VIDEO_ASPECTS[(last['modifier'] or last['mode']).lower()]
+    return None
+
+
 MEDIA_SECONDS = re.compile(r'(?<![\w.])(\d{1,4}(?:\.\d{1,3})?)\s*[- ]?\s*(?:seconds?|secs?|s)\b', re.I)
 
 
@@ -300,6 +358,12 @@ def media_request(text, *, previous=None):
         return None
     if '\n' in body:
         body = ' '.join(body.split())
+    if previous and previous[0] == 'video' and _VIDEO_ASPECT_FOLLOWUP.fullmatch(body):
+        # The last aspect request wins. Retain the subject, duration and style.
+        word = re.search(r'\b(vertical|portrait|horizontal|landscape|square)\b', body, re.I)
+        ratio = video_aspect(body) or (_VIDEO_ASPECTS[word[1].lower()] if word else None)
+        if ratio:
+            return 'video', previous[1] + ' in ' + ratio + ' aspect ratio'
     match = _MEDIA.match(body)
     if match:
         noun, description = match.groups()
@@ -347,6 +411,6 @@ def chat_requests_tools(text, *, attached=False, followup=False, focus=None):
         return True
     if attached and _ATTACHED_QUESTION.match(body) and not _ATTACHED_ACTION.search(body):
         return False
-    return bool(requests_project_creation(body) or requests_blender_edit(body) or wants_browser_lookup(body) or _SCREEN_ACTION.match(body)
+    return bool(requests_project_creation(body) or requests_blender_edit(body) or wants_browser_lookup(body) or wants_partner_center(text) or _SCREEN_ACTION.match(body)
                 or (_ACTION.match(body) and _TARGET.search(body))
                 or (followup and (_FOLLOWUP.match(body) or requests_tool_continuation(body))))

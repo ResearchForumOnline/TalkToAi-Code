@@ -1,7 +1,8 @@
 """A single tool-free conversational turn, shared by local and API routes."""
+import re
 import time
 
-from agent_focus import focus_guidance
+from agent_focus import focus_guidance, normalize_focus
 from auto_tune import local_options
 from chat_web import evidence_text, source_footer
 from effort import effort_from
@@ -17,11 +18,24 @@ CHAT_PROMPT = (
     "Studio renders direct image and video requests through ComfyUI. Models → Media sets up the renderer. "
     "Chat can fetch public web sources before answering, including for local models. Cite supplied observations. "
     "Use Search web or ask in chat. Ask the user to remove private attachments before web search. "
-    "Report saved results and supplied searches accurately. Help directly and say what is unavailable."
+    "Report saved results and supplied searches accurately. Help directly and say what is unavailable. "
+    "Address controversial public questions in a neutral, factual way. Examine the premise using available evidence, "
+    "attribute disputed reports and say which details the sources actually establish. Avoid moralizing."
 )
 _CONTINUE = ('Continue your previous reply from exactly where it stopped, starting with the next word. '
              'Do not repeat or summarise what you already wrote, and do not add a preface.')
 _EARLIER = '[The earlier part of this reply is not shown here.]\n'
+_REVIEW_REQUEST = re.compile(
+    r'^(?:(?:please|zero|quantum zero)[, ]+|(?:can|could|would) you )*'
+    r'(?:double[- ]check|give (?:it|this) (?:an? )?(?:second|independent) (?:look|check)|'
+    r'(?:independently|carefully) (?:verify|check)|challenge (?:the|your|my) (?:assumptions|reasoning|answer))\b', re.I,
+)
+_REVIEW_BRIEF = (
+    'Generate a short review brief for the latest question and relevant previous answer. '
+    'List the strongest alternative explanation, any assumption or evidence conflict that could reverse the result, '
+    'and one concrete independent check. Work only with sources supplied in the conversation. '
+    'Mark missing evidence and show any short calculation. Return review notes only.'
+)
 
 
 def _joint(written, addition):
@@ -196,12 +210,56 @@ def describe_switch(switch):
             + 'Cooldown ' + str(switch['cooldown_seconds']) + 's.')
 
 
+def _quantum_review(url, payload, cancel, emit, stream):
+    emit('status', 'Reviewing assumptions and alternatives…')
+    messages = [dict(m) for m in payload['messages']]
+    # Preserve history and supplied observations. The verifier has no tools.
+    messages[0]['content'] += '\n' + _REVIEW_BRIEF
+    options = dict(payload['options'], num_predict=384, temperature=.2, reasoning_effort='off')
+    review = dict(payload, messages=messages, options=options, think=False)
+    notes = ''
+    try:
+        for event in stream(url, review, cancel):
+            if cancel.is_set():
+                raise InterruptedError()
+            if event.get('error'):
+                return ''
+            delta = event.get('message', {}).get('content')
+            if isinstance(delta, str):
+                notes = (notes + delta)[:1800]
+            if event.get('done'):
+                return notes.strip() if event.get('done_reason') != 'length' else ''
+    except InterruptedError:
+        raise
+    except (OSError, ValueError, RuntimeError):
+        # A failed review does not discard the user's turn.
+        return ''
+    return ''
+
+
 def conversational_reply(url, model, history, cancel, emit, performance, stream, *, focus=None, system_prompt=CHAT_PROMPT):
     performance = performance or {}
     profile = effort_from(performance)
     payload = _conversation_payload(model, history, performance, url=url, focus=focus, system_prompt=system_prompt,
                                     memory_event=lambda record: emit('session_recall', record))
     started = time.monotonic()
+    question = history[-1].get('typed_content') or history[-1]['content']
+    review_prompt = system_prompt
+    if normalize_focus(focus) == 'quantum' and _REVIEW_REQUEST.match(question.strip()) and not cancel.is_set():
+        try:
+            review = _quantum_review(url, payload, cancel, emit, stream)
+        except InterruptedError:
+            emit('status', 'Stopped')
+            return
+        if review:
+            supplementary = ('\nPreliminary review notes from your model. Use them as hypotheses and verify independently. '
+                             'They may be incomplete or mistaken.\n' + review)
+            try:
+                payload = _conversation_payload(model, history, performance, url=url, focus=focus,
+                                                system_prompt=system_prompt + supplementary)
+                review_prompt += supplementary
+            except ValueError:
+                pass  # Keep the full question if the extra notes do not fit.
     first = None
     chunks = []
     terminal = None
@@ -287,7 +345,7 @@ def conversational_reply(url, model, history, cancel, emit, performance, stream,
             carried = list(history) + [{'role': 'assistant', 'content': answer}, follow]
             try:
                 options = payload['options']
-                payload = _conversation_payload(model, carried, performance, url=url, focus=focus, system_prompt=system_prompt,
+                payload = _conversation_payload(model, carried, performance, url=url, focus=focus, system_prompt=review_prompt,
                                                 memory_event=lambda record: emit('session_recall', record))
                 if 'reasoning_ceiling' in options:
                     payload['options']['reasoning_ceiling'] = options['reasoning_ceiling']

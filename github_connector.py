@@ -1,5 +1,6 @@
 """GitHub repository discovery and project import with scoped authentication."""
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import subprocess
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
@@ -16,7 +18,13 @@ TOKEN = re.compile(r'[A-Za-z0-9_]{20,255}\Z')
 REPOSITORY = re.compile(r'https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_.-]{1,100})(?:/)?\Z', re.I)
 REPO_URL = re.compile(r'https://github\.com/[^\s<>`]+', re.I)
 ACCOUNT = re.compile(r'(?:check|list|show|inspect|review|open) (?:my )?github(?: repos(?:itories)?)?(?: and improve it)?[.!?]*', re.I)
-ACTION = re.compile(r'^(?:check|inspect|review|open|clone|import|build|compile|improve|fix)\b', re.I)
+ACTION = re.compile(r'^(?:check|inspect|review|open|clone|import|build|compile|improve|fix|update|rewrite|redesign)\b', re.I)
+_PROFILE = re.compile(r'^(?:improve|fix|update|rewrite|redesign)\b.{0,100}\bmy github (?:profile|'
+                      r'(?:main|home|landing) page|profile readme)\b', re.I)
+_README = re.compile(r'(?:\breadme\b|\blanding page\b)', re.I)
+_PUBLISH_README = re.compile(r'(?:publish|commit|push) (?:the |this |my )?github (?:profile )?readme[.!?]*', re.I)
+_README_FILE = re.compile(r'README\.md\Z', re.I)
+_SHA = re.compile(r'[0-9a-f]{40}\Z')
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -38,32 +46,47 @@ def repo_slug(url):
 
 
 def github_request(body):
+    if _PUBLISH_README.fullmatch(body):
+        return 'publish_readme', ''
     if ACCOUNT.fullmatch(body):
         return 'account', ''
     action = ACTION.match(body)
     url = REPO_URL.search(body)
+    if action and url and _README.search(body) and action[0].lower() in ('improve','fix','update','rewrite','redesign'):
+        return 'readme', url[0].rstrip('.,!?)')
+    if _PROFILE.match(body) and not url:
+        return 'profile', ''
+    if not url and action and _README.search(body) and re.search(r'\b(?:my|this) github (?:repo|repository)\b', body, re.I):
+        return 'readme', ''
     if action and url:
         verb = action[0].lower()
         if re.search(r'\b(?:build|compile)\b', body[:url.start()], re.I):
             verb = 'build'
-        elif re.search(r'\b(?:improve|fix)\b', body[:url.start()], re.I):
+        elif re.search(r'\b(?:improve|fix|update|rewrite|redesign)\b', body[:url.start()], re.I):
             verb = 'improve'
         return verb, url[0].rstrip('.,!?)')
     return None
 
 
-def _api(endpoint, token=''):
+def _api(endpoint, token='', *, update=None):
     headers = {'Accept': 'application/vnd.github+json', 'User-Agent': 'TalkToAi-Code'}
+    if update is not None:
+        headers['Content-Type'] = 'application/json'
     if token:
         if not TOKEN.fullmatch(token):
             raise ValueError('Enter a GitHub token in the GitHub connection dialog.')
         headers['Authorization'] = 'Bearer ' + token
     try:
-        with build_opener(_NoRedirect).open(Request('https://api.github.com' + endpoint, headers=headers), timeout=15) as response:
+        request = Request('https://api.github.com' + endpoint, headers=headers,
+                          data=json.dumps(update).encode('utf-8') if update is not None else None,
+                          method='PUT' if update is not None else 'GET')
+        with build_opener(_NoRedirect).open(request, timeout=15) as response:
             raw = response.read(2 * 1024 * 1024 + 1)
     except HTTPError as exc:
         code = exc.code
         exc.close()
+        if update is not None and code in (409, 422):
+            raise ValueError('GitHub rejected the README update. Check the latest file revision and branch rules before retrying.') from None
         if code in (401, 404):
             raise ValueError('GitHub could not open that repository. Check the URL and the connected token’s repository access.') from None
         raise RuntimeError(f'GitHub returned HTTP {code}. Check token access or the API rate limit.') from None
@@ -99,7 +122,63 @@ def repository(url, token=''):
     return _summary(_api('/repos/' + repo_slug(url), token))
 
 
-def checkout(repo, state, token, cancel):
+def profile_repository(token):
+    if not token:
+        raise ValueError('Open Settings → Connections → GitHub connection to connect your profile.')
+    account = _api('/user', token)
+    login = account.get('login') if isinstance(account, dict) else None
+    if not isinstance(login, str):
+        raise ValueError('GitHub did not return the connected account name.')
+    return repository('https://github.com/' + login + '/' + login, token)
+
+
+def readme_target(repo, token):
+    slug = repo_slug(repo['url'])
+    branch = repo['branch']
+    response = _api('/repos/' + slug + '/readme?' + urlencode({'ref': branch}), token)
+    path, sha = response.get('path'), response.get('sha')
+    if not isinstance(path, str) or not _README_FILE.fullmatch(path) or not isinstance(sha, str) or not _SHA.fullmatch(sha):
+        raise ValueError('The repository needs an existing Markdown README in its root.')
+    return {'url': repo['url'], 'branch': branch, 'path': path, 'sha': sha}
+
+
+def publish_readme(target, project, token, cancel):
+    if not token:
+        raise ValueError('Connect a GitHub token with Contents write access in Settings → Connections.')
+    slug = repo_slug(target['url'])
+    branch, name, previous = target['branch'], target['path'], target['sha']
+    if not _README_FILE.fullmatch(name) or not _SHA.fullmatch(previous) or not branch:
+        raise ValueError('Open the repository again to recover its original README revision.')
+    root = Path(project).resolve()
+    path = root / name
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('The local README file is missing.')
+    with path.open('rb') as handle:
+        proposed = handle.read(512 * 1024 + 1)
+    if not proposed.strip() or len(proposed) > 512 * 1024:
+        raise ValueError('Use a nonempty Markdown README smaller than 512 KiB.')
+    proposed.decode('utf-8')
+    digest = hashlib.sha1(f'blob {len(proposed)}\0'.encode('ascii') + proposed).hexdigest()
+    endpoint = '/repos/' + slug + '/contents/' + quote(name, safe='')
+    if cancel.is_set():
+        raise InterruptedError()
+    live = _api(endpoint + '?' + urlencode({'ref': branch}), token)
+    if live.get('sha') == digest:
+        return {'sha': digest, 'commit_url': '', 'unchanged': True}
+    if live.get('sha') != previous:
+        raise ValueError('The remote README changed since this task started. Open the latest revision and review the changes.')
+    if cancel.is_set():
+        raise InterruptedError()
+    result = _api(endpoint, token, update={'message': 'Improve repository README', 'sha': previous, 'branch': branch,
+                                          'content': base64.b64encode(proposed).decode('ascii')})
+    commit = result.get('commit') or {}
+    commit_sha = commit.get('sha', '')
+    if (result.get('content') or {}).get('sha') != digest or not _SHA.fullmatch(commit_sha):
+        raise ValueError('GitHub did not confirm the new file and commit. Check the repository before retrying.')
+    return {'sha': digest, 'commit_url': f"https://github.com/{slug}/commit/{commit_sha}", 'unchanged': False}
+
+
+def checkout(repo, state, token, cancel, *, readme=None):
     """Import a fresh working tree and keep the token out of Git config and logs."""
     slug = repo_slug(repo['url'])
     if cancel.is_set():
@@ -110,6 +189,9 @@ def checkout(repo, state, token, cancel):
     root = (Path(state) / 'github-projects').resolve()
     root.mkdir(parents=True, exist_ok=True)
     destination = root / slug.replace('/', '@')
+    if readme:
+        from uuid import uuid4
+        destination = destination.with_name(destination.name + '-readme-' + uuid4().hex[:8])
     env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_') and key not in ('GH_TOKEN', 'GITHUB_TOKEN')}
     env.update(GIT_TERMINAL_PROMPT='0', GIT_LFS_SKIP_SMUDGE='1', GCM_INTERACTIVE='never',
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
@@ -151,6 +233,13 @@ def checkout(repo, state, token, cancel):
                     process.kill()
         if result:
             raise RuntimeError('Git could not clone the repository. Check access and available disk space.')
+        if readme:
+            object_name = 'HEAD:' + readme['path']
+            baseline = subprocess.run([git, '-C', str(project), 'rev-parse', '--verify', object_name], env=env,
+                                      capture_output=True, text=True, timeout=8,
+                                      creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            if baseline.returncode or baseline.stdout.strip() != readme['sha']:
+                raise ValueError('The README changed while GitHub was opening the project. Retry from the latest revision.')
         if cancel.is_set():
             raise InterruptedError()
         # Rename into place only after a complete clone. Keep an existing project.

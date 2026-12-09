@@ -120,6 +120,27 @@ class AgentFocusTests(unittest.TestCase):
         self.assertEqual(guidance['everyday'], '')
         self.assertEqual(focus_guidance('unknown'), '')
 
+    def test_evidence_solver_respects_dependencies_conflicts_and_exact_ties(self):
+        from evidence_graph import EXAMPLE, evidence_reply
+        self.assertIsNone(evidence_reply('Explain how I can compare evidence.'))
+        result = evidence_reply(EXAMPLE)
+        self.assertIn('Best selection: `A`, `C`', result)
+        self.assertIn('Score 7.6', result)
+        self.assertIn('4 feasible selections out of 8', result)
+        self.assertIn('Direct observation', result)
+        self.assertIn('share the top score', evidence_reply(
+            '/evidence {"budget":1,"claims":[{"id":"A","utility":2,"cost":1,"risk":0},'
+            '{"id":"B","utility":2,"cost":1,"risk":0}]}'))
+        self.assertIn('two different claims', evidence_reply(EXAMPLE.replace('["C", "A"]', '["C", "Z"]')))
+
+    def test_custom_agent_memory_is_scoped_to_the_selected_agent(self):
+        from agent_focus import CustomSpecialist, focus_guidance, saved_specialists
+        agent = CustomSpecialist.create('Architect', 'Design exhibit layouts.', 'everyday', 'Use millimeters.')
+        self.assertEqual(saved_specialists([vars(agent)])[agent.key], agent)
+        self.assertIn('Use millimeters.', focus_guidance(agent))
+        self.assertNotIn('Use millimeters.', focus_guidance('quantum'))
+        self.assertEqual(next(iter(saved_specialists([{'name':'Old','instructions':'Help plan.'}]).values())).notes, '')
+
     def test_quantum_verifier_keeps_phase_and_rejects_invalid_gates(self):
         from quantum_math import quantum_reply, simulate
         amplitudes = simulate(1, [('x', (0,)), ('t', (0,)), ('t', (0,))])

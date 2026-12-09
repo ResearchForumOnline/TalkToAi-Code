@@ -290,6 +290,8 @@ class MediaGenerationTests(unittest.TestCase):
                 result = self.generate('video')
                 self.assertEqual(result['type'], 'video')
                 self.assertEqual(result['format'], extension[1:].upper())
+                if extension == '.mp4':
+                    self.assertEqual((result['width'], result['height']), (16, 16))
                 self.assertEqual(Path(result['artifact']).read_bytes(), self.server.media_bytes)
 
     def test_installed_wan_models_run_video_without_a_custom_workflow(self):
@@ -300,11 +302,16 @@ class MediaGenerationTests(unittest.TestCase):
             'CLIPLoader': ('clip_name', ['umt5_xxl_fp8_e4m3fn_scaled.safetensors']),
             'VAELoader': ('vae_name', ['wan_2.1_vae.safetensors']),
         }
-        for wording, frames in [('leaves in the wind', 33), ('leaves in the wind, quick preview', 9)]:
+        for wording, frames, size in [
+                ('leaves in the wind', 33, (512, 320)),
+                ('leaves in the wind, quick preview', 9, (384, 224)),
+                ('three fir trees in 9:16 for 3 seconds', 49, (288, 512)),
+                ('leaves in the wind, square video', 33, (400, 400))]:
             result = self.generate('video', wording)
             graph = self.server.submitted[-1]['prompt']
             self.assertEqual(graph['4']['inputs']['text'], wording)
             self.assertEqual(graph['7']['inputs']['length'], frames)
+            self.assertEqual((graph['7']['inputs']['width'], graph['7']['inputs']['height']), size)
             self.assertEqual(graph['1']['inputs']['unet_name'], self.server.model_inputs['UNETLoader'][1][0])
             self.assertEqual(result['format'], 'MP4')
 

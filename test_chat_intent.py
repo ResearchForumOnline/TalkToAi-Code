@@ -4,6 +4,27 @@ import unittest
 
 
 class MediaFollowupTests(unittest.TestCase):
+    def test_video_reframing_preserves_subject_and_duration(self):
+        from chat_intent import media_request, video_aspect
+        original = media_request('Make a vertical video of fog in a forest for 3 seconds')
+        self.assertEqual(video_aspect(original[1]), '9:16')
+        kind, revised = media_request('Make it square', previous=original)
+        self.assertEqual(kind, 'video')
+        self.assertEqual(video_aspect(revised), '1:1')
+        self.assertIn('fog in a forest for 3 seconds', revised)
+        self.assertIsNone(video_aspect('Make a video of a portrait of a tree'))
+
+    def test_public_claim_lookup_and_partner_center_intents(self):
+        from chat_intent import chat_requests_tools, chat_web_query, partner_package
+        self.assertEqual(chat_web_query('Is it true that a public company CEO was fired and rehired?'),
+                         'a public company CEO was fired and rehired')
+        self.assertIsNone(chat_web_query('Was the CEO fired? Do not search the web.'))
+        self.assertIsNone(chat_web_query('Verify whether my company CEO was fired?'))
+        self.assertTrue(chat_requests_tools('Can you log into Microsoft Partner Center?'))
+        self.assertEqual(partner_package('Upload update.msix to Microsoft Partner Center'), 'update.msix')
+        self.assertEqual(partner_package('Submit "release files/update.msix" to Partner Center'), 'release files/update.msix')
+        self.assertEqual(partner_package('Submit one.msix or two.msix to Partner Center'), '')
+
     def test_retry_uses_subject_and_new_duration_and_ignores_old_clip_length(self):
         from chat_intent import media_request
         from media_generation import video_seconds

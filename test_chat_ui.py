@@ -430,6 +430,42 @@ class ChatUITests(unittest.TestCase):
         self.assertIn('Saved the image with local ComfyUI',self.w.transcript.toPlainText())
         self.assertIsNone(self.w.retry_index())
 
+    def test_github_landing_page_handoff_preserves_the_target_and_user_request(self):
+        remote = {'name':'owner/repo', 'url':'https://github.com/owner/repo', 'language':'Python', 'branch':'main'}
+        target = {'url':remote['url'], 'branch':'main', 'path':'README.md', 'sha':'a' * 40}
+        note = 'Improve the landing page with a setup guide for https://github.com/owner/repo'
+        with patch('github_connector.repository', return_value=remote), \
+                patch('github_connector.readme_target', return_value=target), \
+                patch('github_connector.checkout', return_value=self.root) as clone, \
+                patch.object(self.w, '_send_queued') as handoff:
+            self.submit(note)
+            self.wait_for(lambda: handoff.called)
+            self.assertEqual(clone.call_args.kwargs['readme'], target)
+            self.assertEqual(self.w.task['github_readme'], target)
+            self.assertIn(note, handoff.call_args.args[0])
+
+    def test_github_readme_publish_requires_current_remote_revision(self):
+        import base64
+        import hashlib
+        from threading import Event
+        from github_connector import publish_readme
+
+        proposed = b'# Verified repo documentation\n'
+        (self.root / 'README.md').write_bytes(proposed)
+        target = {'url':'https://github.com/owner/repo', 'branch':'main', 'path':'README.md', 'sha':'a' * 40}
+        with patch('github_connector._api', return_value={'sha':'b' * 40}) as api:
+            with self.assertRaisesRegex(ValueError, 'remote README changed'):
+                publish_readme(target, self.root, 'token', Event())
+            api.assert_called_once()
+        digest = hashlib.sha1(f'blob {len(proposed)}\0'.encode() + proposed).hexdigest()
+        with patch('github_connector._api', side_effect=[
+                {'sha':target['sha']}, {'commit':{'sha':'c' * 40}, 'content':{'sha':digest}}]) as api:
+            record = publish_readme(target, self.root, 'token', Event())
+        update = api.call_args.kwargs['update']
+        self.assertEqual(update['sha'], target['sha'])
+        self.assertEqual(base64.b64decode(update['content']), proposed)
+        self.assertTrue(record['commit_url'].endswith('c' * 40))
+
     def test_github_build_hands_the_imported_checkout_to_code(self):
         remote = {'name':'owner/repo', 'url':'https://github.com/owner/repo', 'language':'Python', 'branch':'main'}
         with patch('github_connector.repository', return_value=remote), \
