@@ -24,6 +24,19 @@ class ChatWebTests(unittest.TestCase):
         self.assertIn('not the publication date', evidence_text(result))
         self.assertNotIn('Consent screen', evidence_text(result))
 
+    def test_disputed_claim_rejects_one_word_matches_and_falls_back_to_news(self):
+        unrelated = {'title':'Bob payroll login in the UK', 'url':'https://example.org/login'}
+        related = {'title':'Disney CEO Bob Iger returned in 2022', 'url':'https://example.net/report'}
+        with patch('chat_web.BrowserTools') as factory, patch('chat_web._rss_results', side_effect=[[unrelated], [related]]) as rss:
+            browser = factory.return_value
+            browser.execute.return_value = json.dumps({'search_engine':'bing', 'links':[unrelated],
+                                                       'page':'Visible page text\nUnrelated page text'})
+            browser.search_snippets.return_value = {}
+            result = lookup_chat_web('Bob Iger appointed Disney CEO again in November 2022', threading.Event(), 'unused')
+        self.assertEqual([row['url'] for row in result['sources']], ['https://example.net/report'])
+        self.assertTrue(rss.call_args.kwargs['news'])
+        self.assertNotIn('Unrelated page text', evidence_text(result))
+
     def test_explicit_engine_empty_results_do_not_switch_providers(self):
         with patch('chat_web.BrowserTools') as factory, patch('chat_web._rss_results') as rss:
             factory.return_value.execute.return_value = json.dumps({'links': []})

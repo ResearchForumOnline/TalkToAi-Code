@@ -161,6 +161,11 @@ _PUBLIC_CLAIM = re.compile(
     r"(?:i (?:heard|read)|people say|did you (?:hear|see))(?: that)?)\s+(?P<claim>.+)$", re.I)
 _PUBLIC_SUBJECT = re.compile(r"\b(?:ceo|founder|executive|president|minister|governor|mayor|company|business|"
                              r"government|court|agency|regulator|university|research team)\b", re.I)
+_PUBLIC_DECLARATION = re.compile(
+    r'^(?:the )?[\w&.-]+(?: [\w&.-]+){0,3} (?:(?:ceo|chief executive|founder|president|minister|governor|mayor) '
+    r'(?:was|were|has|is|got|reportedly|caught|resigned|left|returned)|'
+    r'(?:was|were|got|has been|reportedly) (?:appointed|fired|rehired|dismissed|accused|charged))\b', re.I,
+)
 _PUBLIC_EVENT = re.compile(r"\b(?:fir(?:e[ds]?|ing)|rehir(?:e[ds]?|ing)|resign\w*|dismiss\w*|charg(?:ed|es)|"
                            r"appoint\w*|alleg(?:ed|ation|ations)|accus\w*|reported|confirm\w*|indict\w*|"
                            r"stepped down|caught|investigat\w*|acqui(?:re\w*|sition)|merger)\b", re.I)
@@ -193,7 +198,7 @@ def chat_web_query(text, *, attached=False, document_history=False):
     if explicit:
         return public_current_query(topic) or topic
     if not document_history and _PUBLIC_SUBJECT.search(topic) and _PUBLIC_EVENT.search(topic):
-        if claim or body.endswith('?'):
+        if claim or body.endswith('?') or _PUBLIC_DECLARATION.match(body):
             # Search public reporting before deciding whether the premise holds.
             return topic
     if document_history or not _PUBLIC_QUESTION.match(body):

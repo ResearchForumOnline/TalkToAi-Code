@@ -597,11 +597,11 @@
   },
   {
     "path": "chat_intent.py",
-    "sha256": "f2861585f5d10ccfc70e205ccb27590f18db14467df76248f24f1b57b5019741"
+    "sha256": "9cbb40d952518ca69cb7771d1e46ea186c693de5391b0f3e84d54467e4fc031f"
   },
   {
     "path": "chat_web.py",
-    "sha256": "8dbd69794cad2b45c5d685871a2c3e2e1505acccac661aeba36e181bcaad2825"
+    "sha256": "1ea68b8ce44ea170ee08f4810475c9d42b8b96ad804ca34c7ef030b0577938e7"
   },
   {
     "path": "computer_tools.py",
@@ -1557,7 +1557,7 @@
   },
   {
     "path": "test_chat_intent.py",
-    "sha256": "2b6498c7e885a7185a977350bacf691f13a113e981050f1d68ad3cdceaee5892"
+    "sha256": "eb1fca63ed206ecf820a8c15fdec659a99426b9d4fb3d1923e066fbee24fd763"
   },
   {
     "path": "test_chat_ui.py",
@@ -1565,7 +1565,7 @@
   },
   {
     "path": "test_chat_web.py",
-    "sha256": "9f7a99e0bae51b5381e940a1c736a0c618950a2fd36a4c8673188e46e131f7e9"
+    "sha256": "6a28676157c9e8b6918ecab951d497fa9d28afe20a086daad04f97a2e0897b5c"
   },
   {
     "path": "test_computer.py",

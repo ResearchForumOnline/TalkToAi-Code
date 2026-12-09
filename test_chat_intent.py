@@ -18,6 +18,8 @@ class MediaFollowupTests(unittest.TestCase):
         from chat_intent import chat_requests_tools, chat_web_query, partner_package
         self.assertEqual(chat_web_query('Is it true that a public company CEO was fired and rehired?'),
                          'a public company CEO was fired and rehired')
+        self.assertIsNotNone(chat_web_query('ExampleCorp CEO was caught and rehired.'))
+        self.assertIsNotNone(chat_web_query('Jane Smith was appointed ExampleCorp CEO again.'))
         self.assertIsNone(chat_web_query('Was the CEO fired? Do not search the web.'))
         self.assertIsNone(chat_web_query('Verify whether my company CEO was fired?'))
         self.assertTrue(chat_requests_tools('Can you log into Microsoft Partner Center?'))

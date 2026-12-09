@@ -3,7 +3,7 @@ import ipaddress
 import json
 import re
 from datetime import datetime, timezone
-from urllib.parse import quote_plus, urlsplit
+from urllib.parse import parse_qs, quote_plus, urlsplit
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
@@ -17,18 +17,24 @@ _GENERIC_SEARCH_TERMS = frozenset((
     'site', 'source', 'sources', 'stable', 'the', 'this', 'today', 'up', 'version', 'versions', 'was',
     'web', 'week', 'what', 'when', 'where', 'which', 'who', 'why', 'with', 'release', 'releases',
     'notes', 'changelog', 'changelogs', 'update', 'updates', 'internet', 'official', 'about',
-    'public', 'topic', 'question', 'information', 'info',
+    'public', 'topic', 'question', 'information', 'info', 'again', 'been', 'had', 'has', 'have',
+    'did', 'were', 'would', 'could', 'that', 'true', 'whether', 'there', 'then', 'after',
+    'in', 'into', 'to', 'at', 'be', 'by', 'or', 'as', 'it', 'some', 'over', 'until', 'through', 'just', 'get',
 ))
 
 
-def _matches_query(query, title, url, snippet):
-    terms = [term for term in re.findall(r'[^\W_]+', query.casefold(), flags=re.UNICODE)
-             if len(term) > 1 and not term.isdigit() and term not in _GENERIC_SEARCH_TERMS]
+def _words(text):
+    return {word[:-1] if len(word) > 4 and word.endswith('s') and not word.endswith('ss') else word
+            for word in re.findall(r'[^\W_]+', text.casefold())}
+
+
+def _relevance(terms, title, snippet):
     if not terms:
-        return True
-    evidence = ' '.join((title, url, snippet)).casefold()
-    return any(re.search(r'(?<!\w)' + re.escape(term) + r'(?!\w)', evidence, re.UNICODE)
-               for term in terms)
+        return 1
+    match = terms & _words(title + ' ' + snippet)
+    if len(match) < min(2, len(terms)):
+        return 0
+    return len(match) + len(terms & _words(title))
 
 
 def public_source_url(value):
@@ -53,35 +59,48 @@ def public_source_url(value):
     return value
 
 
-def _rss_results(query):
-    """Read Bing's public search feed when the default local browser is unavailable."""
-    request = Request('https://www.bing.com/search?format=rss&q=' + quote_plus(query),
+def _rss_results(query, *, news=False):
+    """Read a bounded public search or news feed."""
+    endpoint = '/news/search' if news else '/search'
+    request = Request('https://www.bing.com' + endpoint + '?format=rss&q=' + quote_plus(query),
                       headers={'User-Agent': 'TalkToAi-Code', 'Accept': 'application/rss+xml, text/xml'})
     with urlopen(request, timeout=6) as response:
         data = response.read(262145)
     if len(data) > 262144:
         raise ValueError('The search feed exceeded the size limit.')
     items = ElementTree.fromstring(data).findall('./channel/item')
-    return [{'title': item.findtext('title', ''), 'url': item.findtext('link', ''),
-             'snippet': item.findtext('description', '')} for item in items[:12]]
+    results = []
+    for item in items[:12]:
+        url = item.findtext('link', '')
+        parsed = urlsplit(url)
+        if news and parsed.hostname in ('bing.com', 'www.bing.com') and parsed.path == '/news/apiclick.aspx':
+            url = parse_qs(parsed.query).get('url', [''])[0]
+        results.append({'title': item.findtext('title', ''), 'url': url,
+                        'snippet': item.findtext('description', '')})
+    return results
 
 
 def _select_sources(query, links, snippets):
-    sources, seen = [], set()
-    candidates = [link for link in links if isinstance(link, dict)]
-    candidates.sort(key=lambda link: str(link.get('title', '')) not in snippets)
-    for link in candidates:
+    scored = []
+    terms = _words(query) - _words(' '.join(_GENERIC_SEARCH_TERMS))
+    terms = {term for term in terms if len(term) > 1 and not term.isdigit()}
+    for link in links:
+        if not isinstance(link, dict):
+            continue
         title = ' '.join(str(link.get('title') or '').split())
         if not title or 'https://' in title or title.casefold() == 'read more':
             continue
         url = public_source_url(link.get('url'))
         snippet = str(link.get('snippet') or snippets.get(title, ''))[:450]
-        if url and url not in seen and _matches_query(query, title, url, snippet):
-            sources.append({'title': title[:140], 'url': url, 'snippet': snippet})
-            seen.add(url)
-            if len(sources) == 4:
-                break
-    return sources
+        if url and (score := _relevance(terms, title, snippet)):
+            scored.append((score, bool(snippet), {'title': title[:140], 'url': url, 'snippet': snippet}))
+    scored.sort(key=lambda row: row[:2], reverse=True)
+    sources = {}
+    for _, _, source in scored:
+        sources.setdefault(source['url'], source)
+        if len(sources) == 4:
+            break
+    return list(sources.values())
 
 
 def lookup_chat_web(query, cancel, project, *, browser_name='auto', search_engine='auto'):
@@ -134,7 +153,7 @@ def lookup_chat_web(query, cancel, project, *, browser_name='auto', search_engin
             except (OSError, ValueError, ElementTree.ParseError):
                 rss = []
             if rss:
-                result['links'] = rss
+                result['links'] = [*result.get('links', []), *rss]
         sources = _select_sources(query, result.get('links', []), snippets)
         if not sources and not rss_attempted and search_engine in ('auto', 'bing'):
             if cancel.is_set():
@@ -142,11 +161,15 @@ def lookup_chat_web(query, cancel, project, *, browser_name='auto', search_engin
             # Empty pages, consent screens and irrelevant navigation links are
             # failed lookups too, even when browser automation itself succeeded.
             sources = _select_sources(query, _rss_results(query), {})
-            result = {}  # Do not pass the failed page's text alongside new evidence.
         if cancel.is_set():
             raise InterruptedError('Search stopped.')
-        page_text = result.get('page', '').partition('Visible page text\n')[2].strip()
-        return {'sources': sources, 'kind': 'search', 'excerpt': page_text[:1250],
+        # Web listings can be dominated by navigation or a partial query. Search
+        # the same public topic in the news feed before reporting no usable sources.
+        if not sources and search_engine in ('auto', 'bing'):
+            sources = _select_sources(query, _rss_results(query, news=True), {})
+        if cancel.is_set():
+            raise InterruptedError('Search stopped.')
+        return {'sources': sources, 'kind': 'search', 'excerpt': '',
                 'retrieved_at': retrieved_at}
     except InterruptedError:
         raise
