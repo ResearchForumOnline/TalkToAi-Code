@@ -110,6 +110,56 @@ class BrowserWorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'2 visible controls'):
             self.tools.execute('click','Duplicate')
         self.assertIn('Waiting',self.tools.page.locator('#status').inner_text())
+
+    def test_partner_center_uploads_only_the_reviewed_bytes_without_submitting(self):
+        import hashlib
+        # Intercept this exact origin inside the disposable browser. No Partner Center traffic leaves the fixture.
+        url = 'https://partner.microsoft.com/dashboard/products/example/packages'
+        html = '''<title>Partner Center fixture</title><label>Store package <input type="file"
+          onchange="document.querySelector('output').textContent=this.files[0].name"></label>
+          <output>Waiting</output><button onclick="document.title='Submitted'">Submit for certification</button>'''
+        self.tools.page.route(url, lambda route: route.fulfill(content_type='text/html', body=html))
+        self.tools.execute('open', url)
+        path = Path(self.folder.name) / 'Reviewed.msix'
+        path.write_bytes(b'fixture store payload')
+        self.tools.approved_partner_package = path.name
+        self.tools.approved_partner_digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.tools.execute('upload_package', 'Store package')
+        self.assertEqual(self.tools.page.locator('output').inner_text(), path.name)
+        self.assertEqual(self.tools.page.title(), 'Partner Center fixture')
+        path.write_bytes(b'a different payload')
+        with self.assertRaisesRegex(ValueError, 'changed after review'):
+            self.tools.execute('upload_package', 'Store package')
+
+    def test_partner_signin_waits_for_the_return_page_without_reporting_the_form(self):
+        sign_in = 'https://login.microsoftonline.com/test-only'
+        home = 'https://partner.microsoft.com/dashboard/test-only'
+        self.tools.page.route(sign_in, lambda route: route.fulfill(content_type='text/html',
+            body=f'<title>Private approval form</title><input type=password><script>setTimeout(()=>location.replace("{home}"),750)</script>'))
+        self.tools.page.route(home, lambda route: route.fulfill(content_type='text/html',
+            body='<title>Store dashboard</title><h1>Products</h1>'))
+        notices = []
+        self.tools.partner_signin = notices.append
+        result = json.loads(self.tools.execute('open', sign_in))
+        self.assertTrue(notices)
+        self.assertEqual(result['url'], home)
+        self.assertIn('Products', result['page'])
+        self.assertNotIn('Private approval form', str(result))
+
+    def test_separate_managed_profile_persists_between_store_tasks(self):
+        self.tools.close()
+        profile = Path(self.folder.name) / 'store-profile'
+        for turn in range(2):
+            browser = BrowserTools(self.folder.name, threading.Event())
+            browser.profile_root = profile
+            try:
+                browser.execute('open', self.url)
+                if turn == 0:
+                    browser.page.evaluate("localStorage.setItem('fixture-pref','remembered')")
+                else:
+                    self.assertEqual(browser.page.evaluate("localStorage.getItem('fixture-pref')"), 'remembered')
+            finally:
+                browser.close()
     def test_unique_reference_targets_one_duplicate(self):
         snapshot=json.loads(self.tools.execute('inspect'))['page']
         refs=re.findall(r'button "Duplicate" \[ref=([^\]]+)\]',snapshot)

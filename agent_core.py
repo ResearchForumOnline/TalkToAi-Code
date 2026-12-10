@@ -782,6 +782,8 @@ class ProjectTools:
         self.browser_name = WEB_BROWSER
         self.browser_mode = 'headless'
         self.browser_package = ''
+        self.browser_package_digest = ''
+        self.partner_center = False
         self.strict_browser = False
         self.jobs = None
         self.effort = effort_from(None)
@@ -1041,7 +1043,14 @@ class ProjectTools:
                 mode=self.browser_mode if self.act else 'headless'
                 self.browser=BrowserTools(self.root,self.cancel,self.browser_name,WEB_SEARCH,
                                           mode=mode,cdp_port=WEB_BROWSER_CDP_PORT,strict_browser=self.strict_browser)
+            if self.partner_center and self.act:
+                from platform_paths import state_dir
+                from updates import is_store_package
+                self.browser.partner_signin = self.notify
+                if self.browser_mode == 'visible':
+                    self.browser.profile_root = state_dir(is_store_package()) / 'browser-profiles' / 'partner-center'
             self.browser.approved_partner_package = self.browser_package or None
+            self.browser.approved_partner_digest = self.browser_package_digest
             return self.browser.execute(args.get('action','inspect'),args.get('target',''),args.get('value',''))
         if name == 'list_files':
             found=self.files(args.get('pattern',''))
@@ -1819,7 +1828,14 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
     named_browser=_BROWSER_APP.search(latest)
     requested_browser=named_browser.group(1).split()[-1] if named_browser else ('edge' if _EDGE_TASK.search(latest) else '')
     partner_center = wants_partner_center(request_text)
+    # A signed-in Store session belongs only to the Partner Center request.
+    if tools.browser and tools.partner_center != partner_center:
+        tools.browser.close()
+        tools.browser = None
+    tools.partner_center = partner_center
     tools.browser_package = partner_package(request_text) if act and partner_center and not worker_mode and not improvement_mode else ''
+    checksum = re.search(r'\bSHA-256 ([0-9a-f]{64})\b', request_text, re.I) if tools.browser_package else None
+    tools.browser_package_digest = checksum[1].lower() if checksum else ''
     explicit_browser=bool(partner_center or requested_browser or _BROWSER_TASK.search(latest) or wants_browser_lookup(request_text))
     native_browser_requested=False
     if act and not worker_mode and not improvement_mode and (explicit_browser or WEB_BROWSER_MODE=='visible'):

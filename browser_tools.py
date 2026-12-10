@@ -5,6 +5,7 @@ selection and reading stay scoped to the user-authorized tab, as in BrowserQwen.
 """
 import json
 import hashlib
+import tempfile
 import os
 import shutil
 import socket
@@ -239,6 +240,9 @@ def search_order(preferred):
 class BrowserTools:
     def __init__(self, project, cancel, browser_name='auto', search_engine='auto', mode='headless', cdp_port=DEFAULT_CDP_PORT, strict_browser=False):
         self.project=Path(project);self.cancel=cancel
+        self.package_staging = None
+        self.profile_root = None
+        self.partner_signin = None
         self.browser_name=browser_name;self.search_engine=search_engine
         if mode not in BROWSER_MODES:
             raise ValueError('Choose Headless, Visible or Connect for browser control.')
@@ -295,15 +299,21 @@ class BrowserTools:
         for name in order:
             if self.cancel.is_set():raise InterruptedError('Task stopped.')
             try:
-                if name=='firefox':
-                    self.browser=self.runtime.firefox.launch(headless=headless,timeout=10000)
-                elif name=='brave':
+                engine = self.runtime.firefox if name == 'firefox' else self.runtime.chromium
+                options = {'headless': headless, 'timeout': 10000}
+                if name=='brave':
                     executable=find_browser_program('brave')
                     if not executable:raise RuntimeError('Brave executable was not found.')
-                    self.browser=self.runtime.chromium.launch(executable_path=executable,headless=headless,timeout=10000)
+                    options['executable_path'] = executable
+                elif name in ('edge', 'chrome'):
+                    options['channel'] = {'edge':'msedge', 'chrome':'chrome'}[name]
+                if self.profile_root is not None:
+                    folder = self.profile_root / name
+                    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    self.context = engine.launch_persistent_context(str(folder), viewport={'width':1280,'height':800}, **options)
+                    self.browser = self.context.browser
                 else:
-                    channel={'edge':'msedge','chrome':'chrome'}.get(name)
-                    self.browser=self.runtime.chromium.launch(channel=channel,headless=headless,timeout=10000)
+                    self.browser = engine.launch(**options)
                 self.active_browser=name
                 break
             except Exception as exc:
@@ -311,7 +321,8 @@ class BrowserTools:
         if self.browser is None:
             hint='Check the requested browser is installed.' if self.strict_browser else 'Install Edge, Chrome, Brave or a Playwright browser.'
             raise RuntimeError('The browser could not start. '+hint+' '+ '; '.join(failures))
-        self.context=self.browser.new_context(viewport={'width':1280,'height':800})
+        if self.context is None:
+            self.context=self.browser.new_context(viewport={'width':1280,'height':800})
 
     def _tabs(self, current_only=False):
         pages=[self.page] if current_only and self.page else ([] if current_only else self._pages())
@@ -383,6 +394,16 @@ class BrowserTools:
         self.observed_page = None
         for _ in range(2):
             if self.cancel.is_set():raise InterruptedError('Task stopped.')
+            if self.partner_signin is not None and urlsplit(page.url).hostname in (
+                    'login.microsoftonline.com', 'login.live.com', 'account.live.com'):
+                self.partner_signin('Complete Microsoft sign-in in the browser. TalkToAi will resume on the Partner Center page.')
+                deadline = time.monotonic() + 300
+                while urlsplit(page.url).hostname != 'partner.microsoft.com':
+                    if self.cancel.is_set():
+                        raise InterruptedError('Stopped while waiting for Microsoft sign-in.')
+                    if page.is_closed() or time.monotonic() >= deadline:
+                        raise TimeoutError('Microsoft sign-in has not returned to Partner Center. Reopen the Store task to continue.')
+                    page.wait_for_timeout(250)
             url = page.url
             if url!='about:blank' and not web_url(url):
                 break
@@ -553,6 +574,16 @@ class BrowserTools:
         if (urlsplit(page.url).netloc.lower() != 'partner.microsoft.com' or urlsplit(page.url).scheme != 'https'
                 or not element.evaluate("el => el.ownerDocument.location.origin === 'https://partner.microsoft.com'")):
             raise PermissionError('Use the observed Packages page in Microsoft Partner Center.')
+        expected = getattr(self, 'approved_partner_digest', '')
+        if expected:
+            from store_update import digest_file
+            if self.package_staging is None:
+                self.package_staging = tempfile.TemporaryDirectory(prefix='talktoai-store-', ignore_cleanup_errors=True)
+            staged = Path(tempfile.mkdtemp(dir=self.package_staging.name)) / path.name
+            with path.open('rb') as stream, staged.open('xb') as target:
+                if digest_file(stream, self.cancel, copy_to=target) != expected:
+                    raise ValueError('The Store package changed after review. Check its new version and SHA-256 before uploading.')
+            path = staged
         self._require_observation()
         if element.evaluate("el => el.matches('input[type=file]')"):
             self._require_observation()
@@ -762,6 +793,9 @@ class BrowserTools:
         return links
 
     def close(self):
+        if self.profile_root is not None and self.context is not None and self.mode != 'attach':
+            try:self.context.close()
+            except Exception:pass
         if self.browser and self.mode!='attach':
             try:self.browser.close()
             except Exception:pass
@@ -771,5 +805,8 @@ class BrowserTools:
         self.runtime=None;self.browser=None;self.page=None;self.context=None;self.observed_page=None
         self.observed_refs.clear();self.page_generations.clear();self.page_errors.clear()
         self.tab_ids.clear()
+        if self.package_staging is not None:
+            self.package_staging.cleanup()
+            self.package_staging = None
         self.last_capture = None
         self.unchanged_captures = 0

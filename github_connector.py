@@ -18,6 +18,9 @@ TOKEN = re.compile(r'[A-Za-z0-9_]{20,255}\Z')
 REPOSITORY = re.compile(r'https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_.-]{1,100})(?:/)?\Z', re.I)
 REPO_URL = re.compile(r'https://github\.com/[^\s<>`]+', re.I)
 ACCOUNT = re.compile(r'(?:check|list|show|inspect|review|open) (?:my )?github(?: repos(?:itories)?)?(?: and improve it)?[.!?]*', re.I)
+CONNECT = re.compile(r'(?:(?:connect|link)(?: me)?(?: to)?|set ?up|configure|sign ?in(?: to)?|log ?in(?: to)?|log into)'
+                     r' (?:my |a |the )?github(?: account| connection| integration| sign-in)?'
+                     r'(?: (?:in (?:my |the )?browser|for me))?[.!?]*|github (?:connection|sign-in)[.!?]*', re.I)
 ACTION = re.compile(r'^(?:check|inspect|review|open|clone|import|build|compile|improve|fix|update|rewrite|redesign)\b', re.I)
 _PROFILE = re.compile(r'^(?:improve|fix|update|rewrite|redesign)\b.{0,100}\bmy github (?:profile|'
                       r'(?:main|home|landing) page|profile readme)\b', re.I)
@@ -47,6 +50,12 @@ def repo_slug(url):
 
 def github_request(body, current=''):
     body = body.strip()
+    if CONNECT.fullmatch(body):
+        return 'connect', ''
+    parts = re.split(r'\s+and(?: then)?\s+', body, maxsplit=1, flags=re.I)
+    if len(parts) == 2 and CONNECT.fullmatch(parts[0]) and re.fullmatch(
+            r'(?:list|show|check) (?:me )?(?:my )?(?:github )?repos(?:itories)?[.!?]*', parts[1], re.I):
+        return 'account', ''
     if url := re.fullmatch(r'(?:https://)?github\.com/([\w.-]+/[\w.-]+)/?[.!?]?', body, re.I):
         return 'check', 'https://github.com/' + url[1].rstrip('.')
     short = re.search(r'(?<![\w/:.-])([A-Za-z0-9][\w-]{0,38}/[\w.-]+)(?=[\s!?,.]|$)', body)
@@ -150,7 +159,7 @@ def project_activity(action, repo, token):
         if stable is None:
             return 'No stable release appeared in the recent releases for ' + slug + '. ' + repo['url'] + '/releases'
         tag = str(stable.get('tag_name') or '')[:160]
-        return f"{slug} · {tag} · {str(stable.get('published_at') or '')[:10]}\\n{repo['url']}/releases/tag/{quote(tag, safe='')}"
+        return f"{slug} · {tag} · {str(stable.get('published_at') or '')[:10]}\n{repo['url']}/releases/tag/{quote(tag, safe='')}"
     rows = _api(endpoint + '/' + action + '?state=open&per_page=30', token)
     if not isinstance(rows, list):
         raise ValueError('GitHub returned an unexpected project activity list.')
@@ -164,14 +173,17 @@ def project_activity(action, repo, token):
         lines.append(f"#{number} {title} — {repo['url']}/{'pull' if action == 'pulls' else 'issues'}/{number}")
     if not items:
         lines.append('No matching items in the latest results.')
-    return '\\n'.join(lines)
+    return '\n'.join(lines)
 
 
-def signed_in_token():
+def signed_in_token(*, interactive=True):
     """Reuse the sign-in the user selects. Credentials stay out of argv and UI output."""
     options = dict(cwd=Path.home(), capture_output=True, text=True, timeout=100,
                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GH_PROMPT_DISABLED='1')
+    if not interactive:
+        env['GCM_INTERACTIVE'] = 'never'
+        options['timeout'] = 12
     cli = shutil.which('gh')
     if cli:
         run = subprocess.run([cli, 'auth', 'token', '--hostname', 'github.com'], env=env, **options)
@@ -179,12 +191,14 @@ def signed_in_token():
             return run.stdout.strip()
     git = shutil.which('git')
     if git:
-        run = subprocess.run([git, 'credential-manager', 'get'], env=env, input='protocol=https\\nhost=github.com\\n\\n', **options)
+        run = subprocess.run([git, 'credential-manager', 'get'], env=env, input='protocol=https\nhost=github.com\n\n', **options)
         for line in run.stdout.splitlines() if run.returncode == 0 else ():
             field, _, value = line.partition('=')
             if field == 'password' and TOKEN.fullmatch(value):
                 return value
-    raise ValueError('GitHub sign-in was unavailable. Use a fine-grained token or sign in with GitHub CLI.')
+    if interactive:
+        raise ValueError('GitHub sign-in was unavailable. Use a fine-grained token or sign in with GitHub CLI.')
+    return ''
 
 
 def profile_repository(token):

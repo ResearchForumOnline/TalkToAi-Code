@@ -27,6 +27,18 @@ class MediaFollowupTests(unittest.TestCase):
         self.assertEqual(partner_package('Submit "release files/update.msix" to Partner Center'), 'release files/update.msix')
         self.assertEqual(partner_package('Submit one.msix or two.msix to Partner Center'), '')
 
+    def test_connector_actions_respect_explanations_and_preview_requests(self):
+        from github_connector import github_request
+        from store_update import update_request
+        self.assertEqual(github_request('Set up my GitHub connection'), ('connect', ''))
+        self.assertEqual(github_request('Connect my GitHub and then list my repositories'), ('account', ''))
+        self.assertIsNone(github_request('How do I connect GitHub?'))
+        self.assertIsNone(github_request('Do not connect my GitHub'))
+        self.assertEqual(update_request('Update my MS Store app, but do not publish until testing is done'), 'preview')
+        self.assertIsNone(update_request('How do I update Microsoft Store?'))
+        self.assertIsNone(update_request('Update the Microsoft Store client'))
+        self.assertIsNone(update_request('Update the screenshots on my Microsoft Store listing'))
+
     def test_retry_uses_subject_and_new_duration_and_ignores_old_clip_length(self):
         from chat_intent import media_request
         from media_generation import video_seconds

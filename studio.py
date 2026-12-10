@@ -861,6 +861,14 @@ class Studio(QMainWindow):
             self.autosave_draft()
 
     def open_chat_link(self,url):
+        if url.toString() == 'talktoai-settings://store-package' and self.task.get('store_request') and not self.busy:
+            from store_update import FILE_FILTER
+            selected, _ = QFileDialog.getOpenFileName(self, 'Choose your Store package', self.task['project'], FILE_FILTER)
+            if selected:
+                self.start_store_review(self.task['store_request'], Path(selected))
+            return True
+        if url.toString() == 'talktoai-settings://store-draft':
+            return self.continue_store_update()
         if url.toString() == 'talktoai-settings://media':
             self.models_dialog(media=True)
             return True
@@ -2194,8 +2202,15 @@ class Studio(QMainWindow):
     def natural_control(self,text):
         from github_connector import github_request
         from browser_tools import page_facts_url
+        from store_update import update_request
         normalized=text.strip().lower().rstrip('.!')
         body = request_body(text)
+        if self.task.get('store_review') and body.lower().rstrip('.!') == 'continue in partner center':
+            self.continue_store_update()
+            return True
+        if not self.task.get('pending_question') and update_request(body):
+            self.start_store_review(text)
+            return True
         from model_identity import identity_question, route_identity
         if task_workspace(self.task) == 'code' and not self.attachments and not self.task.get('pending_question'):
             url = page_facts_url(body)
@@ -3200,12 +3215,41 @@ class Studio(QMainWindow):
             if self.busy and not self.cancel.is_set():
                 self.activity.show_surface(data)
             return
-        if kind == 'github_connected':
-            token, error = data
-            if token:
-                self.github_token = token
-            self.status.setText(error or 'GitHub connected. Ask to list your repositories.')
+        if kind == 'store_reviewed':
+            cancel, record = data
+            if self.cancel is cancel and not cancel.is_set():
+                self.task['store_review'] = record
+                self.persist()
             return
+        if kind == 'github_device':
+            from github_signin import DEVICE_URL
+            cancel, code = data
+            if self.cancel is not cancel or cancel.is_set():
+                return
+            dialog = QDialog(self)
+            dialog.setWindowTitle('Connect GitHub')
+            layout = QVBoxLayout(dialog)
+            layout.addWidget(QLabel('Enter this one-time code on github.com to approve access.'))
+            value = QLineEdit(code)
+            value.setReadOnly(True)
+            layout.addWidget(value)
+            self.button('Copy code', lambda: QApplication.clipboard().setText(code), layout)
+            self.button('Open GitHub', lambda: QDesktopServices.openUrl(QUrl(DEVICE_URL)), layout)
+            self.button('Cancel sign-in', dialog.reject, layout)
+            dialog.rejected.connect(cancel.set)
+            self.github_signin_dialog = dialog
+            dialog.show()
+            QDesktopServices.openUrl(QUrl(DEVICE_URL))
+            return
+        if kind == 'github_session':
+            cancel, token = data
+            if self.cancel is cancel and not cancel.is_set():
+                self.github_token = token
+            return
+        if kind == 'finished' and getattr(self, 'github_signin_dialog', None):
+            self.github_signin_dialog.accept()
+            self.github_signin_dialog.deleteLater()
+            self.github_signin_dialog = None
         if kind == 'github_context':
             if not self.cancel.is_set():
                 self.task['github_url'] = data
@@ -4434,24 +4478,81 @@ Use an available local or server model, stop a task, or steer it into a smaller 
             emit('finished', None)
         threading.Thread(target=work, daemon=True).start()
 
+    def start_store_review(self, text, selected=None):
+        from store_update import find_package, inspect_package, update_request
+        body = request_body(text)
+        mode = update_request(body)
+        self.task['store_request'] = text
+        self.task.pop('store_review', None)
+        self.begin_local_run(text)
+        cancel, emit, project = self.cancel, self.bus.publish, self.task['project']
+
+        def review():
+            choose = '[Choose a Store package](talktoai-settings://store-package)'
+            try:
+                path = selected or find_package(body, project)
+                if path is None:
+                    emit('app_reply', 'Select the MSIX, APPX or bundle for this update. ' + choose)
+                    return
+                emit('status', 'Reading the Store manifest and calculating the package SHA-256…')
+                record = inspect_package(path, cancel)
+                if cancel.is_set():
+                    return
+                emit('store_reviewed', (cancel, record))
+                report = (f'Local package check passed for **{record["identity"]}**, version '
+                          f'**{record["version"]}** ({record["architecture"]}).\n\nSHA-256 `{record["sha256"]}`.')
+                if mode == 'preview':
+                    report += '\n\nThis was a local test. To prepare a live draft, ask to update your Microsoft Store app.'
+                else:
+                    report += '\n\n[Continue in Partner Center](talktoai-settings://store-draft) to open the matching product and validate the package.'
+                emit('app_reply', report)
+            except InterruptedError:
+                pass
+            except (OSError, ValueError, RuntimeError) as exc:
+                if not cancel.is_set():
+                    emit('app_reply', str(exc) + ' ' + choose)
+            finally:
+                emit('finished', None)
+        threading.Thread(target=review, daemon=True).start()
+
+    def continue_store_update(self):
+        from store_update import browser_brief, update_request
+        record = self.task.get('store_review')
+        request = self.task.get('store_request', '')
+        if self.busy or not record or update_request(request_body(request)) != 'update':
+            return False
+        if self.mode.currentText() != 'Act':
+            self.status.setText('Choose Act to prepare the reviewed Store package in Partner Center.')
+            return False
+        try:
+            brief = browser_brief(record, request)
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return False
+        self.new_in_workspace('code')
+        self.task['project'] = str(Path(record['path']).parent)
+        self.project_label.setText(Path(self.task['project']).name)
+        self.project_label.setToolTip(self.task['project'])
+        self.refresh_files()
+        self.persist()
+        self._send_queued(brief)
+        return True
+
     def github_connection(self):
-        from github_connector import TOKEN, signed_in_token
+        from github_connector import TOKEN
+        if self.busy:
+            self.status.setText('Finish or stop the current task before changing the GitHub connection.')
+            return
         choice, ok = QInputDialog.getItem(self, 'GitHub connection', 'Connect to github.com',
-                ['Use GitHub sign-in on this computer', 'Enter a fine-grained token', 'Disconnect this session'], 0, False)
+                ['Sign in with your browser', 'Enter a fine-grained token', 'Disconnect this session'], 0, False)
         if not ok:
             return
         if choice.startswith('Disconnect'):
             self.github_token = ''
             self.status.setText('GitHub disconnected for this session.')
             return
-        if choice.startswith('Use GitHub'):
-            self.status.setText('Connecting to GitHub. Complete the Git sign-in window if it opens…')
-            def connect():
-                try:
-                    self.bus.event.emit('github_connected', (signed_in_token(), ''))
-                except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
-                    self.bus.event.emit('github_connected', ('', str(exc)))
-            threading.Thread(target=connect, daemon=True).start()
+        if choice.startswith('Sign in'):
+            self.start_github_request('Connect my GitHub', 'connect', '', from_settings=True)
             return
         token, ok = QInputDialog.getText(
             self, 'GitHub connection', 'Enter a GitHub token with access to your chosen repositories. Leave blank to disconnect. This connection lasts until the app closes.',
@@ -4465,8 +4566,9 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         self.github_token = token
         self.status.setText('GitHub token set for this session. Try “List my GitHub repositories”.' if token else 'GitHub token cleared.')
 
-    def start_github_request(self, text, action, url):
+    def start_github_request(self, text, action, url, *, from_settings=False):
         from github_connector import checkout, project_activity, profile_repository, publish_readme, readme_target, repositories, repository
+        from github_signin import connect
         target = self.task.get('github_readme')
         project_root = self.task['project']
         if action == 'publish_readme':
@@ -4476,36 +4578,47 @@ Use an available local or server model, stop a task, or steer it into a smaller 
             if self.mode.currentText() != 'Act':
                 self.status.setText('Switch to Act mode to publish the reviewed README.')
                 return
-        self.begin_local_run(text)
+        self.begin_local_run(text, preserve_draft=from_settings)
         self.route_description = 'GitHub'
         token = getattr(self, 'github_token', '')
         cancel, emit = self.cancel, self.bus.publish
 
         def work():
             handed_off = False
+            credential = token
             try:
                 emit('status', 'Checking GitHub…')
+                if action == 'connect' or (not credential and
+                        (action in ('account', 'profile') or (action == 'readme' and not url and not target))):
+                    credential, login = connect(STATE, cancel, lambda note: emit('status', note),
+                                                lambda code: emit('github_device', (cancel, code)), credential)
+                    if cancel.is_set():
+                        return
+                    emit('github_session', (cancel, credential))
+                    if action == 'connect':
+                        emit('app_reply', f'GitHub connected as **{login}**. Ask “List my GitHub repositories” or send a repository URL.')
+                        return
                 if action == 'publish_readme':
-                    result = publish_readme(target, project_root, token, cancel)
+                    result = publish_readme(target, project_root, credential, cancel)
                     if not cancel.is_set():
                         emit('github_readme_published', result)
                     return
                 if action == 'account' or (action == 'readme' and not url and not target):
-                    rows = repositories(token)
+                    rows = repositories(credential)
                     report = '\n'.join(f"- [{row['name']}]({row['url']})" for row in rows)
                     report = report + '\n\nChoose a repository URL to check, open, build or improve.' if report else 'GitHub returned no accessible repositories.'
                 else:
-                    row = profile_repository(token) if action == 'profile' else repository(url or target['url'], token)
+                    row = profile_repository(credential) if action == 'profile' else repository(url or target['url'], credential)
                     if cancel.is_set(): return
                     emit('github_context', row['url'])
                     report = f"[{row['name']}]({row['url']}) · {row['language']} · default branch `{row['branch']}`"
                     if action in ('issues', 'pulls', 'release'):
-                        report = project_activity(action, row, token)
+                        report = project_activity(action, row, credential)
                     if action in ('open', 'clone', 'import', 'build', 'compile', 'improve', 'fix', 'readme', 'profile'):
-                        readme = readme_target(row, token) if action in ('readme', 'profile') else None
+                        readme = readme_target(row, credential) if action in ('readme', 'profile') else None
                         emit('status', 'Opening the repository in a local Code project…')
-                        project = (checkout(row, STATE, token, cancel, readme=readme) if readme
-                                   else checkout(row, STATE, token, cancel))
+                        project = (checkout(row, STATE, credential, cancel, readme=readme) if readme
+                                   else checkout(row, STATE, credential, cancel))
                         if not cancel.is_set():
                             details = '\n\nChecked out to ' + str(project)
                             if readme:
@@ -4517,7 +4630,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
                     emit('app_reply', report)
             except InterruptedError:
                 pass
-            except (OSError, ValueError, RuntimeError) as exc:
+            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
                 if not cancel.is_set():
                     emit('app_reply', str(exc))
             finally:

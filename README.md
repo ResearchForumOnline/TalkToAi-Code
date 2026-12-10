@@ -20,7 +20,9 @@ Generated media shows its rendering checkpoint below the preview, with workflow 
 
 For images and video, open **Models → Media**, choose your drive and select **Set up recommended models**.
 
-To work with GitHub, ask “Check this repo https://github.com/owner/repo” or replace “Check” with “Build” or “Improve” to open a local Code project. Open **Settings → Connections → GitHub connection** to sign in or paste a fine-grained token. Ask “Show open issues” or “What is the latest release?” after naming a repository. A fine-grained token with repository Contents read access works for importing the repositories you select. Use your regular Git sign-in for remote Git operations.
+To work with GitHub, ask “Check this repo https://github.com/owner/repo” or replace “Check” with “Build” or “Improve” to open a local Code project. Say **“Connect my GitHub”** to reuse your sign-in or approve GitHub CLI in the browser. TalkToAi downloads a verified copy of the official CLI when needed. You can also enter a fine-grained token in **Settings → Connections → GitHub connection**. Ask “Show open issues” or “What is the latest release?” after naming a repository. A fine-grained token with repository Contents read access works for importing the repositories you select. Use your regular Git sign-in for remote Git operations.
+
+Say **“Test my Microsoft Store update”** to inspect an MSIX, APPX or bundle on your computer. The result shows its package identity, version, architecture and SHA-256. To prepare a live draft, say **“Update my Microsoft Store app”**, choose the package and select **Continue in Partner Center**. The agent checks the package against the reviewed hash before uploading it and reports the validation status. Ask explicitly to submit for certification when you are ready.
 
 Use **New session in folder…** to work on a different drive. **Memory** shows where the conversation, project and models are stored. You can pin a goal for that session, change the folder for future GGUF downloads and see which earlier user messages were recalled when a long conversation filled the model’s context.
 

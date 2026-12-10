@@ -489,6 +489,56 @@ class ChatUITests(unittest.TestCase):
         self.assertIn('Saved the image with local ComfyUI',self.w.transcript.toPlainText())
         self.assertIsNone(self.w.retry_index())
 
+    def test_connect_from_chat_verifies_identity_and_keeps_credentials_off_disk(self):
+        from PySide6.QtCore import QUrl
+        token = 'test_credential_for_the_connector_only'
+        code = 'DEMO-CODE'
+        def approved(state, cancel, status, display, current):
+            display(code)
+            return token, 'octocat'
+        with patch('github_signin.connect', side_effect=approved), patch.object(studio.QDesktopServices, 'openUrl') as opened:
+            self.submit('Can you connect my GitHub?')
+            self.wait_for(lambda: not self.w.busy and getattr(self.w, 'github_token', '') == token)
+            opened.assert_called_once_with(QUrl('https://github.com/login/device'))
+        self.assertIn('octocat', self.w.transcript.toPlainText())
+        self.assertIsNone(self.w.github_signin_dialog)
+        for item in (self.w.transcript.toPlainText(), studio.SESSION.read_text(encoding='utf-8')):
+            self.assertNotIn(token, item)
+            self.assertNotIn(code, item)
+        self.agent.assert_not_called()
+
+    def test_missing_account_connection_resumes_the_original_repository_list(self):
+        token = 'local_session_credential'
+        row = {'name': 'octocat/hello', 'url': 'https://github.com/octocat/hello'}
+        with patch('github_signin.connect', return_value=(token, 'octocat')), \
+                patch('github_connector.repositories', return_value=[row]) as listing:
+            self.submit('List my GitHub repositories')
+            self.wait_for(lambda: not self.w.busy and row['name'] in self.w.transcript.toPlainText())
+            listing.assert_called_once_with(token)
+        self.agent.assert_not_called()
+
+    def test_store_dry_run_inspects_the_real_archive_and_cannot_continue_to_live_changes(self):
+        from zipfile import ZipFile
+        package = self.root / 'Sample.msix'
+        with ZipFile(package, 'w') as file:
+            file.writestr('AppxManifest.xml', '<Package><Identity Name="Example.Sample" Version="3.1.0.0" Publisher="CN=Example" ProcessorArchitecture="x64"/></Package>')
+        with patch.object(self.w, '_send_queued') as browser, patch.object(studio.QDesktopServices, 'openUrl') as opened:
+            self.submit(f'Test the Microsoft Store update with "{package}" before publishing.')
+            self.wait_for(lambda: not self.w.busy and '3.1.0.0' in self.w.transcript.toPlainText())
+            self.assertIn('local test', self.w.transcript.toPlainText())
+            self.assertFalse(self.w.continue_store_update())
+            opened.assert_not_called()
+            browser.assert_not_called()
+            self.submit(f'Update my MS Store app with "{package}"')
+            self.wait_for(lambda: not self.w.busy and 'Continue in Partner Center' in self.w.transcript.toPlainText())
+            self.w.mode.setCurrentText('Act')
+            self.assertTrue(self.w.continue_store_update())
+            from chat_intent import partner_package
+            self.assertEqual(partner_package(browser.call_args.args[0]), package.name)
+            self.assertIn('SHA-256', browser.call_args.args[0])
+            self.assertEqual(Path(self.w.task['project']).resolve(), package.parent.resolve())
+        self.agent.assert_not_called()
+
     def test_github_landing_page_handoff_preserves_the_target_and_user_request(self):
         remote = {'name':'owner/repo', 'url':'https://github.com/owner/repo', 'language':'Python', 'branch':'main'}
         target = {'url':remote['url'], 'branch':'main', 'path':'README.md', 'sha':'a' * 40}
