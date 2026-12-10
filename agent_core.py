@@ -1092,7 +1092,7 @@ class ProjectTools:
             from ssh_tools import discover_aliases, SSHProfile, SSHSession, load_profiles
             from platform_paths import state_dir
             state=state_dir()/'connections.json'
-            profiles={p.alias:p for p in load_profiles(state)}
+            profiles={p.connection_id:p for p in load_profiles(state)}
             alias=args.get('alias','')
             if alias not in set(discover_aliases())|set(profiles):
                 raise ValueError('Choose an exact alias from desktop_server_inventory. Do not guess a server.')

@@ -39,7 +39,7 @@ def inspect_desktop(app_profiles=None):
         },
         "desktop_locations": [str(p) for p in desktop_locations],
         "desktop_server_files": [],
-        "saved_app_profiles": [p.as_dict() for p in (app_profiles or [])],
+        "saved_app_profiles": [dict(p.as_dict(), connection_id=p.connection_id) for p in (app_profiles or [])],
     }
     keywords = ("ssh", "server", "remote", "amd", "openzero", "rdp", "vps", "linux")
     seen = set()

@@ -501,6 +501,7 @@ class ChatUITests(unittest.TestCase):
             self.wait_for(lambda: not self.w.busy and getattr(self.w, 'github_token', '') == token)
             opened.assert_called_once_with(QUrl('https://github.com/login/device'))
         self.assertIn('octocat', self.w.transcript.toPlainText())
+        self.assertEqual(self.w.status.text(), 'GitHub connected')
         self.assertIsNone(self.w.github_signin_dialog)
         for item in (self.w.transcript.toPlainText(), studio.SESSION.read_text(encoding='utf-8')):
             self.assertNotIn(token, item)
@@ -515,6 +516,71 @@ class ChatUITests(unittest.TestCase):
             self.submit('List my GitHub repositories')
             self.wait_for(lambda: not self.w.busy and row['name'] in self.w.transcript.toPlainText())
             listing.assert_called_once_with(token)
+            self.assertEqual(self.w.status.text(), 'GitHub request finished')
+        self.agent.assert_not_called()
+
+    def test_server_login_from_chat_reuses_the_verified_session_and_keeps_password_private(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QDialog, QLineEdit, QMessageBox
+        from ssh_login_dialog import ServerLoginDialog
+        from test_ssh_login import LocalServer
+        import ssh_login
+
+        self.assertEqual(self.w.config['access_mode'], 'full_user')
+        self.assertTrue(self.w.config['pc_pilot'])
+        self.assertEqual(self.w.mode.currentText(), 'Act')
+        server = LocalServer()
+        self.addCleanup(server.close)
+        known = self.root / 'known_hosts'
+        known.touch()
+        approve = ssh_login.sign_in
+        states = []
+        def fill():
+            dialog = self.app.activeModalWidget()
+            if not isinstance(dialog, ServerLoginDialog):
+                return
+            dialog.auth.setCurrentIndex(dialog.auth.findData('password'))
+            states.append((dialog.host.text(), dialog.user.text(), dialog.port.value(), dialog.password.echoMode()))
+            dialog.password.setText(server.password)
+            timeout = QTimer(dialog)
+            timeout.setSingleShot(True)
+            timeout.timeout.connect(dialog.reject)
+            dialog.finished.connect(timeout.stop)
+            timeout.start(5000)
+            dialog.connect_button.click()
+        with patch('ssh_login.sign_in', side_effect=lambda profile, password, fingerprint: approve(profile, password, fingerprint, str(known))), \
+                patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes) as trust:
+            QTimer.singleShot(5, fill)
+            self.submit(f'Connect to my server at 127.0.0.1 on port {server.port} as qa')
+        self.assertEqual(states, [('127.0.0.1', 'qa', server.port, QLineEdit.Password)])
+        self.assertIn(server.key.fingerprint, trust.call_args.args[2])
+        self.assertEqual(self.w.status.text(), 'SSH connected')
+        self.assertIn('Signed in to qa@127.0.0.1', self.w.transcript.toPlainText())
+        profile = self.w.active_remote()
+        import agent_core
+        with patch.object(agent_core, 'ACTIVE_REMOTE_ALLOWED', True), patch.object(agent_core, 'REMOTE_PILOT', True):
+            tools = agent_core.ProjectTools(self.root, act=True, remote=profile)
+            self.assertIn('TALKTOAI_REMOTE_OK', tools.execute('remote_status', {}))
+            self.assertIn('SSH_SESSION_REUSED', tools.execute('remote_run_command', {'command': 'echo SSH_SESSION_REUSED'}))
+        self.assertEqual(server.auth_count, 1)
+        self.assertEqual(self.w.config['approval_policy'], 'auto_remote')
+        self.submit('Disconnect my SSH session')
+        self.assertFalse(self.w.config['remote_enabled'])
+        self.assertIsNone(ssh_login.active_client(profile))
+        for filename in (studio.SESSION, studio.CONNECTIONS, self.w.config_path):
+            self.assertNotIn(server.password, filename.read_text(encoding='utf-8'))
+        self.agent.assert_not_called()
+
+    def test_ssh_terminal_request_keeps_credentials_out_of_saved_drafts(self):
+        from ssh_login_dialog import ServerLoginDialog
+        from PySide6.QtWidgets import QDialog
+        text = 'Connect to my server password=private-example'
+        self.w.prompt.setPlainText(text)
+        self.w.autosave_draft()
+        self.assertNotIn('private-example', studio.SESSION.read_text(encoding='utf-8'))
+        with patch.object(ServerLoginDialog, 'exec', return_value=QDialog.Rejected):
+            self.submit(text)
+        self.assertNotIn('private-example', self.w.transcript.toPlainText())
         self.agent.assert_not_called()
 
     def test_store_dry_run_inspects_the_real_archive_and_cannot_continue_to_live_changes(self):
@@ -527,6 +593,7 @@ class ChatUITests(unittest.TestCase):
             self.wait_for(lambda: not self.w.busy and '3.1.0.0' in self.w.transcript.toPlainText())
             self.assertIn('local test', self.w.transcript.toPlainText())
             self.assertFalse(self.w.continue_store_update())
+            self.assertEqual(self.w.status.text(), 'Local package check passed')
             opened.assert_not_called()
             browser.assert_not_called()
             self.submit(f'Update my MS Store app with "{package}"')
@@ -538,6 +605,7 @@ class ChatUITests(unittest.TestCase):
                 self.wait_for(lambda: not self.w.busy and self.w.task.get('store_receipt') == receipt)
                 self.assertFalse(workflow.call_args.args[-1])
             self.assertIn('validated version 3.1.0.0', self.w.transcript.toPlainText())
+            self.assertEqual(self.w.status.text(), 'Update draft validated')
             browser.assert_not_called()
         self.agent.assert_not_called()
 

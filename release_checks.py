@@ -288,6 +288,9 @@ def smoke(destination):
             result['computer_dependency']='Windows-only PC Pilot; portable browser checks remain available'
         from ethics_policy import verify_release_policy
         result['operating_policy']=verify_release_policy()['status']=='verified'
+        import paramiko
+        from ssh_login_dialog import ServerLoginDialog
+        result['ssh_login_runtime'] = callable(ServerLoginDialog) and paramiko.RSAKey.generate(2048).fingerprint.startswith('SHA256:')
         from providers import ProviderProfile, configure_request
         free_profile=ProviderProfile('Packaged free fixture','https://openrouter.ai/api/v1','openrouter/free',cost_tier='free',free_only=True)
         free_request=configure_request(free_profile,{'models':['paid/fixture'],'plugins':[{'id':'web'}]}, {})

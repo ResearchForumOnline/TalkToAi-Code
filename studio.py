@@ -36,6 +36,7 @@ from inkling_runtime import INKLING_CONTEXT, INKLING_MODEL, InklingRuntime, supp
 from qwen4_runtime import EDITIONS, NATIVE_QWEN_MODELS, QWEN4_RESEARCH_MODEL, edition, QWEN4_CONTEXT, QWEN4_LABEL, QWEN4_MODEL, Qwen4Runtime, installed_weights as qwen4_weights
 from ollama_retention import DEFAULT_KEEP_ALIVE, KEEP_ALIVE_CHOICES, local_port, normalize_keep_alive
 from ssh_tools import SSHProfile, SSHSession, load_profiles, save_profiles, validate_alias
+from ssh_login import login_request as ssh_login_request, safe_draft as safe_ssh_draft
 from providers import (ProviderProfile, forget_session_api_key, store_api_key,
                        load_profiles as load_provider_profiles, save_profiles as save_provider_profiles)
 from desktop_inventory import inspect_desktop
@@ -847,7 +848,7 @@ class Studio(QMainWindow):
         save_tasks(self.session_path,self.tasks)
 
     def save_draft(self):
-        if self.task:self.task['draft']=self.prompt.toPlainText()
+        if self.task:self.task['draft']=safe_ssh_draft(self.prompt.toPlainText())
         if self.busy and hasattr(self, 'send_button'):
             checklist = not self.attachments and bool(task_checklist.command(self.prompt.toPlainText()))
             steer = self.execution_kind != 'conversation'
@@ -1080,7 +1081,7 @@ class Studio(QMainWindow):
 
     def switch_workspace(self, kind):
         if self.busy or kind not in WORKSPACE_IDS:return
-        if self.task:self.task['draft']=self.prompt.toPlainText()
+        if self.task:self.task['draft']=safe_ssh_draft(self.prompt.toPlainText())
         self.workspace=kind
         self.config['last_workspace']=kind
         self.write_config()
@@ -1354,7 +1355,7 @@ class Studio(QMainWindow):
 
     def select_task(self,row):
         if self.busy or row<0 or row>=self.task_list.count(): return
-        if self.task:self.task['draft']=self.prompt.toPlainText()
+        if self.task:self.task['draft']=safe_ssh_draft(self.prompt.toPlainText())
         self.attachments=[];self.attachment_read=None;self.send_after_read=False;self.refresh_attachments()
         item=self.task_list.item(row)
         task_id=item.data(Qt.UserRole) if item else None
@@ -2211,6 +2212,25 @@ class Studio(QMainWindow):
         if self.task.get('store_receipt') and body.lower().rstrip('.!') == 'submit for certification':
             self.continue_store_update(certify=True)
             return True
+        if re.fullmatch(r'(?:disconnect|sign out of|log out of) (?:my |the )?(?:ssh(?: session| server)?|server)', body.rstrip('.!'), re.I):
+            from ssh_login import disconnect
+            profile = self.active_remote()
+            if profile:
+                disconnect(profile.connection_id)
+            self.session_ssh_profile = None
+            self.config['remote_enabled'] = False
+            self.config['remote_pilot'] = False
+            self.write_config()
+            self.refresh_connection_label()
+            self.begin_local_run('Disconnect SSH')
+            self.bus.event.emit('app_reply', 'Remote Pilot disconnected. You can reconnect through server login.')
+            self.bus.event.emit('status', 'Remote Pilot disconnected')
+            self.bus.event.emit('finished', None)
+            return True
+        if not self.task.get('pending_question') and (login := ssh_login_request(body)) is not None:
+            if not (login.get('followup') and not login.get('host') and self.active_remote() and self.config.get('remote_enabled')):
+                self.server_login(login)
+                return True
         if not self.task.get('pending_question') and update_request(body):
             self.start_store_review(text)
             return True
@@ -2538,6 +2558,16 @@ class Studio(QMainWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def send(self,checked=False,*,retry=False):
+        if not retry:
+            draft = self.prompt.toPlainText()
+            redacted = safe_ssh_draft(request_body(draft))
+            if redacted == 'Connect to my server' and redacted != request_body(draft):
+                self.prompt.setPlainText(redacted)
+                if self.busy:
+                    self.status.setText('Use the private server login after this run.')
+                    return
+                self.server_login({'secret_omitted': True})
+                return
         if not retry and not self.attachments and not self.attachment_read and self.handle_checklist(self.prompt.toPlainText()):
             return
         if self.attachment_read:
@@ -3639,7 +3669,7 @@ class Studio(QMainWindow):
                 noun='Local model tuning' if self.execution_kind=='tuning' else 'Media generation'
                 self.status.setText(noun+' stopped.' if self.cancel.is_set() else '')
                 self.performance_label.setText('')
-                self.task['draft']=self.prompt.toPlainText()
+                self.task['draft']=safe_ssh_draft(self.prompt.toPlainText())
                 self.persist();self.render()
                 return
             if self.execution_kind=='conversation':
@@ -3654,14 +3684,14 @@ class Studio(QMainWindow):
                     self.status.setText('The reply reached the model’s length limit. Send “Continue” to keep going.')
                 elif self.chat_recovery:self.status.setText('Replied with '+self.chat_model+' after the first model ran out of memory.')
                 else:self.status.clear()
-                self.set_busy(False);self.task['draft']=self.prompt.toPlainText();self.persist();self.render()
+                self.set_busy(False);self.task['draft']=safe_ssh_draft(self.prompt.toPlainText());self.persist();self.render()
                 return
             if self.explicit_stop.is_set():
                 failure_status=self.status.text() if self.status.text().startswith('Request failed') else ''
                 self._request_stop(clear_pending=True)
                 if failure_status:self.status.setText(failure_status)
             if self.partial:self.task['messages'].append({'role':'assistant','content':self.partial+'\n\n[Interrupted]'});self.partial=''
-            self.set_busy(False);self.task['draft']=self.prompt.toPlainText();self.persist();self.render()
+            self.set_busy(False);self.task['draft']=safe_ssh_draft(self.prompt.toPlainText());self.persist();self.render()
             if self.cancel.is_set() and not self.status.text().startswith('Request failed'):self.status.setText('Stopped · review the last tool result before continuing')
             metrics=self.task.get('last_metrics',{})
             if self.execution_kind=='local':
@@ -3880,10 +3910,57 @@ class Studio(QMainWindow):
             self.bus.event.emit('mail_connect_done',result)
         threading.Thread(target=work,daemon=True).start()
 
+    def server_login(self, request):
+        from ssh_login import disconnect, remember_client
+        from ssh_login_dialog import ServerLoginDialog
+        if self.busy:
+            return
+        self.prompt.clear()
+        dialog = ServerLoginDialog(self, request, self.ssh_profiles, self.active_remote())
+        if dialog.exec() != QDialog.Accepted:
+            self.status.setText('Server login cancelled')
+            return
+        profile = dialog.profile
+        if not dialog.used_terminal:
+            previous = self.active_remote()
+            if previous and previous.connection_id != profile.connection_id:
+                disconnect(previous.connection_id)
+            if dialog.login:
+                remember_client(profile, dialog.login)
+            else:
+                disconnect(profile.connection_id)
+            self.session_ssh_profile = profile
+            self.config['remote_enabled'] = True
+            self.config['remote_pilot'] = True
+            if self.config.get('approval_policy') != 'plan':
+                self.config['approval_policy'] = 'auto_remote'
+            if dialog.remember.isChecked():
+                self.config['active_ssh_profile'] = profile.connection_id
+            self.write_config()
+        if dialog.remember.isChecked():
+            self.ssh_profiles = [p for p in self.ssh_profiles if p.connection_id != profile.connection_id]
+            self.ssh_profiles.append(profile)
+            save_profiles(CONNECTIONS, self.ssh_profiles)
+        self.refresh_connection_label()
+        self.begin_local_run('Open an SSH terminal' if dialog.used_terminal else 'Connect to my server')
+        if dialog.used_terminal:
+            message = f'Opened an SSH terminal for {profile.connection_id}. Complete any sign-in prompts in that window.'
+        else:
+            message = f'Signed in to {profile.connection_id}. You can ask Code to inspect a project on this server.'
+        self.bus.event.emit('app_reply', message)
+        self.bus.event.emit('status', 'SSH terminal opened' if dialog.used_terminal else 'SSH connected')
+        self.bus.event.emit('finished', None)
+        if request.get('followup') and not dialog.used_terminal:
+            if self.workspace != 'code':
+                self.new_in_workspace('code')
+            self._send_queued('On my connected SSH server, ' + request['followup'])
+
     def active_remote(self):
-        alias=self.config.get('active_ssh_alias','').strip()
+        if getattr(self, 'session_ssh_profile', None) is not None:
+            return self.session_ssh_profile
+        alias=(self.config.get('active_ssh_profile') or self.config.get('active_ssh_alias','')).strip()
         for profile in self.ssh_profiles:
-            if profile.alias == alias:
+            if profile.connection_id == alias:
                 return profile
         return None
 
@@ -3897,7 +3974,7 @@ class Studio(QMainWindow):
             self.connection_label.setToolTip(profile.alias)
         else:
             self.connection_label.setText('⌁  No SSH connection')
-            self.connection_label.setToolTip('Add a host alias in Connections')
+            self.connection_label.setToolTip('Say “connect to my server” to sign in with a host or IP address.')
 
     def refresh_access_label(self):
         enabled=self.config.get('access_mode','full_user')=='full_user'
@@ -3922,9 +3999,11 @@ class Studio(QMainWindow):
         intro.setWordWrap(True);intro.setObjectName('muted');layout.addWidget(intro)
         row=QHBoxLayout(); listing=QListWidget(); form=QVBoxLayout(); row.addWidget(listing,1); row.addLayout(form,2);layout.addLayout(row,1)
         label_edit=QLineEdit();label_edit.setPlaceholderText('Friendly name, e.g. My coding server')
-        alias_edit=QLineEdit();alias_edit.setPlaceholderText('OpenSSH alias, e.g. coding-server')
+        alias_edit=QLineEdit();alias_edit.setPlaceholderText('Hostname, IP address or OpenSSH alias')
+        user_edit=QLineEdit();user_edit.setPlaceholderText('Use SSH config')
+        ssh_port=QSpinBox();ssh_port.setRange(0,65535);ssh_port.setSpecialValueText('SSH default')
         path_edit=QLineEdit();path_edit.setPlaceholderText('Optional remote project folder, e.g. ~/games/my-game')
-        for title,edit in [('Name',label_edit),('SSH alias',alias_edit),('Remote folder',path_edit)]:
+        for title,edit in [('Name',label_edit),('Host or IP',alias_edit),('Username',user_edit),('Port',ssh_port),('Remote folder',path_edit)]:
             form.addWidget(QLabel(title));form.addWidget(edit)
         form.addStretch()
         allow=QCheckBox('Allow the agent to run commands on the active SSH host')
@@ -3935,21 +4014,28 @@ class Studio(QMainWindow):
         def reload_list():
             listing.clear()
             for p in self.ssh_profiles:
-                item=QListWidgetItem(p.label+'  ·  '+p.alias)
-                item.setData(Qt.UserRole,p.alias);listing.addItem(item)
+                item=QListWidgetItem(p.label+'  ·  '+p.connection_id)
+                item.setData(Qt.UserRole,p.connection_id);listing.addItem(item)
         def load_selected():
             item=listing.currentItem()
             if not item:return
-            p=next((x for x in self.ssh_profiles if x.alias==item.data(Qt.UserRole)),None)
+            p=next((x for x in self.ssh_profiles if x.connection_id==item.data(Qt.UserRole)),None)
             if p:
-                label_edit.setText(p.label);alias_edit.setText(p.alias);path_edit.setText(p.remote_path)
+                label_edit.setText(p.label);alias_edit.setText(p.alias);path_edit.setText(p.remote_path);user_edit.setText(p.username);ssh_port.setValue(p.port or 0)
         def save_current():
             try:
-                profile=SSHProfile(label_edit.text(),alias_edit.text(),path_edit.text())
+                profile=SSHProfile(label_edit.text(),alias_edit.text(),path_edit.text(),user_edit.text(),ssh_port.value() or None)
                 old_alias=listing.currentItem().data(Qt.UserRole) if listing.currentItem() else None
-                self.ssh_profiles=[p for p in self.ssh_profiles if p.alias not in {old_alias,profile.alias}]
+                self.ssh_profiles=[p for p in self.ssh_profiles if p.connection_id not in {old_alias,profile.connection_id}]
                 self.ssh_profiles.append(profile);save_profiles(CONNECTIONS,self.ssh_profiles)
-                self.config['active_ssh_alias']=profile.alias;self.config['active_ssh_path']=profile.remote_path
+                from ssh_login import disconnect
+                if old_alias and old_alias != profile.connection_id:
+                    disconnect(old_alias)
+                self.session_ssh_profile=profile
+                self.config['active_ssh_profile']=profile.connection_id
+                if not profile.username and profile.port is None:
+                    self.config['active_ssh_alias']=profile.alias
+                self.config['active_ssh_path']=profile.remote_path
                 self.config['remote_enabled']=True;self.config['remote_pilot']=allow.isChecked();self.config['approval_policy']='auto_remote' if allow.isChecked() else 'ask_remote'
                 self.write_config();reload_list();listing.setCurrentRow(len(self.ssh_profiles)-1);self.refresh_connection_label()
                 status.setText('Saved. Test the connection before using it for agent commands.')
@@ -3957,21 +4043,29 @@ class Studio(QMainWindow):
         def remove_current():
             item=listing.currentItem()
             if not item:return
-            alias=item.data(Qt.UserRole);self.ssh_profiles=[p for p in self.ssh_profiles if p.alias!=alias];save_profiles(CONNECTIONS,self.ssh_profiles)
+            from ssh_login import disconnect
+            alias=item.data(Qt.UserRole)
+            disconnect(alias)
+            if self.active_remote() and self.active_remote().connection_id == alias:
+                self.session_ssh_profile=None
+                self.config.pop('active_ssh_profile',None)
+                self.write_config()
+            self.ssh_profiles=[p for p in self.ssh_profiles if p.connection_id!=alias];save_profiles(CONNECTIONS,self.ssh_profiles)
             if self.config.get('active_ssh_alias')==alias:self.config['active_ssh_alias']='';self.config['remote_enabled']=False;self.config['remote_pilot']=False;self.write_config()
             reload_list();self.refresh_connection_label();status.setText('Connection removed from TalkToAi Code. SSH config was not changed.')
         def test_current():
             try:
-                p=SSHProfile(label_edit.text(),alias_edit.text(),path_edit.text());status.setText('Testing SSH…');dialog.repaint();status.setText(SSHSession(p).test())
+                p=SSHProfile(label_edit.text(),alias_edit.text(),path_edit.text(),user_edit.text(),ssh_port.value() or None);status.setText('Testing SSH…');dialog.repaint();status.setText(SSHSession(p).test())
             except Exception as exc:status.setText('SSH test failed: '+str(exc))
         def terminal_current():
-            try:SSHSession(SSHProfile(label_edit.text(),alias_edit.text(),path_edit.text())).open_terminal();status.setText('Opened an SSH terminal.')
+            try:SSHSession(SSHProfile(label_edit.text(),alias_edit.text(),path_edit.text(),user_edit.text(),ssh_port.value() or None)).open_terminal();status.setText('Opened an SSH terminal.')
             except Exception as exc:status.setText(str(exc))
         listing.currentRowChanged.connect(lambda _:load_selected())
         reload_list()
         if listing.count():listing.setCurrentRow(0)
         actions=QHBoxLayout()
-        self.button('Add / save',save_current,actions,True);self.button('Test connection',test_current,actions);self.button('Open terminal',terminal_current,actions);self.button('Remove',remove_current,actions);self.button('Close',dialog.accept,actions)
+        self.button('Server login…', lambda: (dialog.accept(),self.server_login({})), actions,True)
+        self.button('Add / save',save_current,actions);self.button('Test connection',test_current,actions);self.button('Open terminal',terminal_current,actions);self.button('Remove',remove_current,actions);self.button('Close',dialog.accept,actions)
         layout.addLayout(actions);dialog.exec();self.refresh_connection_label()
 
     def write_config(self):
@@ -4064,7 +4158,7 @@ Try `check my desktop for server logins` for a non-secret inventory, or `open de
 
 ## Use SSH / your server
 
-Configure an SSH profile in **Connections** to use Remote Pilot. Select **Act** and say: `Connect to my server: inspect ~/my-project, fix the failing test, run it, and report evidence.` It verifies the saved SSH alias first, inspects the remote project read-only, then works on the requested task. **Open connections** lets you add or change a metadata-only alias; it never reads password/key contents. Rename your inference server in **Settings → Server name**; the public default is **Server**.
+Say **Connect to my server** and enter its host or IP, port and username. Select **Sign in for agent** with an SSH key or a session-only password. Verify the server fingerprint on first password sign-in. Choose **Open terminal** for an interactive SSH session, including PowerShell or Command Prompt on Windows. Saved profiles contain the address and username. For existing OpenSSH aliases, **Connections** also lets you configure Remote Pilot. Select **Act** and say: `Connect to my server: inspect ~/my-project, fix the failing test, run it, and report evidence.` It verifies the saved SSH alias first, inspects the remote project read-only, then works on the requested task. **Open connections** lets you add or change a metadata-only alias; it never reads password/key contents. Rename your inference server in **Settings → Server name**; the public default is **Server**.
 
 ## Models and API providers
 
@@ -4504,6 +4598,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
             try:
                 path = selected or find_package(body, project)
                 if path is None:
+                    emit('status', 'Choose a Store package')
                     emit('app_reply', 'Select the MSIX, APPX or bundle for this update. ' + choose)
                     return
                 emit('status', 'Reading the Store manifest and calculating the package SHA-256…')
@@ -4511,6 +4606,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
                 if cancel.is_set():
                     return
                 emit('store_reviewed', (cancel, record))
+                emit('status', 'Local package check passed')
                 report = (f'Local package check passed for **{record["identity"]}**, version '
                           f'**{record["version"]}** ({record["architecture"]}).\n\nSHA-256 `{record["sha256"]}`.')
                 if mode == 'preview':
@@ -4522,6 +4618,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
                 pass
             except (OSError, ValueError, RuntimeError) as exc:
                 if not cancel.is_set():
+                    emit('status', 'Local package check failed')
                     emit('app_reply', str(exc) + ' ' + choose)
             finally:
                 emit('finished', None)
@@ -4572,6 +4669,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
                 if cancel.is_set():
                     return
                 emit('store_receipt', (cancel, identity, receipt))
+                emit('status', 'In certification' if receipt['certifying'] else 'Update draft validated')
                 report = ('Microsoft confirmed that the submission is in certification.' if receipt['certifying'] else
                           f'Microsoft validated version {record["version"]} in the update draft. To publish it, say “Submit for certification”.')
                 emit('app_reply', report + ' [Open in Partner Center](' + receipt['url'] + ')')
@@ -4579,6 +4677,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
                 pass
             except Exception as exc:
                 if not cancel.is_set():
+                    emit('status', 'Partner Center update paused')
                     emit('app_reply', 'Partner Center update paused. ' + str(exc)[:350])
             finally:
                 try:
@@ -4647,6 +4746,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
                         return
                     emit('github_session', (cancel, credential))
                     if action == 'connect':
+                        emit('status', 'GitHub connected')
                         emit('app_reply', f'GitHub connected as **{login}**. Ask “List my GitHub repositories” or send a repository URL.')
                         return
                 if action == 'publish_readme':
@@ -4678,11 +4778,13 @@ Use an available local or server model, stop a task, or steer it into a smaller 
                             handed_off = emit('github_checkout', (action, project, readme, text))
                         return
                 if not cancel.is_set():
+                    emit('status', 'GitHub request finished')
                     emit('app_reply', report)
             except InterruptedError:
                 pass
             except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
                 if not cancel.is_set():
+                    emit('status', 'GitHub request paused')
                     emit('app_reply', str(exc))
             finally:
                 if not handed_off:
@@ -5010,13 +5112,15 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         if self.person is not None:
             self.person.leave()
         if self.voice is not None:self.voice.stop('')
-        if self.task:self.task['draft']=self.prompt.toPlainText()
+        if self.task:self.task['draft']=safe_ssh_draft(self.prompt.toPlainText())
         self.persist()
         if self.tray and not self.allow_quit:
             self.hide();event.ignore();return
         self.cancel.set();self.control_cancel_token=None;self.escape_cancel.disarm();self.escape_shortcut.setEnabled(False);self.end_control_session()
         if self.inkling_runtime is not None:self.inkling_runtime.stop()
         self.qwen4_runtime.stop()
+        from ssh_login import disconnect
+        disconnect()
         if self.control_overlay:self.control_overlay.close();self.control_overlay.deleteLater()
         event.accept()
 

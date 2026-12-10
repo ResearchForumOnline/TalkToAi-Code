@@ -6,3 +6,4 @@ pywinauto==0.6.9
 comtypes==1.4.17
 pywin32==312
 PyInstaller==6.21.0
+paramiko==5.1.0

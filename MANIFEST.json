@@ -17,7 +17,7 @@
   },
   {
     "path": ".github/workflows/release-apps.yml",
-    "sha256": "a743ab31315c92df6a7f1d234813e60c70c1d3218e2d7f15e7d0c4d076adc89e"
+    "sha256": "a737051b62e870e4b039ab2d59b05bf2d2f4035ecdaac1159e1f74615c26c3fe"
   },
   {
     "path": ".gitignore",
@@ -49,7 +49,7 @@
   },
   {
     "path": "README.md",
-    "sha256": "15a02c4f897428af96ff69c56f28d5def6d5f5793e6085a8f6c44c5ca8eeeb14"
+    "sha256": "9a8cb6d5b07e10a8861022cc039530a74754648333fdacc9fe012ca611d7cc34"
   },
   {
     "path": "RELEASE-NOTES.md",
@@ -73,7 +73,7 @@
   },
   {
     "path": "agent_core.py",
-    "sha256": "cd11423d3724ad70f5b1772527fe7fa84c03c7c3b9809edd3c625f53f88c0c96"
+    "sha256": "169b4061d29c1386e1fb270ffc893108543d33983a31c2aecf6374de2f9b589e"
   },
   {
     "path": "agent_focus.py",
@@ -629,7 +629,7 @@
   },
   {
     "path": "desktop_inventory.py",
-    "sha256": "ae38dc2354a160808f77e1d71a07d679c0697d37cbb676973ade231777d9f8ef"
+    "sha256": "e9e14e93354d4c2d2281939bbdce9b074aafd7a909d5f46c772e2860b178ab27"
   },
   {
     "path": "desktop_tools.py",
@@ -1225,7 +1225,7 @@
   },
   {
     "path": "release_checks.py",
-    "sha256": "eb1b88843eb36f5cecef6e5dba2a968b42aa41ba18b3898fd75023c8ee730aee"
+    "sha256": "3127f29e39f822d753455639f2deec390346c52ec993e447052d6c415aa27562"
   },
   {
     "path": "remote_intent.py",
@@ -1237,11 +1237,11 @@
   },
   {
     "path": "requirements-desktop.txt",
-    "sha256": "2fc69ff83191461fc93dab60231b246001a0f58210e8a9c264b546e5e3e8f51e"
+    "sha256": "8566604178145f4334d73af4d022ebe2ec5c002da42212ac44b25575856fdfe4"
   },
   {
     "path": "requirements-runtime.txt",
-    "sha256": "2e221ca7e110b0449df7e21a9495950604b42c32e56a42233c0976372dfffdb6"
+    "sha256": "56ba016432702095f86d542c85050a1a04110df8cc23d6a4983b16cfb8325d17"
   },
   {
     "path": "research_journal.py",
@@ -1384,8 +1384,16 @@
     "sha256": "065a15d03400417f4bc9c986f9696b876400ee033198c362192277b72bed0c8c"
   },
   {
+    "path": "ssh_login.py",
+    "sha256": "85031157d71e6f26c12fe38f87df2371912ee3d45bb263e84e883e287bc52d66"
+  },
+  {
+    "path": "ssh_login_dialog.py",
+    "sha256": "cc506707b780c7d005748016a5628c4d38055eb8a37df72581132347a822ae84"
+  },
+  {
     "path": "ssh_tools.py",
-    "sha256": "402bd3068a09deb80096c4504f661199e6b232c55cc559df66ff339e47b5eee7"
+    "sha256": "3dd39b7bd27a4e115e4b4433f42a78e439b1e48c759378046ed168f80a73f91f"
   },
   {
     "path": "store/RELEASE_NOTES_1.10.3.0.md",
@@ -1501,7 +1509,7 @@
   },
   {
     "path": "studio.py",
-    "sha256": "36af073fb3d5efa5921246724526f6adf36a8ad2f3f854ce9a5637b79a4858b3"
+    "sha256": "935179f6765459dbfcaa37ff4c76cd1d44d35aa9d42198d6949957bd37a8db6b"
   },
   {
     "path": "task_checklist.py",
@@ -1593,7 +1601,7 @@
   },
   {
     "path": "test_chat_ui.py",
-    "sha256": "fbe69bf3d977a71cf655d15619fe889d95d826343ecb186206b968d58038663c"
+    "sha256": "4867dda13b76b2534b0696ea6752cc018eb88b2240b7d5eb692617cf9079684d"
   },
   {
     "path": "test_chat_web.py",
@@ -1836,6 +1844,10 @@
     "sha256": "747fa24f1ea1a723316692c676648e2c5c8e7619b1866ee69221e765b0413edb"
   },
   {
+    "path": "test_ssh_login.py",
+    "sha256": "21fdee7af15bbbcfa4d1601ad92ffe5de626264cf06e41be26e925b9e126be7b"
+  },
+  {
     "path": "test_ssh_tools.py",
     "sha256": "20e6312adb3c4004c6f7f669b0509c1781cd950beecdf3ee58554d68545cb199"
   },
@@ -1941,7 +1953,7 @@
   },
   {
     "path": "website/index.html",
-    "sha256": "1406768997808d4e7b6b2c3f9a7440df497d075824cd124ff441be491c22d803"
+    "sha256": "c3828f38805536d3883c7ec455bf17c60404a54413d14f66328b1cd4741f3708"
   },
   {
     "path": "website/privacy/index.html",
