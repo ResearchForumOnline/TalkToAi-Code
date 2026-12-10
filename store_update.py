@@ -20,13 +20,14 @@ _DIRS = ('', 'dist', 'release', 'releases', 'store', 'dist/store', 'store/out')
 
 
 def update_request(body):
-    if not (_STORE.search(body) and _START.match(body)):
+    words = _FILE.sub(' ', body)
+    if not (_STORE.search(words) and _START.match(words)):
         return None
-    if re.search(r'\b(?:drivers?|installed apps|all (?:my )?apps|store cache|store itself|store client)\b', body, re.I):
+    if re.search(r'\b(?:drivers?|installed apps|all (?:my )?apps|store cache|store itself|store client)\b', words, re.I):
         return None
-    if re.search(r'\b(?:listing|screenshots?|description|price|ratings?|metadata)\b', body, re.I) and not _FILE.search(body):
+    if re.search(r'\b(?:listing|screenshots?|description|price|ratings?|metadata)\b', words, re.I) and not _FILE.search(body):
         return None  # Listing-only requests use the ordinary Partner Center browser tools.
-    return 'preview' if _PREVIEW.search(body) else 'update'
+    return 'preview' if _PREVIEW.search(words) else 'update'
 
 
 def find_package(body, project):

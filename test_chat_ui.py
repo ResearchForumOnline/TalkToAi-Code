@@ -585,7 +585,8 @@ class ChatUITests(unittest.TestCase):
 
     def test_store_dry_run_inspects_the_real_archive_and_cannot_continue_to_live_changes(self):
         from zipfile import ZipFile
-        package = self.root / 'Sample.msix'
+        package = self.root / 'test builds' / 'Preview.msix'
+        package.parent.mkdir()
         with ZipFile(package, 'w') as file:
             file.writestr('AppxManifest.xml', '<Package><Identity Name="Example.Sample" Version="3.1.0.0" Publisher="CN=Example" ProcessorArchitecture="x64"/></Package>')
         with patch.object(self.w, '_send_queued') as browser, patch.object(studio.QDesktopServices, 'openUrl') as opened:

@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 import struct
-import subprocess
 import sys
 import tempfile
 import threading
@@ -170,35 +169,15 @@ class VoiceTranscriptionTests(unittest.TestCase):
                      'Live Windows prerecorded speech is opt-in')
 class WindowsVoiceAcceptance(unittest.TestCase):
     def test_stock_offline_recognizer_transcribes_synthesized_wav(self):
+        # Use the same synthetic English recording on every PC. Windows supplies
+        # different default synthesis voices depending on locale and installed packs.
+        wav = Path(__file__).parent / 'testdata' / 'voice' / 'zero-english-dictation.wav'
         with tempfile.TemporaryDirectory(prefix='tac-voice-fixture-') as folder:
-            root = Path(folder)
-            wav = root / 'speech fixture.wav'
-            env = dict(os.environ, TALKTOAI_VOICE_FIXTURE=str(wav))
-            system = voice._windows_powershell()
-            self.assertIsNotNone(system)
-            script = """
-            $ErrorActionPreference = 'Stop'
-            Add-Type -AssemblyName System.Speech
-            $speaker = [System.Speech.Synthesis.SpeechSynthesizer]::new()
-            try {
-                $installed = $speaker.GetInstalledVoices() | Where-Object {
-                    $_.Enabled -and $_.VoiceInfo.Culture.Name -in @('en-GB','en-US')
-                } | Select-Object -First 1
-                if (-not $installed) { throw 'A local English voice is required for the test fixture.' }
-                $speaker.SelectVoice($installed.VoiceInfo.Name)
-                $format = [System.Speech.AudioFormat.SpeechAudioFormatInfo]::new(
-                    16000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen,
-                    [System.Speech.AudioFormat.AudioChannel]::Mono)
-                $speaker.SetOutputToWaveFile($env:TALKTOAI_VOICE_FIXTURE, $format)
-                $speaker.Speak('The blue river flows past the old stone bridge. The clock is on the wooden table.')
-            } finally { $speaker.Dispose() }
-            """
-            subprocess.run([str(system), '-NoProfile', '-NonInteractive', '-Command', script], check=True,
-                           env=env, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)
             with patch('voice_transcription.find_whisper', return_value=None):
-                transcript = voice.transcribe_audio(wav, root, threading.Event())
-            self.assertIn('the blue river flows', transcript.lower())
-            self.assertIn('the clock is on the wooden table', transcript.lower())
+                transcript = voice.transcribe_audio(wav, Path(folder), threading.Event())
+        expected = 'the blue river flows past the old stone bridge the clock is on the wooden table'
+        actual = ' '.join(transcript.lower().replace('.', ' ').replace(',', ' ').split())
+        self.assertEqual(actual, expected)
 
 
 if __name__ == '__main__':

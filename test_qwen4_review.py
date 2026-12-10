@@ -219,20 +219,37 @@ class Qwen4ReviewTests(unittest.TestCase):
         ui._qwen4_selected = lambda route: studio.Studio._qwen4_selected(ui,route)
         ui.route.addItems(studio.MODEL_ROUTES)
         ui.route.setCurrentIndex(studio.MODEL_ROUTES.index('local'))
-        page = PersonPage(self.root,motion=False,native_release=lambda:studio.Studio._release_person_qwen4(ui))
+        provider = Mock(return_value=('native-profile',{}))
+        page = PersonPage(self.root, motion=False, native_profile=provider,
+                          native_release=lambda:studio.Studio._release_person_qwen4(ui))
         try:
             page.show()
             app.processEvents()
             page.leave()
+            ui.qwen4_runtime.stop.assert_not_called()  # No native call engine was acquired.
+            cancel, notify = threading.Event(), Mock()
+            self.assertEqual(page._acquire_native(cancel, notify, native.QWEN4_RESEARCH_MODEL), ('native-profile',{}))
+            provider.assert_called_once_with(cancel, notify, native.QWEN4_RESEARCH_MODEL)
+            page.leave()
             ui.qwen4_runtime.stop.assert_called_once_with()
             ui.qwen4_runtime.stop.reset_mock()
-            page.hide()  # A typed conversation can finish without having opened a microphone.
+            page._acquire_native(cancel, notify)  # A typed native conversation also owns a session.
+            page.hide()
             ui.qwen4_runtime.stop.assert_called_once_with()
             ui.qwen4_runtime.stop.reset_mock()
             ui.busy = True
+            page._acquire_native(cancel, notify)
             page.leave()
+            ui.qwen4_runtime.stop.assert_not_called()
             ui.busy = False
             ui.route.setCurrentIndex(studio.MODEL_ROUTES.index('local_large'))
+            page._acquire_native(cancel, notify)
+            page.leave()
+            ui.qwen4_runtime.stop.assert_called_once_with()
+            ui.qwen4_runtime.stop.reset_mock()
+            cancel.set()
+            with self.assertRaises(InterruptedError):
+                page._acquire_native(cancel, notify)
             page.leave()
             ui.qwen4_runtime.stop.assert_not_called()
         finally:

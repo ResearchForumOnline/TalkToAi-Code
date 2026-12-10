@@ -240,6 +240,30 @@ class VoiceUITests(unittest.TestCase):
         self.assertEqual(phrases.feed(' wave.', final=True), ['Hello! I can wave.'])
         self.assertEqual(phrases.feed('Yes!', final=True), ['Yes!'])
 
+    def test_voice_starts_at_a_complete_first_clause_and_preserves_remaining_words(self):
+        from live_voice import Phrases
+        clause='I would test the model with a familiar object first,'
+        opening=Phrases(quick_start=True)
+        self.assertEqual(opening.feed(clause+' then '),[clause])
+        self.assertEqual(opening.feed('ask about its colour.',final=True),['then ask about its colour.'])
+        self.assertEqual(Phrases().feed(clause+' then '),[])
+
+    def test_high_confidence_call_turn_skips_whisper_and_uncertain_turn_refines(self):
+        from unittest.mock import Mock, patch
+        from voice_dialog import VoiceController
+        for score, refine in ((.97,False),(.78,True)):
+            capture = Mock(spec=VoiceController)
+            capture.sequence, capture.pending_stream, capture.refine_calls = 7, ('audio',), True
+            capture.stream = Mock(cue_enabled=False)
+            capture.state_dir = Path('.')
+            with patch('voice_transcription.find_whisper',return_value='installed'):
+                VoiceController.stream_finished(capture,7,'a red bicycle',score)
+            if refine:
+                capture._start_job.assert_called_once_with(capture=('audio',))
+            else:
+                capture._start_job.assert_not_called()
+                capture._transcribed.assert_called_once_with(7,'a red bicycle','')
+
     def test_record_finish_transcribes_private_file_into_edited_draft(self):
         w = self.w
         self.assertIsNone(w.voice)

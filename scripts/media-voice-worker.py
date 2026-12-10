@@ -2,6 +2,7 @@
 import argparse
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -17,7 +18,10 @@ def kokoro_reader(model, voice, directory):
     voice = Path(voice)
     styles = np.fromfile(voice, dtype='<f4').reshape(-1, 1, 256)
     options = ort.SessionOptions()
-    options.intra_op_num_threads = 4
+    options.intra_op_num_threads = max(1, min(2, (os.cpu_count() or 2) // 2))
+    options.inter_op_num_threads = 1
+    options.add_session_config_entry('session.intra_op.allow_spinning', '0')
+    options.add_session_config_entry('session.inter_op.allow_spinning', '0')
     session = ort.InferenceSession(str(model), sess_options=options, providers=['CPUExecutionProvider'])
     with tempfile.TemporaryDirectory(dir=directory) as workspace:
         bank = Path(workspace) / 'voices.npz'

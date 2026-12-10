@@ -18,8 +18,9 @@ from person_audio import SpeechTrack
 
 class Phrases:
     """Wait for sentence/clause boundaries across arbitrary token splits."""
-    def __init__(self):
+    def __init__(self, *, quick_start=False):
         self.text = ''
+        self.quick_start = quick_start
 
     def feed(self, part, *, final=False):
         self.text += part
@@ -28,7 +29,7 @@ class Phrases:
             split = None
             for match in re.finditer(r'[.!?]+[”"’)]*(?=\s)|\n+|[,;:—](?=\s)', self.text):
                 prefix = self.text[:match.end()]
-                if match.group()[0] in ',;:—' and len(prefix) < 86:
+                if match.group()[0] in ',;:—' and len(prefix) < (48 if self.quick_start else 86):
                     continue
                 # Render a short greeting with its next clause so it cannot end
                 # while the voice is still synthesizing the rest of the sentence.
@@ -38,8 +39,9 @@ class Phrases:
                     continue
                 split = match.end()
                 break
-            if split is None and len(self.text) > 190:
-                split = self.text.rfind(' ', 80, 185)
+            limit = 125 if self.quick_start else 190
+            if split is None and len(self.text) > limit:
+                split = self.text.rfind(' ', limit // 2, limit - 5)
                 if split < 0:
                     split = None
             if split is None:
@@ -48,6 +50,7 @@ class Phrases:
                 split = len(self.text)
             phrase, self.text = self.text[:split].strip(), self.text[split:].lstrip()
             if phrase:
+                self.quick_start = False
                 out.append(phrase)
         return out
 
@@ -224,6 +227,7 @@ class SpeechOutput(QObject):
         self.runner = self.system = None
         self.backend = ''
         self.preference = 'auto'
+        self.warm_preference = None
         self.pending = deque()
         self.waiting, self.ready = {}, {}
         self.serial = 0
@@ -241,6 +245,7 @@ class SpeechOutput(QObject):
     def warm(self):
         if self.backend:
             return
+        self.warm_preference = self.preference
         self.backend, args = voice_backend(self.state, self.persona, self.preference)
         if self.backend != 'system':
             self.runner = Renderer(self, self.state, self.backend, args)
@@ -363,6 +368,7 @@ class SpeechOutput(QObject):
         self.drained.emit()
 
     def stop(self, *, close=False):
+        discard_runner = close or bool(self.waiting) or self.preference != self.warm_preference
         self.sync_timer.stop()
         self.deadline.stop()
         self.input_done = False
@@ -378,11 +384,12 @@ class SpeechOutput(QObject):
             self.playing_file = None
         if self.system is not None:
             self.system.stop()
-        # Drop stale synthesis requests immediately, even if the engine is still rendering.
-        if self.runner:
+        # A renderer with no queued work can speak the next turn without loading again.
+        if self.runner and discard_runner:
             runner, self.runner = self.runner, None
             runner.close()
-        self.backend = ''
+        if not self.runner:
+            self.backend = ''
         self.quiet.emit()
 
 
@@ -411,7 +418,7 @@ class LiveVoice(QObject):
         self.output.problem.connect(self.warning)
         self.active = self.headphones = self.responding = self.muted = False
         self.phase = 'idle'
-        self.phrases = Phrases()
+        self.phrases = Phrases(quick_start=self.output.persona)
         self.serial = 0
         self.mic_available = True
         self.speech_played = False
@@ -540,7 +547,7 @@ class LiveVoice(QObject):
             return
         if not self.headphones and self.capture.phase != 'idle':
             self.capture.stop('')
-        self.phrases = Phrases()
+        self.phrases = Phrases(quick_start=self.output.persona)
         self.responding = True
         self.set_phase('thinking', 'Thinking')
         if self.headphones:
@@ -599,7 +606,7 @@ class LiveVoice(QObject):
         if self.capture.stream:
             self.capture.stream.listen_for_stop(False)
         was_responding, self.responding = self.responding, False
-        self.phrases = Phrases()
+        self.phrases = Phrases(quick_start=self.output.persona)
         self.output.stop()
         if was_responding:
             self.interruptRequested.emit()

@@ -10,7 +10,7 @@ from voice_engines import settings
 
 class StreamDictation(QObject):
     partial = Signal(int, str)
-    complete = Signal(int, str)
+    complete = Signal(int, str, float)
     stopCue = Signal(int)
 
     def __init__(self, parent):
@@ -80,7 +80,10 @@ class StreamDictation(QObject):
             elif 'final' in packet:
                 sequence, self.sequence = self.sequence, None
                 self.deadline.stop()
-                self.complete.emit(sequence, str(packet['final']).strip() if packet.get('confidence',0)>=.72 else '')
+                confidence = packet.get('confidence', 0)
+                if not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
+                    confidence = 0.
+                self.complete.emit(sequence, str(packet['final']).strip() if confidence >= .72 else '', confidence)
             elif 'partial' in packet:
                 self.partial.emit(self.sequence, str(packet['partial'])[:180])
 
@@ -88,7 +91,7 @@ class StreamDictation(QObject):
         sequence, self.sequence = self.sequence, None
         self.deadline.stop()
         if sequence is not None:
-            self.complete.emit(sequence,'')
+            self.complete.emit(sequence, '', 0.)
 
     def reset(self):
         self.sequence = None

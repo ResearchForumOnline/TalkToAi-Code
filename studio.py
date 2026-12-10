@@ -4883,8 +4883,9 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         return self.qwen4_runtime.profile(self._qwen4_folder(QWEN4_MODEL), cancel, notify)
 
     def _release_person_qwen4(self):
-        # Chat and Code share this server with the person page, including an Auto fallback in flight.
-        if not self.busy and not self._qwen4_selected(MODEL_ROUTES[self.route.currentIndex()]):
+        # AI Person calls this only after using the shared native model. An idle
+        # Studio route can reopen it next turn; an active Studio task still owns it.
+        if not self.busy:
             self.qwen4_runtime.stop()
 
     def _inkling_weights(self):

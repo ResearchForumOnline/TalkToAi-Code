@@ -315,13 +315,12 @@ class VoiceController(QObject):
             finally:
                 mic.deleteLater()
 
-    def stream_finished(self, sequence, text):
+    def stream_finished(self, sequence, text, confidence=0.):
         if sequence!=self.sequence or self.pending_stream is None:
             return
         capture, self.pending_stream = self.pending_stream, None
-        if self.refine_calls and not (self.stream and self.stream.cue_enabled):
-            # Keep fast live captions, but let the installed Whisper model hear
-            # the complete utterance, including quiet syllables and accents.
+        if self.refine_calls and text and confidence < .90 and not (self.stream and self.stream.cue_enabled):
+            # Refine uncertain words. Confident finals can begin a reply immediately.
             from voice_transcription import find_whisper
             try:
                 refine = find_whisper(self.state_dir) is not None
@@ -360,7 +359,7 @@ class VoiceController(QObject):
             return
         self._end_job()
         if self.stream_fallback:
-            if error:
+            if error or not (result or '').strip():
                 result, error = self.stream_fallback, ''
             self.stream_fallback = ''
         if error or not result:

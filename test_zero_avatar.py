@@ -475,6 +475,135 @@ class LivePersonTests(unittest.TestCase):
         guard('delta',' a good question.')
         self.assertEqual(result,[('delta','What a good question.')])
 
+    def test_call_guard_blocks_last_answer_before_speech_and_allows_new_content(self):
+        from ai_person import _EchoGuard, _call_context
+        previous = 'I am Zero, the AI person in TalkToAi Code.'
+        question = 'Give me an example about a bicycle.'
+        output = []
+        deliver = lambda k,v: output.append((k,v))
+        guard = _EchoGuard(question, deliver, [previous])
+        for chunk in ('[nod]', ' I am Zero,', ' the AI person in ', 'TalkToAi Code!'):
+            guard('delta', chunk)
+        guard('message', {'content': previous})
+        self.assertTrue(guard.echo)
+        self.assertEqual(output, [])
+        guard = _EchoGuard(question, deliver, [previous])
+        guard('delta', 'I am ')
+        self.assertFalse(output)
+        guard('delta', 'testing whether the bicycle stays red.')
+        self.assertEqual(output, [('delta','I am testing whether the bicycle stays red.')])
+        guard = _EchoGuard('Could you repeat that?', deliver, [previous])
+        guard('delta', previous)
+        self.assertEqual(output[-1], ('delta',previous))
+        history = [{'role':'user','content':'Who are you?'},{'role':'assistant','content':previous},
+                   {'role':'user','content':'What else?'},{'role':'assistant','content':previous},
+                   {'role':'assistant','content':'I am Zero','interrupted':True},{'role':'user','content':question}]
+        self.assertEqual(_call_context(history), [history[0],history[1],history[2],history[-1]])
+        self.assertEqual(len(history),6)
+
+    def test_repeating_model_is_retried_once_with_caller_context_and_no_old_answer(self):
+        from ai_person import reply
+        from threading import Event
+        from unittest.mock import patch
+        old = 'I am Zero, the AI person in this application.'
+        history = [{'role':'user','content':'My bicycle is red.'},{'role':'assistant','content':old},
+                   {'role':'user','content':'What colour did I pick?'}]
+        output, payloads = [], []
+        def stream(url, payload, stop, **kwargs):
+            payloads.append(payload)
+            answer = old if len(payloads)==1 else 'You picked red for the bicycle.'
+            for word in answer.split():
+                yield {'message':{'content':word+' '}}
+            yield {'done':True,'done_reason':'stop'}
+        with patch('ai_person.installed_choice',return_value=('fixture',True,{})), patch('agent_core.stream_chat',side_effect=stream):
+            reply(Path('.'),history,'fixture',Event(),lambda k,v:output.append((k,v)))
+        self.assertEqual(len(payloads),2)
+        self.assertNotIn(old,str(payloads[1]['messages']))
+        self.assertIn('My bicycle is red.',str(payloads[1]['messages']))
+        self.assertIn('What colour did I pick?',str(payloads[1]['messages']))
+        self.assertIn('\n\nCurrent question:\nWhat colour did I pick?',payloads[1]['messages'][-1]['content'])
+        self.assertEqual(''.join(v for k,v in output if k=='delta').strip(),'You picked red for the bicycle.')
+        self.assertEqual(len([k for k,_ in output if k=='message']),1)
+        self.assertLessEqual(payloads[0]['options']['num_predict'],224)
+
+    def test_call_withholds_both_attempts_if_the_model_keeps_repeating(self):
+        from threading import Event
+        from unittest.mock import patch
+        from ai_person import reply
+
+        repeated = 'I am Zero in this application.'
+        history = [{'role':'assistant','content':repeated}, {'role':'user','content':'How would you design that experiment?'}]
+        output = []
+        def stream(*args, **kwargs):
+            yield {'message':{'content':repeated}}
+            yield {'done':True, 'done_reason':'stop'}
+        with patch('ai_person.installed_choice', return_value=('fixture',True,{})), patch('agent_core.stream_chat', side_effect=stream) as generate:
+            with self.assertRaisesRegex(ValueError, 'same answer again'):
+                reply(Path('.'), history, 'fixture', Event(), lambda k,v:output.append((k,v)))
+        self.assertEqual(generate.call_count, 2)
+        self.assertFalse(any(kind in ('delta','message') for kind,_ in output))
+
+    def test_requested_depth_keeps_a_larger_call_response_budget(self):
+        from threading import Event
+        from unittest.mock import patch
+        from ai_person import reply
+
+        budgets = []
+        def stream(url, payload, stop, **kwargs):
+            budgets.append(payload['options']['num_predict'])
+            yield {'message':{'content':'Here is an example.'}}
+            yield {'done':True, 'done_reason':'stop'}
+        with patch('ai_person.installed_choice', return_value=('fixture',True,{})), patch('agent_core.stream_chat',side_effect=stream):
+            for question in ('How does that work?', 'Explain in detail how that works.'):
+                reply(Path('.'), [{'role':'user','content':question}], 'fixture', Event(), lambda *_:None)
+        self.assertLessEqual(budgets[0], 224)
+        self.assertGreater(budgets[1], budgets[0])
+
+    def test_call_cancel_during_warmup_never_starts_generation(self):
+        from threading import Event
+        from unittest.mock import Mock, patch
+        from ai_person import reply
+
+        stop, warming = Event(), Mock()
+        warming.is_set.return_value = False
+        def cancel_during_wait(timeout):
+            stop.set()
+            return False
+        warming.wait.side_effect = cancel_during_wait
+        with patch('ai_person.installed_choice', return_value=('fixture',True,{})), patch('agent_core.stream_chat') as generate:
+            reply(Path('.'), [{'role':'user','content':'Why do leaves turn yellow?'}], 'fixture', stop,
+                  lambda *_:None, warm_done=warming)
+        warming.wait.assert_called_once()
+        generate.assert_not_called()
+
+    def test_call_tool_request_runs_an_observed_device_check(self):
+        from ai_person import reply
+        from threading import Event
+        from unittest.mock import patch
+        output=[]
+        with patch('hardware_probe.cached',return_value={'cpu_physical':4,'ram_bytes':16*1024**3}), patch('ai_person.installed_choice') as choose:
+            reply(Path('.'),[{'role':'user','content':'So try some tools or something, explore a little bit.'}],
+                  'auto',Event(),lambda k,v:output.append((k,v)))
+        choose.assert_not_called()
+        self.assertIn('4 processor cores',output[-1][1]['content'])
+        self.assertIn('local clock',output[-1][1]['content'])
+
+    def test_caller_reporting_a_loop_recovers_the_missed_tool_request(self):
+        from ai_person import reply
+        from threading import Event
+        from unittest.mock import patch
+        repeated = 'I am Zero, the AI person in this application.'
+        history=[{'role':'user','content':'Who are you?'},{'role':'assistant','content':repeated},
+                 {'role':'user','content':'So try some tools or something, explore a little bit.'},
+                 {'role':'assistant','content':repeated},{'role':'user','content':'You keep repeating the same thing again and again how you broken.'}]
+        events=[]
+        with patch('ai_person._device_demo',return_value='I checked the local clock.') as tool, patch('ai_person.installed_choice') as model:
+            reply(Path('.'),history,'auto',Event(),lambda k,v:events.append((k,v)))
+        tool.assert_called_once()
+        model.assert_not_called()
+        self.assertEqual(events[-1][1]['content'],'I checked the local clock.')
+        self.assertTrue(history[-1]['content'].startswith('You keep repeating'))
+
     def test_exact_recall_quotes_the_caller_and_keeps_speakers_straight(self):
         import threading
         from ai_person import reply

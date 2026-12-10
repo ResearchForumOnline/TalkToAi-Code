@@ -8,6 +8,7 @@ import threading
 import time
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QSplitter, QTextBrowser, QVBoxLayout, QWidget, QFileDialog, QInputDialog, QMenu, QToolButton)
 from live_voice import LiveVoice
@@ -95,7 +96,7 @@ def pick_model(choice, records, hardware, residency, *, qwen4_ready=False):
     return matching_model(names, DEFAULT_LOCAL_MODEL) or min(names, key=lambda n: next((r.get('size') or 10**15 for r in records if r['name']==n), 10**15), default=DEFAULT_LOCAL_MODEL)
 
 
-def installed_choice(state, choice, qwen4_ready=False):
+def installed_choice(state, choice, qwen4_ready=False, native_default=QWEN4_MODEL):
     from hardware_probe import cached
     from routing import LOCAL_PORT, installed_model_records, matching_model
     from runtime_diagnostics import running_probe, resident_model
@@ -107,19 +108,28 @@ def installed_choice(state, choice, qwen4_ready=False):
         records = []
     residency = running_probe(LOCAL_PORT) if records else {}
     model = pick_model(choice, records, cached(state), residency, qwen4_ready=qwen4_ready)
+    if choice == 'auto' and model == QWEN4_MODEL:
+        model = native_default
     if model in NATIVE_QWEN_MODELS:
         return model,True,{}
     return model, matching_model([r['name'] for r in records], model), resident_model(residency, model) or {}
 
 
-def preload(state, choice, stop, native_ready=False):
+def preload(state, choice, stop, native_ready=False, native_default=QWEN4_MODEL, native_profile=None):
     from agent_core import stream_chat
     from routing import LOCAL_PORT
     try:
-        model, installed, resident = installed_choice(state, choice, native_ready)
-        if model in NATIVE_QWEN_MODELS or not installed or resident or stop.is_set():
+        model, installed, resident = installed_choice(state, choice, native_ready, native_default)
+        if not installed or stop.is_set():
             return
-        payload = {'model':model, 'messages':[], 'stream':True, 'keep_alive':'15m', 'options':{'num_ctx':4096}}
+        if model in NATIVE_QWEN_MODELS:
+            if native_profile:
+                editions = (model,) if model in EDITIONS else ()
+                native_profile(stop, lambda *_:None, *editions)
+            return
+        if resident:
+            return
+        payload = {'model':model, 'messages':[], 'stream':True, 'keep_alive':'5m', 'options':{'num_ctx':4096}}
         for _ in stream_chat(f'http://127.0.0.1:{LOCAL_PORT}',payload,stop,local_only=True):
             if stop.is_set():
                 break
@@ -127,49 +137,134 @@ def preload(state, choice, stop, native_ready=False):
         pass  # A real turn reports runtime/installation errors with its recovery action.
 
 
+_ASK_TO_REPEAT = re.compile(
+    r"^\s*(?:(?:please|zero|can you|could you|would you)\W+)*(?:repeat|quote|echo|say again|say that again|say after me)\b", re.I)
+_TOOL_DEMO = re.compile(
+    r"(?:^|[,.!?]\s*|\b(?:please|so|zero|can you|could you)\s+)(?:try|use|show me|demonstrate|demo)\s+"
+    r"(?:out\s+)?(?:(?:some|a|one|your|the|a few|one of your)\s+)?tools?\b"
+    r"(?:\s+(?:out|please|now|or something|for me))?[\s.!?,]*(?:explore a (?:little )?bit[.!?]*)?$", re.I)
+
+
+def _words(text):
+    text = re.sub(r'^\s*\[(' + '|'.join((*MOODS, *GESTURES)) + r')\]\s*', '', text, flags=re.I)
+    return ' '.join(re.findall(r'\w+', text.casefold()))
+
+
+_REPEAT_FEEDBACK = re.compile(
+    r"(?:(?:zero|but|okay|so)[, ]+)*(?:(?:why (?:are|do) you|you(?:'re| are)?|please stop|stop)\s+)"
+    r"(?:keep\s+)?repeat(?:ing|ed)?\s+(?:the same (?:thing|answer|reply)|yourself|that)"
+    r"(?:\s+(?:again|and|over|are|you|how|broken|why|it|is|what's|wrong)|[,.!? ])*$", re.I)
+
+
+def _missed_question(history):
+    """Recover the caller's last unanswered turn when they explicitly report a loop."""
+    seen = set()
+    pending = missed = None
+    for turn in history[-22:-1]:
+        text = turn.get('content', '')
+        if turn.get('role') == 'user':
+            pending = text
+        elif turn.get('role') == 'assistant' and pending:
+            answer = _words(text)
+            if len(answer.split()) >= 4 and answer in seen:
+                missed = pending
+            elif not turn.get('interrupted'):
+                missed = None
+            seen.add(answer)
+            pending = None
+    return missed
+
+
+def _call_context(history):
+    """Keep the caller's words. A repeated or interrupted answer isn't an example for the next turn."""
+    recent_answers = set()
+    context = []
+    for turn in history:
+        if turn.get('role') == 'assistant':
+            answer = _words(turn.get('content', ''))
+            if turn.get('interrupted') or (len(answer.split()) >= 4 and answer in recent_answers):
+                continue
+            recent_answers.add(answer)
+        context.append(turn)
+    return context
+
+
 class _EchoGuard:
-    """Hold a matching prefix until the model starts answering or finishes echoing."""
-    def __init__(self,question,emit):
-        self.question=self.words(question)
-        self.emit=emit
-        self.buffer=''
-        self.checking=len(self.question.split())>=5 and not re.search(r'\b(?:repeat|echo|quote|say after me)\b',question,re.I)
-        self.echo=False
+    """Stream new words immediately, but hold a matching prefix until it differs."""
+    def __init__(self, question, emit, previous=()):
+        self.emit = emit
+        self.buffer = ''
+        self.echo = False
+        self.matches = set()
+        if not _ASK_TO_REPEAT.match(question):
+            for old in previous:
+                words = _words(old)
+                if len(words.split()) >= 4:
+                    self.matches.add(words)
+            words = _words(question)
+            if len(words.split()) >= 5:
+                self.matches.add(words)
+        self.checking = bool(self.matches)
 
-    @staticmethod
-    def words(text):
-        text=re.sub(r'^\s*\[(?:'+ '|'.join(MOODS) +r')\]\s*','',text,flags=re.I)
-        return ' '.join(re.findall(r'\w+',text.casefold()))
+    def __call__(self, kind, value):
+        if not self.checking or kind not in ('delta', 'message'):
+            self.emit(kind, value)
+            return
+        if kind == 'delta':
+            self.buffer += value
+            if self.buffer.lstrip().startswith('[') and ']' not in self.buffer and len(self.buffer) < 25:
+                return
+            prefix = _words(self.buffer)
+            if any(old.startswith(prefix) for old in self.matches):
+                return
+        elif _words(value.get('content', '')) in self.matches:
+            self.echo = True
+            return
+        self.checking = False
+        if self.buffer:
+            self.emit('delta', self.buffer)
+        if kind == 'message':
+            self.emit(kind, value)
 
-    def __call__(self,kind,value):
-        if self.checking and kind=='delta':
-            self.buffer+=value
-            if self.buffer.lstrip().startswith('[') and ']' not in self.buffer and len(self.buffer)<23:
-                return
-            if self.question.startswith(self.words(self.buffer)):
-                return
-            self.checking=False
-            self.emit('delta',self.buffer)
-        elif self.checking and kind=='message':
-            if self.words(value.get('content',''))==self.question:
-                self.echo=True
-                return
-            if self.buffer:
-                self.emit('delta',self.buffer)
-            self.emit(kind,value)
-        else:
-            self.emit(kind,value)
+
+def _device_demo(state):
+    from hardware_probe import cached, describe
+    from datetime import datetime
+    details = describe(cached(state))
+    local_time = datetime.now().astimezone().strftime('%H:%M %Z').strip()
+    return f'I checked the local clock. It reads {local_time}.' + (f' The device report lists {details}.' if details else '')
 
 
 def reply(state, history, choice, stop, emit, *, native_profile=None, native_ready=False, performance_note='',
-          browser_name='auto', search_engine='auto'):
+          browser_name='auto', search_engine='auto', native_default=QWEN4_MODEL, warm_done=None):
     question=history[-1]['content']
     if stop.is_set():
         return
     body = _ZERO_ADDRESS.sub('', question).strip()
+    if _REPEAT_FEEDBACK.fullmatch(body.replace('’', "'")):
+        missed = _missed_question(history)
+        if missed:
+            emit('status', 'Returning to the question that received a repeated answer…')
+            question = missed
+            body = _ZERO_ADDRESS.sub('', question).strip()
+            history = [*history[:-1], dict(history[-1], content=question)]
     local_result = neutral_greeting(question) or quantum_reply(question) or evidence_reply(question)
+    if not local_result and _TOOL_DEMO.search(body):
+        emit('status', 'Checking the local clock and device report…')
+        local_result = _device_demo(state)
     if not local_result and _PERSON_CAPABILITIES.fullmatch(body.replace('’', "'")):
         local_result = _PERSON_INTRO
+    if not local_result and re.fullmatch(r"(?:okay[, ]+)?(?:so[, ]+)?(?:tell me )?who you are and what you can do[.!? ]*", body, re.I):
+        local_result = _PERSON_INTRO
+    if not local_result and re.match(r"^(?:(?:okay|so|but)[, ]+)*what else can you do[.!?](?:\s*(?:it's|it is) not all about\b.*)?$", body.replace('’', "'"), re.I):
+        local_result = ('Give me a line of dialogue and we can improvise a scene, or ask me to look up a topic and compare the sources.'
+                        + (' You can also describe an image or a video and I’ll open that request in Studio.'
+                           if 'creation task in Studio' in performance_note else ''))
+    if not local_result and re.fullmatch(r"(?:wow[, ]+)?(?:you |that )?(?:took |take |was )?(?:a (?:really )?long time|really slow|very slow|so slow)(?: to (?:reply|respond|answer))?[.!? ]*", body, re.I):
+        prior_turn = next((m for m in reversed(history[:-1]) if m.get('role') == 'assistant'), {})
+        elapsed = prior_turn.get('first_text_seconds')
+        local_result = (f'The first words of my last reply took {elapsed:.1f} seconds. ' if isinstance(elapsed,(int,float)) else '')
+        local_result += 'I can keep the next answer short. Auto in the call’s model menu can choose a smaller local model for faster replies.'
     if local_result is not None:
         emit('message', {'role': 'assistant', 'content': local_result})
         return
@@ -207,7 +302,7 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
         history = [*history[:-1], dict(history[-1], _chat_web=evidence)]
         emit('sources', [{'title': source['title'], 'url': source['url']} for source in evidence['sources']])
         emit('status', 'Public sources found. Preparing a reply…')
-    model, installed, resident = installed_choice(state, choice, native_ready)
+    model, installed, resident = installed_choice(state, choice, native_ready, native_default)
     if stop.is_set():
         return
     emit('model', model)
@@ -218,39 +313,59 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
             identity += ' This model still needs setup in Models.'
         emit('message', {'role':'assistant', 'content': identity})
         return
-    stream=partial(stream_chat, local_only=True)
-    url=f'http://127.0.0.1:{LOCAL_PORT}'
+    if warm_done is not None and not warm_done.is_set():
+        emit('status', 'Waiting for the call model to finish loading…')
+        while not warm_done.wait(.1):
+            if stop.is_set():
+                return
+        if stop.is_set():
+            return
+    detailed = bool(re.search(r'\b(?:detail(?:ed)?|in depth|step by step|think (?:deeply|hard)|at length)\b', body, re.I))
+    url = f'http://127.0.0.1:{LOCAL_PORT}'
     if model in NATIVE_QWEN_MODELS:
         if not native_profile:
-            raise ValueError('Open Models → Recommended and install Qwen4 35B A3B to use it for this call.')
+            raise ValueError('Open Models → Recommended and set up the selected Qwen4 edition for this call.')
         from agent_core import provider_messages
         from provider_stream import stream_provider
-        notify = lambda label,*_:emit('status',label)
-        profile,_ = native_profile(stop, notify, model) if model in EDITIONS else native_profile(stop, notify)
-        url=profile.base_url
-        def stream(url, payload, cancel):
-            options=dict(payload.get('options') or {})
-            detailed=re.search(r'\b(?:detail(?:ed)?|in depth|step by step|think (?:deeply|hard)|at length)\b',history[-1]['content'],re.I)
-            if not detailed:
-                options.update(reasoning_effort='off',num_predict=min(options.get('num_predict') or 384,384))
-            return stream_provider(profile,dict(payload,options=options),cancel,provider_messages)
-    elif not installed:
-        ensure_local_model(model, emit=emit, cancel=stop, allow_default_download=model==DEFAULT_LOCAL_MODEL)
+        notify = lambda label, *_: emit('status', label)
+        profile, _ = native_profile(stop, notify, model) if model in EDITIONS else native_profile(stop, notify)
+        url = profile.base_url
+        send = lambda endpoint, payload, cancel: stream_provider(profile, payload, cancel, provider_messages)
+    else:
+        if not installed:
+            ensure_local_model(model, emit=emit, cancel=stop, allow_default_download=model == DEFAULT_LOCAL_MODEL)
+        send = partial(stream_chat, local_only=True)
     if stop.is_set():
         return
-    performance = {'num_ctx':8192, 'resident_context':resident.get('context_length'), 'show_sources_separately':True,
-                   'show_thinking':False, 'effort':'balanced'}
-    prompt=person_prompt()+'\n'+performance_note
-    focus='quantum' if resolve_focus('auto', question)=='quantum' else None
-    guard=_EchoGuard(question,emit)
-    conversational_reply(url,model,history,stop,guard,performance,stream,focus=focus,system_prompt=prompt)
+
+    def stream(endpoint, payload, cancel):
+        options = dict(payload['options'])
+        if not detailed:
+            options.update(num_predict=min(options['num_predict'], 224), reasoning_effort='off')
+        return send(endpoint, dict(payload, options=options), cancel)
+
+    performance = {'num_ctx':8192 if detailed else 4096, 'resident_context':resident.get('context_length'),
+                   'show_sources_separately':True, 'show_thinking':False, 'ollama_keep_alive':'5m'}
+    prompt = person_prompt() + '\n' + performance_note
+    focus = 'quantum' if resolve_focus('auto', question) == 'quantum' else None
+    previous_answers = [m['content'] for m in history[-20:-1] if m.get('role') == 'assistant']
+    guard = _EchoGuard(question, emit, previous_answers)
+    conversational_reply(url, model, _call_context(history), stop, guard, performance, stream,
+                         focus=focus, system_prompt=prompt)
     if guard.echo and not stop.is_set():
-        emit('status','Trying your question again…')
-        retry=_EchoGuard(question,emit)
-        conversational_reply(url,model,history,stop,retry,performance,stream,
-                             focus=focus,system_prompt=prompt+' Answer the latest request in your own words. Your previous attempt only repeated it.')
+        emit('status', 'The model repeated itself. Trying the latest question with fresh context…')
+        # Preserve facts supplied by the caller and this turn's web observations. Replaying
+        # the same assistant examples on the retry reinforces the loop in fine-tuned models.
+        prior = [m['content'] for m in history[:-1] if m.get('role') == 'user'][-3:]
+        retry_turn = dict(history[-1])
+        if prior:
+            retry_turn['content'] = ('Earlier caller remarks:\n' + '\n'.join(t[:350] for t in prior)
+                                     + '\n\nCurrent question:\n' + question)
+        retry = _EchoGuard(question, emit, previous_answers)
+        conversational_reply(url, model, [retry_turn], stop, retry, performance, stream, focus=focus,
+                             system_prompt=prompt+' Address the current question with a concrete idea. Skip introductions.')
         if retry.echo and not stop.is_set():
-            raise ValueError('The model repeated the question twice. Rephrase it or select another local model.')
+            raise ValueError('The selected model gave the same answer again. Try a different question or another call model.')
 
 
 class _Events(QObject):
@@ -278,8 +393,13 @@ class PersonPage(QWidget):
         self.history = []
         self.serial = 0
         self.stop_event = None
-        self.preload_stop = None
+        self.preload_stop = self.preload_done = None
         self.part = ''
+        self.first_text_seconds = None
+        self.turn_model_label = None
+        self.turn_started = None
+        self._rendered_key = self._rendered_part = None
+        self._native_in_call = False
         self.sources = []
         self.direction = Direction()
         self.explicit = None
@@ -305,7 +425,8 @@ class PersonPage(QWidget):
         header.addWidget(heading, 1)
         self.choice = QComboBox()
         self.choice.setAccessibleName('Conversation model')
-        for title, model in [('Auto · local model', 'auto'), ('OpenZero 1.7B',DEFAULT_LOCAL_MODEL),
+        self.choice.setToolTip('Auto chooses a local model for this computer. A selected model stays pinned for calls.')
+        for title, model in [('Auto · responsive local calls', 'auto'), ('OpenZero 1.7B',DEFAULT_LOCAL_MODEL),
                              ('Qwen3.5 9B','qwen3.5:9b'), ('Qwen3 8B','qwen3:8b'),
                              (QWEN4_LABEL+' · Local large',QWEN4_MODEL),('Qwen3.6 35B A3B',QWEN_LOCAL_MODEL)]:
             self.choice.addItem(title, model)
@@ -415,7 +536,7 @@ class PersonPage(QWidget):
         self.voice.warning.connect(self.warn)
         self.load()
         self.captions.toggled.connect(self.save)
-        self.choice.currentIndexChanged.connect(self.save)
+        self.choice.currentIndexChanged.connect(self._model_changed)
         self.controls.headset.toggled.connect(self.save)
         self.controls.voices.triggered.connect(self.save)
         self.motion.toggled.connect(self.save)
@@ -548,10 +669,43 @@ class PersonPage(QWidget):
             self.cancel_reply()
             self.warn('')
             self.preload_stop = threading.Event()
-            threading.Thread(target=preload,args=(self.state,self.choice.currentData(),self.preload_stop,self._native_available(self.choice.currentData())),daemon=True).start()
+            done = self.preload_done = threading.Event()
+            choice, stop = self.choice.currentData(), self.preload_stop
+            def warm():
+                try:
+                    ready = self._native_available(self.native_default if choice == 'auto' else choice)
+                    preload(self.state, choice, stop, ready, self.native_default,
+                            self._acquire_native if self.native_profile else None)
+                except (OSError, ValueError, RuntimeError, InterruptedError):
+                    pass  # A real turn reports setup or transport errors.
+                finally:
+                    done.set()
+            threading.Thread(target=warm, daemon=True).start()
             self.voice.start()
             if self.stage.motion:
                 self.stage.warm_video()
+
+    def _model_changed(self):
+        if self.preload_stop:
+            self.preload_stop.set()
+            self.preload_stop = self.preload_done = None
+        if self.stop_event:
+            self.cancel_reply()
+        if self.voice.responding:
+            self.voice.interrupt()
+        self._release_call_model()
+        self.save()
+
+    def _acquire_native(self, stop, notify, *edition):
+        if stop.is_set():
+            raise InterruptedError()
+        self._native_in_call = True
+        return self.native_profile(stop, notify, *edition)
+
+    def _release_call_model(self):
+        if self._native_in_call and self.native_release:
+            self.native_release()
+        self._native_in_call = False
 
     def _native_available(self, choice):
         if choice in EDITIONS:
@@ -620,6 +774,9 @@ class PersonPage(QWidget):
         self.part = ''
         self.sources = []
         self.history.append({'role':'user','content':text})
+        self.turn_started = time.monotonic()
+        self.turn_model_label = None
+        self.first_text_seconds = None
         self.save()
         self.draw_transcript()
         self.serial += 1
@@ -631,20 +788,16 @@ class PersonPage(QWidget):
             self.stage.status('thinking','Thinking')
         events = self.events
         def publish(kind, data):
-            if not stop.is_set() and kind in ('status','model','delta','message','sources'):
+            if not stop.is_set() and kind in ('status','model','model_wait','delta','message','sources'):
                 events.event.emit(serial, kind, data)
         history, selection = list(self.history), self.choice.currentData()
-        if selection == 'auto' and self.native_default in EDITIONS and self._native_available(self.native_default):
-            from hardware_probe import cached
-            hardware = cached(self.state)
-            if pick_model('auto', [], hardware, {}, qwen4_ready=True) == QWEN4_MODEL:
-                selection = self.native_default
-        ready = self._native_available(selection)
+        warm_done = self.preload_done
         web_settings = self.web_settings()
         def work():
             try:
-                reply(self.state,history,selection,stop,publish,native_profile=self.native_profile,
-                      native_ready=ready,performance_note=performance_note,**web_settings)
+                ready = self._native_available(self.native_default if selection == 'auto' else selection)
+                reply(self.state,history,selection,stop,publish,native_profile=self._acquire_native if self.native_profile else None,
+                      native_ready=ready,native_default=self.native_default,warm_done=warm_done,performance_note=performance_note,**web_settings)
             except Exception as exc:
                 if not stop.is_set():
                     events.event.emit(serial,'error',str(exc) or type(exc).__name__)
@@ -660,6 +813,8 @@ class PersonPage(QWidget):
             elif self.stage.motion and mood not in ('speaking','hello','goodbye','clarify','thinking','idle') and self.stage.deck.available(mood):
                 self.stage.perform([mood],brief=True)
         if content:
+            if self.first_text_seconds is None and self.turn_started is not None:
+                self.first_text_seconds = round(time.monotonic()-self.turn_started, 2)
             self.part += content
             self.voice.feed(content)
             if not self.flush.isActive():
@@ -677,7 +832,11 @@ class PersonPage(QWidget):
             self.take(*self.direction.feed('',final=True))
         elif kind=='model':
             title = {DEFAULT_LOCAL_MODEL:'OpenZero 1.7B',QWEN_LOCAL_MODEL:'Qwen3.6 35B A3B',QWEN4_MODEL:QWEN4_LABEL, **{k:v[0] for k,v in EDITIONS.items()}}.get(data,data)
+            self.turn_model_label = title
             self.info.setText('On this device  ·  '+title)
+        elif kind=='model_wait':
+            if data.get('phase')=='waiting_for_first_response' and data.get('elapsed_seconds',0)>=8 and self.turn_model_label:
+                self.info.setText(f"{self.turn_model_label}  ·  Waiting {int(data['elapsed_seconds'])}s for first text")
         elif kind=='status':
             self.controls.status.setText(str(data))
         elif kind=='sources':
@@ -689,6 +848,10 @@ class PersonPage(QWidget):
             self.take(*self.direction.feed('',final=True))
             if self.part.strip():
                 entry = {'role':'assistant','content':self.part.strip()}
+                if self.first_text_seconds is not None:
+                    entry['first_text_seconds'] = self.first_text_seconds
+                    if self.turn_model_label:
+                        self.info.setText(f'{self.turn_model_label}  ·  First text in {self.first_text_seconds:g}s')
                 if self.sources:
                     entry['sources'] = self.sources
                 self.history.append(entry)
@@ -717,19 +880,18 @@ class PersonPage(QWidget):
     def leave(self):
         if self.preload_stop:
             self.preload_stop.set()
-            self.preload_stop = None
+            self.preload_stop = self.preload_done = None
         self.cancel_reply()
         self.voice.end()
         self.stage.neural.close()
         self.stage.playback(None)
-        if self.native_release:
-            self.native_release()
+        self._release_call_model()
 
     def hideEvent(self, event):
         if self.voice.active or self.stop_event:
             self.leave()
-        elif self.native_release:
-            self.native_release()
+        else:
+            self._release_call_model()
         super().hideEvent(event)
 
     def draw_transcript(self):
@@ -742,6 +904,18 @@ class PersonPage(QWidget):
         bar = self.transcript.verticalScrollBar()
         bottom = bar.value() >= bar.maximum()-3
         pos = bar.value()
+        history_key = (len(self.history), id(latest) if self.history else None)
+        if (self.part and self._rendered_part and self._rendered_key == history_key
+                and self.part.startswith(self._rendered_part)):
+            suffix = self.part[len(self._rendered_part):]
+            if suffix:
+                cursor = QTextCursor(self.transcript.document())
+                cursor.movePosition(QTextCursor.End)
+                cursor.insertText(suffix)
+                self._rendered_part = self.part
+            bar.setValue(bar.maximum() if bottom else pos)
+            return
+        self._rendered_key, self._rendered_part = history_key, self.part
         entries = self.history[-80:] + ([{'role':'assistant','content':self.part}] if self.part else [])
         html = []
         for entry in entries:
