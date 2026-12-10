@@ -17,7 +17,7 @@
   },
   {
     "path": ".github/workflows/release-apps.yml",
-    "sha256": "474a8a373c5aced4da82f3d8bf60bcc56067fa3a026f65e89eed55be88520ad7"
+    "sha256": "a743ab31315c92df6a7f1d234813e60c70c1d3218e2d7f15e7d0c4d076adc89e"
   },
   {
     "path": ".gitignore",
@@ -49,7 +49,7 @@
   },
   {
     "path": "README.md",
-    "sha256": "fc27e5702237896097e87241dff1c8e8fa88ce76ce623fda9ff03816effb445c"
+    "sha256": "15a02c4f897428af96ff69c56f28d5def6d5f5793e6085a8f6c44c5ca8eeeb14"
   },
   {
     "path": "RELEASE-NOTES.md",
@@ -73,7 +73,7 @@
   },
   {
     "path": "agent_core.py",
-    "sha256": "d63b5f46ad643c51059c246e0bd01d053216a1b27c25706be8033134ae1e652c"
+    "sha256": "cd11423d3724ad70f5b1772527fe7fa84c03c7c3b9809edd3c625f53f88c0c96"
   },
   {
     "path": "agent_focus.py",
@@ -589,7 +589,7 @@
   },
   {
     "path": "browser_tools.py",
-    "sha256": "2fdf736acbf71d4134c4e22bd56dbbb1557c5def7abbecdf1e37e1bc0ba5b986"
+    "sha256": "8d19e589dd017c11b8e2a915954872bffb1f6b5cd0720b1847eb4187264dd1fa"
   },
   {
     "path": "candidate_apply.py",
@@ -1124,6 +1124,10 @@
     "sha256": "9ecae76ccc61437742d7e20c2329932015c523fe8e17f08761f8b96f16f9ed1c"
   },
   {
+    "path": "partner_browser.py",
+    "sha256": "9cc03a176eb6e42a50b810f4f54e91affd6e38731fc7040e5a18cee125f6c697"
+  },
+  {
     "path": "person_audio.py",
     "sha256": "26b57176354a762d00c6391eba44c70b95f743deb0956ab288c37462702d7303"
   },
@@ -1473,7 +1477,7 @@
   },
   {
     "path": "store/RELEASE_NOTES_1.12.1.0.md",
-    "sha256": "703384ba0cd9090b16a58314783472ffced3c1ec9c589cff4d24b5ae88b9a3d1"
+    "sha256": "4823f0a9e0a833809bf69853a0a9a34e5a7aadafe4396d101efba850410481b3"
   },
   {
     "path": "store/TalkToAiCode.manifest",
@@ -1489,7 +1493,7 @@
   },
   {
     "path": "store_update.py",
-    "sha256": "575da06e70473221d23d2fbb92df70e9ac46a5d52d6a158eed5fb574001581eb"
+    "sha256": "8366fe4a8c97dae858367c5a201902a5a555f66f637cd296d62a01307d678b9b"
   },
   {
     "path": "stream_dictation.py",
@@ -1497,7 +1501,7 @@
   },
   {
     "path": "studio.py",
-    "sha256": "984e11ccaa4117c730f7e5f9ed6ba2a6b45b8ff1f96438a5af79ac1592ccad57"
+    "sha256": "36af073fb3d5efa5921246724526f6adf36a8ad2f3f854ce9a5637b79a4858b3"
   },
   {
     "path": "task_checklist.py",
@@ -1577,7 +1581,7 @@
   },
   {
     "path": "test_browser_workflows.py",
-    "sha256": "35bad3497f01c0a7c8840b698ccb409a3e760b3fe4b519119e45c1b8ddfe9da5"
+    "sha256": "24201304a454ff8f0cf1850ca171fa64a778165269813fe26b40bbd849c11de0"
   },
   {
     "path": "test_candidate_apply.py",
@@ -1589,7 +1593,7 @@
   },
   {
     "path": "test_chat_ui.py",
-    "sha256": "07a38e807d390650161bca6f030744abe9ad886ebd9f7ebbb14d03955ce0b6f3"
+    "sha256": "fbe69bf3d977a71cf655d15619fe889d95d826343ecb186206b968d58038663c"
   },
   {
     "path": "test_chat_web.py",

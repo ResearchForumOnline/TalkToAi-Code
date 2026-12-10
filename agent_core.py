@@ -1775,8 +1775,9 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                'check the current project and evidence before acting. After solving a complex repeatable workflow, '
                'you may save concise steps and verification using actual evidence. Never run a saved step automatically.')
     messages = [{'role': 'system', 'content': prompt}] + repair_tool_history(history)
+    partner_center = wants_partner_center(request_text)
     auto_query=None
-    if not worker_mode and not improvement_mode and not shopping_comparison and not cancel.is_set():
+    if not partner_center and not worker_mode and not improvement_mode and not shopping_comparison and not cancel.is_set():
         if task_kind == 'code' and DESKTOP_ACCESS and re.search(r'\bdesktop\b',latest) and re.search(r'\b(?:find|check|locate|look|project|folder|file|game|app)\b',latest):
             emit('status','Finding project folders on Desktop and in Documents…')
             emit('tool',{'name':'desktop_projects','args':{},'automatic':True})
@@ -1827,7 +1828,6 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                     emit('result','Primary documentation could not be opened: '+str(exc)[:240])
     named_browser=_BROWSER_APP.search(latest)
     requested_browser=named_browser.group(1).split()[-1] if named_browser else ('edge' if _EDGE_TASK.search(latest) else '')
-    partner_center = wants_partner_center(request_text)
     # A signed-in Store session belongs only to the Partner Center request.
     if tools.browser and tools.partner_center != partner_center:
         tools.browser.close()

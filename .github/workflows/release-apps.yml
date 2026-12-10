@@ -5,6 +5,14 @@ name: Release apps
 # certificates before publishing them (see docs/RELEASE-9.1.0.md).
 on:
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: Apple silicon build image
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
   push:
     tags: ['v*']
 permissions:
@@ -120,7 +128,7 @@ jobs:
 
   macos:
     needs: tests
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4

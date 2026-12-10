@@ -146,6 +146,47 @@ class BrowserWorkflowTests(unittest.TestCase):
         self.assertIn('Products', result['page'])
         self.assertNotIn('Private approval form', str(result))
 
+    def test_complete_store_draft_uses_only_a_matching_products_verified_package(self):
+        import hashlib
+        from urllib.parse import urlsplit
+        from partner_browser import PartnerDraft
+        package = Path(self.folder.name) / 'Sample.msix'
+        package.write_bytes(b'known browser upload')
+        record = {'path':str(package), 'sha256':hashlib.sha256(package.read_bytes()).hexdigest(),
+                  'version':'3.1.0.0', 'identity':'Example.Sample', 'publisher':'CN=Example'}
+        base = 'https://partner.microsoft.com/en-us/dashboard/products/9TEST0000001/'
+        transitions = []
+        def site(route):
+            action = urlsplit(route.request.url).path.rsplit('/', 1)[-1]
+            transitions.append(action)
+            overview = '<a href="identity">Product Identity</a>'
+            if 'draft' in transitions:
+                overview += '<a href="packages">Packages Status: Complete</a><a href="submitted">Submit for certification</a>'
+            else:
+                overview += '<a href="draft">Start update</a>'
+            pages = {'overview':overview,'identity':'<p>Package/Identity/Name Example.Sample</p><p>Package/Identity/Publisher CN=Example</p>',
+                     'draft':'<a href="packages">Packages Status: Not started</a>', 'submitted':'<h1>Update in certification</h1>',
+                     'packages':'''<label>Browse <input type=file onchange="document.querySelector('output').textContent=
+                         'Validation passed for '+this.files[0].name+' · version 3.1.0.0'"></label><output>Choose a file</output>
+                         <a href="overview">Save</a>'''}
+            route.fulfill(status=200 if action in pages else 404, content_type='text/html', body=pages.get(action,'Unknown route'))
+        self.tools.page.route('https://partner.microsoft.com/**', site)
+        other = PartnerDraft(self.tools, {**record, 'publisher':'CN=Different'}, lambda _: None)
+        wait = other.wait
+        with patch.object(other, 'wait', side_effect=lambda predicate, timeout, message: wait(predicate, min(timeout, 1), message)):
+            with self.assertRaisesRegex(ValueError, 'exact package identity and publisher'):
+                other.run('Update my Microsoft Store app '+base+'overview')
+        self.assertNotIn('draft', transitions)
+        driver = PartnerDraft(self.tools, record, lambda _: None)
+        receipt = driver.run('Update my Microsoft Store app '+base+'overview')
+        self.assertEqual(receipt['product'], '9TEST0000001')
+        self.assertFalse(receipt['certifying'])
+        self.assertNotIn('submitted', transitions)
+        receipt = driver.run('Submit my Microsoft Store update', receipt['product'], True)
+        self.assertTrue(receipt['certifying'])
+        self.assertEqual(transitions.count('draft'), 1)
+        self.assertEqual(transitions.count('submitted'), 1)
+
     def test_separate_managed_profile_persists_between_store_tasks(self):
         self.tools.close()
         profile = Path(self.folder.name) / 'store-profile'

@@ -80,7 +80,9 @@ def _manifest(archive):
         publisher = item.get('Publisher', '').strip()
         if not publisher or len(publisher) > 8192:
             break
-        return {'identity': identity, 'version': version, 'architecture': arch, 'publisher': publisher}
+        display = root.findtext('{*}Properties/{*}DisplayName', '').strip()
+        return {'identity': identity, 'version': version, 'architecture': arch, 'publisher': publisher,
+                'display_name': display[:160] if not display.lower().startswith('ms-resource:') else ''}
     raise ValueError('No valid app identity, publisher, architecture and version were found in this package.')
 
 
@@ -121,17 +123,3 @@ def inspect_package(path, cancel):
     except (BadZipFile, ET.ParseError, NotImplementedError) as exc:
         raise ValueError('The selected file is not a readable Microsoft Store package.') from exc
     return {**result, 'path': str(path.resolve()), 'sha256': digest}
-
-
-def browser_brief(record, request):
-    name = Path(record['path']).name
-    if '"' in name or '\n' in name or '\r' in name:
-        raise ValueError('Choose a package filename without quotes or line breaks.')
-    request = _FILE.sub(lambda _: f'"{name}"', request)
-    return (f'Open Microsoft Partner Center and use the browser to update the app matching package identity '
-            f'{record["identity"]}. Open the product and check the identity against its Product identity page. '
-            f'Use the existing update draft or create one if needed. Upload "{name}" to Packages. '
-            f'Expected version {record["version"]}, architecture {record["architecture"]}, SHA-256 {record["sha256"]}. '
-            'Check the validation result and report the actual submission status. '
-            'Submit for certification only when the original request explicitly asks to publish or submit. Otherwise finish the draft after validation.'
-            '\n\nOriginal request:\n' + request)

@@ -532,11 +532,13 @@ class ChatUITests(unittest.TestCase):
             self.submit(f'Update my MS Store app with "{package}"')
             self.wait_for(lambda: not self.w.busy and 'Continue in Partner Center' in self.w.transcript.toPlainText())
             self.w.mode.setCurrentText('Act')
-            self.assertTrue(self.w.continue_store_update())
-            from chat_intent import partner_package
-            self.assertEqual(partner_package(browser.call_args.args[0]), package.name)
-            self.assertIn('SHA-256', browser.call_args.args[0])
-            self.assertEqual(Path(self.w.task['project']).resolve(), package.parent.resolve())
+            receipt = {'url':'https://partner.microsoft.com/dashboard/home', 'product':'9TEST0000001', 'certifying':False}
+            with patch('partner_browser.PartnerDraft.run', return_value=receipt) as workflow:
+                self.assertTrue(self.w.continue_store_update())
+                self.wait_for(lambda: not self.w.busy and self.w.task.get('store_receipt') == receipt)
+                self.assertFalse(workflow.call_args.args[-1])
+            self.assertIn('validated version 3.1.0.0', self.w.transcript.toPlainText())
+            browser.assert_not_called()
         self.agent.assert_not_called()
 
     def test_github_landing_page_handoff_preserves_the_target_and_user_request(self):

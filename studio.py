@@ -2208,6 +2208,9 @@ class Studio(QMainWindow):
         if self.task.get('store_review') and body.lower().rstrip('.!') == 'continue in partner center':
             self.continue_store_update()
             return True
+        if self.task.get('store_receipt') and body.lower().rstrip('.!') == 'submit for certification':
+            self.continue_store_update(certify=True)
+            return True
         if not self.task.get('pending_question') and update_request(body):
             self.start_store_review(text)
             return True
@@ -3214,6 +3217,14 @@ class Studio(QMainWindow):
         if kind == 'surface_activity':
             if self.busy and not self.cancel.is_set():
                 self.activity.show_surface(data)
+            return
+        if kind == 'store_receipt':
+            cancel, identity, receipt = data
+            if self.cancel is cancel and not cancel.is_set():
+                self.task['store_receipt'] = receipt
+                self.config.setdefault('store_product_ids', {})[identity] = receipt['product']
+                self.write_config()
+                self.persist()
             return
         if kind == 'store_reviewed':
             cancel, record = data
@@ -4484,6 +4495,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         mode = update_request(body)
         self.task['store_request'] = text
         self.task.pop('store_review', None)
+        self.task.pop('store_receipt', None)
         self.begin_local_run(text)
         cancel, emit, project = self.cancel, self.bus.publish, self.task['project']
 
@@ -4515,8 +4527,11 @@ Use an available local or server model, stop a task, or steer it into a smaller 
                 emit('finished', None)
         threading.Thread(target=review, daemon=True).start()
 
-    def continue_store_update(self):
-        from store_update import browser_brief, update_request
+    def continue_store_update(self, *, certify=False):
+        from activity_bar import surface_observation
+        from browser_tools import BrowserTools
+        from partner_browser import PartnerDraft, requests_certification
+        from store_update import update_request
         record = self.task.get('store_review')
         request = self.task.get('store_request', '')
         if self.busy or not record or update_request(request_body(request)) != 'update':
@@ -4524,18 +4539,54 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         if self.mode.currentText() != 'Act':
             self.status.setText('Choose Act to prepare the reviewed Store package in Partner Center.')
             return False
-        try:
-            brief = browser_brief(record, request)
-        except ValueError as exc:
-            self.status.setText(str(exc))
+        certify = certify or requests_certification(request_body(request))
+        if certify and self.task.get('store_receipt', {}).get('certifying'):
+            self.status.setText('Microsoft already confirmed this submission is in certification.')
             return False
-        self.new_in_workspace('code')
-        self.task['project'] = str(Path(record['path']).parent)
-        self.project_label.setText(Path(self.task['project']).name)
-        self.project_label.setToolTip(self.task['project'])
-        self.refresh_files()
-        self.persist()
-        self._send_queued(brief)
+        self.begin_local_run('Submit for certification' if certify else 'Continue in Partner Center')
+        self.route_description = 'Partner Center browser'
+        identity = record['identity'] + '\n' + record['publisher']
+        remembered = self.config.get('store_product_ids', {}).get(identity, '')
+        mode = 'attach' if self.config.get('web_browser_mode') == 'attach' else 'visible'
+        browser = self.config.get('web_browser', 'auto')
+        port = self.config.get('web_browser_cdp_port', 9222)
+        previews = self.config.get('local_browser_previews', True)
+        cancel, emit = self.cancel, self.bus.publish
+        def prepare():
+            session = None
+            try:
+                session = BrowserTools(Path(record['path']).parent, cancel, browser_name=browser, mode=mode, cdp_port=port)
+                if mode != 'attach':
+                    session.profile_root = STATE / 'browser-profiles' / 'partner-center'
+                session.partner_signin = lambda note: emit('status', note)
+                def on_page(action, page):
+                    details = {key:page.get(key, '') for key in ('url', 'title', 'browser')}
+                    details['url'] = details['url'].split('?')[0]
+                    result = json.dumps(details)
+                    card = surface_observation('browser', action, result, session.project)
+                    if previews:
+                        card['thumbnail'] = session.local_preview()
+                    emit('surface_activity', card)
+                    emit('result', result)
+                receipt = PartnerDraft(session, record, session.partner_signin, on_page).run(request, remembered, certify)
+                if cancel.is_set():
+                    return
+                emit('store_receipt', (cancel, identity, receipt))
+                report = ('Microsoft confirmed that the submission is in certification.' if receipt['certifying'] else
+                          f'Microsoft validated version {record["version"]} in the update draft. To publish it, say “Submit for certification”.')
+                emit('app_reply', report + ' [Open in Partner Center](' + receipt['url'] + ')')
+            except InterruptedError:
+                pass
+            except Exception as exc:
+                if not cancel.is_set():
+                    emit('app_reply', 'Partner Center update paused. ' + str(exc)[:350])
+            finally:
+                try:
+                    if session is not None:
+                        session.close()
+                finally:
+                    emit('finished', None)
+        threading.Thread(target=prepare, daemon=True).start()
         return True
 
     def github_connection(self):

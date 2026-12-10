@@ -61,12 +61,20 @@ _TEXT_WALKER = r"""body => {
 }"""
 
 
+def _accessible_node(line):
+    # Playwright quotes YAML keys containing ": " or "#", including the role and reference.
+    quoted = re.match(r"^(\s*- )'((?:[^']|'')*)'(.*)$", line)
+    if quoted:
+        line = quoted[1] + quoted[2].replace("''", "'") + quoted[3]
+    return _ACCESSIBLE_NODE.fullmatch(line)
+
+
 def _tree_for_model(raw, generation, visible_lines):
     """Expose roles, names and refs, omitting ARIA scalar values and text children."""
     lines, references = [], {}
     used = 0
     for line in raw[:160000].splitlines():
-        item = _ACCESSIBLE_NODE.fullmatch(line)
+        item = _accessible_node(line)
         if not item:
             continue
         properties = []
@@ -194,7 +202,7 @@ def _heading_outline(raw, visible_lines):
     headings = []
     bounded = raw[:160000]
     for line in bounded.splitlines():
-        if not (node := _ACCESSIBLE_NODE.fullmatch(line)) or node['role'] != 'heading':
+        if not (node := _accessible_node(line)) or node['role'] != 'heading':
             continue
         if len(headings) == 12:
             return {'headings': headings, 'headings_truncated': True}
