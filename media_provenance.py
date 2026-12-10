@@ -50,16 +50,19 @@ def image_provenance(path):
 
 
 def provenance_caption(record, path):
-    info = record.get('provenance') or image_provenance(path)
+    info = record.get('provenance')
+    if not isinstance(info, dict) or not info:
+        info = image_provenance(path)
     renderer = 'Local ComfyUI' if record.get('backend') == 'local-comfyui' or info else 'Local media'
-    models = info.get('models') or []
+    models = [name for name in info.get('models', []) if isinstance(name, str)] if isinstance(info.get('models'), list) else []
     caption = renderer + ' · ' + (' + '.join(models) if models else 'Model not recorded')
     details = [caption]
-    if info:
-        details.append(f"Source: {info['source']}")
-        if info.get('seeds'):
-            details.append('Seed: ' + ', '.join(map(str, info['seeds'])))
-        details.append('Workflow SHA-256: ' + info['workflow_sha256'])
+    if info.get('source'):
+        details.append('Source: ' + str(info['source']))
+    if isinstance(info.get('seeds'), list) and info['seeds']:
+        details.append('Seed: ' + ', '.join(map(str, info['seeds'])))
+    if info.get('workflow_sha256'):
+        details.append('Workflow SHA-256: ' + str(info['workflow_sha256']))
     if record.get('prompt_id'):
         details.append('ComfyUI job: ' + str(record['prompt_id']))
     return caption, '\n'.join(details)

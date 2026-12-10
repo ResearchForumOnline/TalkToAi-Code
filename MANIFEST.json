@@ -605,7 +605,7 @@
   },
   {
     "path": "computer_tools.py",
-    "sha256": "8c9dc489a311c3befd0d30e7e3cc2c529a5158b208bdba6e8c7d6c4b49375fd3"
+    "sha256": "ba34afae7288903f344bbd28bbdf25f8cd7d43befee46ae7ca84229ea2bff96c"
   },
   {
     "path": "control_cancel.py",
@@ -1069,7 +1069,7 @@
   },
   {
     "path": "media_provenance.py",
-    "sha256": "5b9e9a83a50cc35d7b969b148ab2fd3de8d0a9e8e9429d540f858af5763565bc"
+    "sha256": "6d8e2c57aa4edd77a9700406d4cb80c2fa6f0a094da8d32b3bc6eb2e0d55f41b"
   },
   {
     "path": "media_runtime.py",
@@ -1609,7 +1609,7 @@
   },
   {
     "path": "test_desktop_live.py",
-    "sha256": "937da63c05b6f3b9da32d5d000755003a94fbde5c874fbbdb76fbdea3ad76e5a"
+    "sha256": "786af4e8b2d8eed0d58d89b99ff18a61b9ae1226040dac06c3700315a87b72db"
   },
   {
     "path": "test_document_filing.py",

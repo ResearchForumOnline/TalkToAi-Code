@@ -74,7 +74,8 @@ $form.Controls.AddRange(@($inputBox,$button,$label,$plain,$check))
                 left,top,_,_=image['window_bounds']
                 x1,y1,x2,y2=selected['controls'][0]['bounds']
                 session.execute('click_point','',f'{(x1+x2)//2-left},{(y1+y2)//2-top}')
-                observed=json.loads(session.execute('inspect',target['handle'],'Hello Builder click 2'))
+                observed=json.loads(session.execute('wait_for',target['handle'],'Hello Builder click 2'))
+                self.assertTrue(observed['observed'], observed)
                 self.assertEqual([control['name'] for control in observed['controls']],['Hello Builder click 2'])
                 session.execute('inspect')
                 session.execute('click','Click plain label')

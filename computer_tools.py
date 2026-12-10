@@ -393,7 +393,7 @@ def _observed_action(engine, action, target, value):
         return result
     report = {'input_delivered': True}
     if action == 'set_checked':
-        report['check'] = json.loads(result)
+        report.update(json.loads(result))
     try:
         report['window_after'] = json.loads(engine.execute('inspect'))
     except (ValueError, RuntimeError, OSError) as exc:
