@@ -191,7 +191,7 @@ class ScenePipelineTests(Harness, unittest.TestCase):
             self.assertEqual(delivery['scene_delivery']['review']['issues'], {})
             paths = saved_scene_locations(tools, brief, history + [delivery])
             for record in delivery['scene_delivery']['files']:
-                self.assertIn(str(Path(root, record['name'])), paths)
+                self.assertIn(str(Path(root, record['name']).resolve()), paths)
             self.assertEqual(saved.read_bytes(), b'old edition')
             self.assertNotIn(saved.name, paths)
 

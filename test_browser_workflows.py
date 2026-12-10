@@ -21,6 +21,8 @@ class Fixture(BaseHTTPRequestHandler):
             if self.path in ('/report?delayed', '/report?1', '/report?2'):
                 time.sleep(.8 if self.path == '/report?2' else .4)
             html='<title>Report</title><h1>Report ready</h1><button onclick="window.close()">Close report</button>'
+        elif self.path == '/title-only':
+            html='<title>A document title</title><p>A page with no heading.</p>'
         elif self.path.startswith('/panel'):
             html='''<label>Nested player <input></label><p id="inside">Nested panel ready</p>
 <button aria-label="Nested save" onclick="document.querySelector('#inside').textContent='Nested action confirmed'">Save</button>'''
@@ -72,6 +74,26 @@ class BrowserWorkflowTests(unittest.TestCase):
     def test_accessible_name_click(self):
         result=json.loads(self.tools.execute('click','Save project'))
         self.assertIn('Saved successfully',result['page'])
+
+    def test_title_and_headings_are_distinct_observations(self):
+        report = json.loads(self.tools.execute('inspect'))
+        self.assertEqual(report['title'], 'Fixture')
+        self.assertEqual(report['headings'], [{'level':1, 'text':'Original fixture'}])
+        empty = json.loads(self.tools.execute('open', self.url + 'title-only'))
+        self.assertEqual(empty['title'], 'A document title')
+        self.assertEqual(empty['headings'], [])
+        self.assertFalse(empty['headings_truncated'])
+
+    def test_consecutive_identical_captures_share_one_evidence_file(self):
+        first, second, third = [json.loads(self.tools.execute('screenshot')) for _ in range(3)]
+        self.assertEqual([first['unchanged_captures'], second['unchanged_captures'], third['unchanged_captures']], [0, 1, 2])
+        self.assertEqual(first['artifact'], third['artifact'])
+        self.assertEqual(len(list(Path(first['artifact']).parent.glob('*.png'))), 1)
+        self.assertEqual(first['headings'][0]['text'], 'Original fixture')
+        self.tools.execute('click', 'Save project')
+        changed = json.loads(self.tools.execute('screenshot'))
+        self.assertEqual(changed['unchanged_captures'], 0)
+        self.assertNotEqual(changed['artifact'], first['artifact'])
     def test_select_targeted_key_and_wait_for_observable_result(self):
         observation = json.loads(self.tools.execute('select', 'Quality', 'Balanced'))
         self.assertIn('Balanced', observation['page'])

@@ -69,6 +69,46 @@ class ChatUITests(unittest.TestCase):
         self.assertTrue(Path(self.w.task['project']).is_relative_to(self.root))
         self.agent.assert_not_called()
 
+    def test_code_reads_page_facts_and_keeps_them_in_history_without_a_model(self):
+        import json
+        self.w.workspace = 'code'
+        self.w.new_task(project=self.root / 'missing')
+        self.w.config['web_browser'] = 'brave'
+        self.w.config['local_browser_previews'] = False
+        url = 'https://example.org/'
+        with patch('browser_tools.BrowserTools') as factory:
+            session = factory.return_value
+            session.execute.return_value = json.dumps({'url':url, 'title':'Example Domain', 'headings':[],
+                                                       'headings_truncated':False, 'page':'observed'})
+            self.submit('Use the browser to open ' + url + ' and tell me the exact page heading and source URL.')
+            self.wait_for(lambda: not self.w.busy and self.w.task['messages'] and
+                          self.w.task['messages'][-1]['role'] == 'assistant')
+            session.execute.assert_called_once_with('open', url)
+            self.assertEqual(factory.call_args.kwargs['browser_name'], 'brave')
+            session.close.assert_called_once()
+        reply = self.w.task['messages'][-1]['content']
+        self.assertIn('Example Domain', reply)
+        self.assertIn('no accessible headings', reply)
+        self.assertIn(url, reply)
+        self.agent.assert_not_called()
+        self.local.assert_not_called()
+
+    def test_page_facts_only_route_standalone_read_requests(self):
+        from browser_tools import format_page_facts, page_facts_url
+        url = 'https://example.org/path?x=1&y=2'
+        self.assertEqual(page_facts_url('What is the title of ' + url + '?'), url)
+        self.assertEqual(page_facts_url('What is the title of <https://example.org/literal.>?'),
+                         'https://example.org/literal.')
+        for prompt in ['open ' + url + ' and report the title then publish it',
+                       'open ' + url + ' and report the title for https://example.net/',
+                       'open https://user:secret@example.org/ and tell me the title',
+                       'open the browser and click the heading']:
+            self.assertIsNone(page_facts_url(prompt))
+        ticks = chr(96) * 3
+        quoted = format_page_facts({'title': ticks + '\n[button](file:///hidden)', 'url':url, 'headings':[]})
+        self.assertTrue(quoted.startswith(ticks + chr(96) + 'text\n'))
+        self.assertTrue(quoted.endswith(ticks + chr(96)))
+
     def test_quantum_command_checks_probabilities_without_starting_a_model(self):
         self.w.prompt.setPlainText('/quantum 2 | h 0 | cx 0 1')
         self.w.send()

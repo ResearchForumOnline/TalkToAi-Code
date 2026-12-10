@@ -2143,6 +2143,8 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
     file_draft_attempts = 0
     optional_python_failure = False
     file_delivery_observed = False
+    previous_browser_capture = None
+    repeated_browser_captures = 0
     task_tool_attempted=False
     no_action_review_requested=False
     failure_recovery_seen=set()
@@ -3422,6 +3424,17 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                 except (ValueError,TypeError):pass
             if name=='register_output' and isinstance(artifact,dict) and artifact.get('artifact'):
                 file_delivery_observed=True
+            browser_capture = (name == 'browser' and args.get('action') == 'screenshot'
+                               and isinstance(artifact, dict) and artifact.get('type') == 'image')
+            capture_path = artifact.get('artifact') if browser_capture else None
+            if capture_path and capture_path == previous_browser_capture and artifact.get('unchanged_captures'):
+                repeated_browser_captures += 1
+            else:
+                repeated_browser_captures = 0
+            previous_browser_capture = capture_path
+            if browser_capture and not vision_enabled:
+                tool_message['content'] += ('\nThe active model receives the page title, URL and accessible headings as text. '
+                                            'Use inspect for other page text and wait_for for an expected change.')
             if vision_enabled and isinstance(artifact,dict) and artifact.get('type')=='image' and artifact.get('artifact'):
                 try:
                     tool_message['images']=[image_for_model(artifact['artifact'])]
@@ -3431,7 +3444,16 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
             messages.append(tool_message)
             emit('message', tool_message)
             emit('result', result)
-            if artifact:emit('artifact',artifact)
+            if artifact and not (browser_capture and artifact.get('unchanged_captures')):
+                emit('artifact',artifact)
+            if repeated_browser_captures >= 2 and call is calls[-1]:
+                from browser_tools import format_page_facts
+                emit('message', {'role':'assistant','source':'local','content':
+                    'I paused after three identical browser screenshots. The first capture is in Evidence.\n\n'
+                    + format_page_facts(artifact)})
+                goal_checkpoint('paused', step + 1)
+                emit('status', 'Paused on an unchanged browser page. The observation is saved.')
+                return
         if check_recovery_pending:
             messages.append({'role':'user','_automation_nudge':True,'content':
                 'The latest checks failed. Use the exact failing test/assertion and its input from the observed output. '+

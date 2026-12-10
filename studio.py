@@ -2011,6 +2011,48 @@ class Studio(QMainWindow):
                 bus.publish('finished',None)
         threading.Thread(target=work,daemon=True).start()
 
+    def start_page_facts(self, text, url):
+        from activity_bar import surface_observation
+        from browser_tools import BrowserTools, format_page_facts
+        self.begin_local_run(text)
+        self.route_description = 'Browser · no model request'
+        project = Path(self.task.get('project') or STATE)
+        act = self.mode.currentText() == 'Act'
+        mode = self.config.get('web_browser_mode', 'headless') if act else 'headless'
+        browser = self.config.get('web_browser', 'auto')
+        port = self.config.get('web_browser_cdp_port', 9222)
+        previews = act and self.config.get('local_browser_previews', True)
+        cancel, emit = self.cancel, self.bus.publish
+        def work():
+            session = None
+            try:
+                emit('tool', {'name':'browser', 'args':{'action':'open', 'target':url}})
+                session = BrowserTools(project, cancel, browser_name=browser, mode=mode, cdp_port=port)
+                result = session.execute('open', url)
+                page = json.loads(result)
+                if cancel.is_set():
+                    return
+                card = surface_observation('browser', 'open', result, project)
+                if previews:
+                    card['thumbnail'] = session.local_preview()
+                facts = {key:page[key] for key in ('title','url','headings','headings_truncated') if key in page}
+                emit('surface_activity', card)
+                emit('result', json.dumps(facts, ensure_ascii=False))
+                emit('message', {'role':'assistant', 'source':'local', 'content':format_page_facts(facts)})
+                emit('status', 'Page read')
+            except InterruptedError:
+                pass
+            except Exception as exc:
+                if not cancel.is_set():
+                    emit('error', 'Could not read this page: ' + str(exc)[:300])
+            finally:
+                try:
+                    if session is not None:
+                        session.close()
+                finally:
+                    emit('finished', None)
+        threading.Thread(target=work, daemon=True).start()
+
     def start_local_request(self,text,request):
         if self.busy:return
         self.begin_local_run(text)
@@ -2151,9 +2193,15 @@ class Studio(QMainWindow):
 
     def natural_control(self,text):
         from github_connector import github_request
+        from browser_tools import page_facts_url
         normalized=text.strip().lower().rstrip('.!')
         body = request_body(text)
         from model_identity import identity_question, route_identity
+        if task_workspace(self.task) == 'code' and not self.attachments and not self.task.get('pending_question'):
+            url = page_facts_url(body)
+            if url:
+                self.start_page_facts(text, url)
+                return True
         if identity_question(body):
             route = MODEL_ROUTES[self.route.currentIndex()]
             model = ''

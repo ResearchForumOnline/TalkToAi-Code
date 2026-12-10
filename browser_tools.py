@@ -4,6 +4,7 @@ The reference workflow draws on Hermes' documented browser snapshots. Page
 selection and reading stay scoped to the user-authorized tab, as in BrowserQwen.
 """
 import json
+import hashlib
 import os
 import shutil
 import socket
@@ -157,6 +158,75 @@ def web_url(target):
     return parsed.scheme in ('http', 'https') and bool(parsed.hostname) and parsed.username is None and parsed.password is None
 
 
+_FACT_FIELD = r'(?:(?:the|its|exact|main|visible|accessible|page|document|source|final) )*(?:title|headings?|h1|url|address)'
+_FACT_FIELDS = _FACT_FIELD + r'(?: *(?:, *(?:and )?|and |& )' + _FACT_FIELD + r')*'
+_FACT_REQUEST = re.compile(
+    r'(?:(?:please|can you|could you) )*(?:(?:use (?:the|your) browser to )?'
+    r'(?:open|visit|check|inspect) SITE (?:and |then )?(?:tell me|give me|report|show me|list|get|find) '
+    + _FACT_FIELDS + r'|(?:what (?:is|are)|show me|tell me|list|get|find|report) ' + _FACT_FIELDS
+    + r' (?:of|on|for|at) SITE)[.!?]*', re.I)
+
+
+def page_facts_url(request):
+    """Match a standalone request to read document metadata from one named URL."""
+    if not isinstance(request, str) or len(request) > 3500:
+        return None
+    text = ' '.join(request.split())
+    urls = list(re.finditer(r'https?://[^\s<>"\x60]+', text, re.I))
+    if len(urls) != 1:
+        return None
+    site = urls[0]
+    before, url, after = text[:site.start()], site.group(), text[site.end():]
+    if before.endswith('<') and after.startswith('>'):
+        before, after = before[:-1], after[1:]
+    elif not after and url.endswith(('.', '?')):
+        url = url[:-1]
+    if not _FACT_REQUEST.fullmatch(before + 'SITE' + after):
+        return None
+    try:
+        return url if web_url(url) else None
+    except ValueError:
+        return None
+
+
+def _heading_outline(raw, visible_lines):
+    headings = []
+    bounded = raw[:160000]
+    for line in bounded.splitlines():
+        if not (node := _ACCESSIBLE_NODE.fullmatch(line)) or node['role'] != 'heading':
+            continue
+        if len(headings) == 12:
+            return {'headings': headings, 'headings_truncated': True}
+        try:
+            name = json.loads(node['name']) if node['name'] else ''
+        except ValueError:
+            name = ''
+        if not name:
+            scalar = node['rest'].partition(':')[2].strip()
+            name = scalar if scalar in visible_lines else ''
+        level = re.search(r'\[level=([1-9][0-9]?)\]', node['rest'])
+        headings.append({'level': int(level[1]) if level else None, 'text': name[:320]})
+    return {'headings': headings, 'headings_truncated': len(bounded) != len(raw)}
+
+
+def format_page_facts(observation):
+    """Quote untrusted website text inside one literal Markdown block."""
+    lines = ['Title: ' + (observation.get('title') or '(untitled)')[:500]]
+    for item in observation.get('headings', []):
+        label = f"H{item['level']}" if item.get('level') else 'Heading'
+        lines.append(label + ': ' + (item['text'] or '(unnamed heading)'))
+    if observation.get('headings_truncated'):
+        lines.append('Only part of the document outline was inspected.')
+    elif 'headings' not in observation:
+        lines.append('The document outline was unavailable.')
+    elif not observation['headings']:
+        lines.append('The page exposed no accessible headings.')
+    lines.append('Source: ' + observation['url'])
+    content = '\n'.join(lines)
+    fence = '`' * max(3, 1 + max((len(m[0]) for m in re.finditer(r'`+', content)), default=0))
+    return fence + 'text\n' + content + '\n' + fence
+
+
 def search_order(preferred):
     order = ('duckduckgo', 'bing', 'google', 'brave')
     if preferred == 'auto':
@@ -181,6 +251,8 @@ class BrowserTools:
         self.active_browser='';self.active_search='';self.search_attempts=[]
         self.tab_ids={}
         self.tab_count=0
+        self.last_capture = None
+        self.unchanged_captures = 0
 
     def _pages(self):
         return [page for page in self.context.pages if not page.is_closed()
@@ -322,11 +394,13 @@ class BrowserTools:
             if page.is_closed():
                 break
             if url==page.url and self.page_generations.get(page, 0)==epoch:
-                snapshot, references = _tree_for_model(raw, 's'+uuid.uuid4().hex[:8], set(visible.splitlines()))
-                return self._record_observation(page,url,title,snapshot,references,visible,links)
+                visible_lines = set(visible.splitlines())
+                snapshot, references = _tree_for_model(raw, 's'+uuid.uuid4().hex[:8], visible_lines)
+                return self._record_observation(page,url,title,snapshot,references,visible,links,
+                                                _heading_outline(raw, visible_lines))
         raise ValueError('Page contents changed while they were being inspected. Inspect the current page again.')
 
-    def _record_observation(self,page,url,title,snapshot,references,visible,links):
+    def _record_observation(self,page,url,title,snapshot,references,visible,links,outline):
         self.observed_page=page;self.observed_url=url;self.observed_refs=references
         if visible:
             snapshot += '\n\nVisible page text\n' + visible
@@ -336,7 +410,7 @@ class BrowserTools:
             'page':snapshot,'target_hint':'Use a [ref=...] ID from this observation or a unique exact control name. Re-inspect after changes.',
             'tabs':self._tabs(current_only=self.mode=='attach'),
             'search_engine':self.active_search,'search_attempts':self.search_attempts,
-            'links':links,'errors':errors,
+            'links':links,'errors':errors,**outline,
         })
 
     def execute(self, action, target='', value=''):
@@ -353,6 +427,9 @@ class BrowserTools:
 
     def _execute(self, action, target, value):
         if self.cancel.is_set():raise InterruptedError('Task stopped.')
+        if action != 'screenshot':
+            self.last_capture = None
+            self.unchanged_captures = 0
         if action not in _ACTIONS:
             raise ValueError('Use search, open, tabs, switch, new_tab, inspect, click, fill, select, press, upload_package, wait_for, back, reload or screenshot.')
         if (action=='open' or (action=='new_tab' and target)) and not web_url(target):
@@ -422,11 +499,32 @@ class BrowserTools:
         elif action=='back':self.page.go_back(wait_until='domcontentloaded',timeout=15000)
         elif action=='reload':self.page.reload(wait_until='domcontentloaded',timeout=15000)
         elif action=='screenshot':
+            from playwright.sync_api import Error as PlaywrightError
+            page = self.page
+            url, epoch = page.url, self.page_generations.get(page, 0)
+            title = page.title()
+            screenshot = page.screenshot()
+            try:
+                outline = _heading_outline(page.aria_snapshot(mode='ai', timeout=4000),
+                                           set(self._read_visible_text(page).splitlines()))
+            except PlaywrightError:
+                outline = {}
+            if self.cancel.is_set():
+                raise InterruptedError('Task stopped.')
+            if page.is_closed() or page.url != url or self.page_generations.get(page, 0) != epoch:
+                raise ValueError('The page navigated during capture. Inspect the current page again.')
+            fingerprint = (page, url, title, hashlib.sha256(screenshot).digest(), outline)
             folder=self.project/'.talktoai-code/screenshots';folder.mkdir(parents=True,exist_ok=True)
-            path=folder/('browser-'+uuid.uuid4().hex+'.png')
-            self.page.screenshot(path=str(path))
-            return json.dumps({'artifact':str(path),'type':'image','url':self.page.url,
-                               'browser':self.active_browser,'title':self.page.title()})
+            if self.last_capture and self.last_capture[0] == fingerprint and self.last_capture[1].is_file():
+                path = self.last_capture[1]
+                self.unchanged_captures += 1
+            else:
+                path=folder/('browser-'+uuid.uuid4().hex+'.png')
+                path.write_bytes(screenshot)
+                self.last_capture = (fingerprint, path)
+                self.unchanged_captures = 0
+            return json.dumps({'artifact':str(path),'type':'image','url':url,'browser':self.active_browser,
+                               'title':title,'unchanged_captures':self.unchanged_captures,**outline})
         if self.cancel.is_set():raise InterruptedError('Task stopped.')
         if self.page.is_closed():
             self.observed_page=None
@@ -673,3 +771,5 @@ class BrowserTools:
         self.runtime=None;self.browser=None;self.page=None;self.context=None;self.observed_page=None
         self.observed_refs.clear();self.page_generations.clear();self.page_errors.clear()
         self.tab_ids.clear()
+        self.last_capture = None
+        self.unchanged_captures = 0

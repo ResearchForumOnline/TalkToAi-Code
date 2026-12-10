@@ -1,5 +1,6 @@
 """Model capability must govern coordinate control, even with Desktop access."""
 
+import json
 import os
 import tempfile
 import threading
@@ -10,6 +11,34 @@ import agent_core as core
 
 
 class ComputerRouteTests(unittest.TestCase):
+    def test_agent_pauses_on_three_identical_browser_captures_with_observed_facts(self):
+        events, captures = [], []
+        original = core.ProjectTools.execute
+        def execute(tools, name, args):
+            if name != 'browser' or args.get('action') != 'screenshot':
+                return original(tools, name, args)
+            captures.append(args)
+            return json.dumps({'type':'image', 'artifact':str(tools.root / 'fixture.png'),
+                               'title':'Fixture title', 'url':'https://example.org/', 'headings':[],
+                               'unchanged_captures':len(captures)-1})
+        def stream(url, payload, cancel):
+            self.assertLess(len(captures), 3)
+            yield {'message':{'content':'', 'tool_calls':[{'id':'capture-' + str(len(captures)),
+                    'function':{'name':'browser','arguments':{'action':'screenshot'}}}]},
+                   'done':True,'eval_count':1,'eval_duration':1000000000}
+        with tempfile.TemporaryDirectory() as project, patch.object(core, 'stream_chat', side_effect=stream), \
+             patch.object(core.ProjectTools, 'execute', execute), patch.object(core, 'model_supports_vision', return_value=False), \
+             patch.object(core, 'AUTO_CONTEXT', False), patch.object(core, 'ACTIVE_PROVIDER', None):
+            core.run_agent('fixture', 'fixture', [{'role':'user','content':'Use the browser to inspect the visual result.'}],
+                           project, True, threading.Event(), lambda kind,value: events.append((kind,value)),
+                           rounds=5, performance={'num_ctx':32768})
+        self.assertEqual(len(captures), 3)
+        self.assertEqual(sum(kind == 'artifact' for kind, _ in events), 1)
+        answers = [m['content'] for kind,m in events if kind == 'message' and m.get('source') == 'local']
+        self.assertIn('Fixture title', answers[-1])
+        self.assertIn('no accessible headings', answers[-1])
+        self.assertIn(('status','Paused on an unchanged browser page. The observation is saved.'), events)
+
     @unittest.skipUnless(os.name == 'nt', 'Windows-only PC Pilot coordinate input')
     def test_text_model_point_click_is_blocked_before_computer_session_starts(self):
         with tempfile.TemporaryDirectory() as project:
