@@ -52,9 +52,9 @@ class Qwen4ReviewTests(unittest.TestCase):
                 finally:
                     locked = False
         save_receipt = native._save_receipt
-        def record_receipt(root, cancel):
+        def record_receipt(root, cancel, model):
             self.assertTrue(locked, 'Publish the receipt inside the transaction that verified both shards')
-            save_receipt(root, cancel)
+            save_receipt(root, cancel, model)
         self.enterContext(patch('model_library.storage_lock', transaction))
         receipt = self.enterContext(patch.object(native, '_save_receipt', side_effect=record_receipt))
 
@@ -258,14 +258,14 @@ class Qwen4ReviewTests(unittest.TestCase):
                     dialog.exports.setCurrentRow(0)
                     selected = dialog.exports.currentItem().data(model_ui.Qt.UserRole)
                     path = self.root / selected.relative
-                    runner.stop_for_library.side_effect = lambda folder: self.assertTrue(path.is_file())
+                    runner.stop_for_library.side_effect = lambda folder, model: self.assertTrue(path.is_file())
                     with patch.object(QMessageBox,'exec',return_value=QMessageBox.Cancel):
                         dialog.remove_saved.click()
                     runner.stop_for_library.assert_not_called()
                     with patch.object(QMessageBox,'exec',return_value=QMessageBox.Yes):
                         dialog.remove_saved.click()
                         worker.call_args.kwargs['target']()
-                    runner.stop_for_library.assert_called_once_with(self.root)
+                    runner.stop_for_library.assert_called_once_with(self.root, native.QWEN4_MODEL)
                     runner.reset_mock()
                     self.assertFalse(path.exists())
                     self.assertEqual(dialog.exports.count(), remaining-1)

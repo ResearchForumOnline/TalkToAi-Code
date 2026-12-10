@@ -4,7 +4,7 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.11.16.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.12.0.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
 
 **Talk to your current Chat or Code project.** Select **Voice mode**, speak and pause. The reply plays aloud and the microphone opens for your next turn. **Interrupt** gives you the floor. With headphones, enable **Interrupt by speaking** in Call options.
 
@@ -16,9 +16,11 @@
 
 Open **Call options → Set up local voice and microphone models** for English live captions, Whisper recognition and Kokoro voices. Zero offers three British male voices: Fable, George and Lewis. Natural prefers Fable when installed. With hands-free interruption enabled, say "Stop Zero", pause for the microphone, then ask your next question. You can also use the Interrupt button. AI Person Auto can use an installed Qwen3.5 9B or Qwen3 8B on an 8 GB GPU. You can choose **Natural** or **Fast** yourself. Under **Video options**, you can import a performance or install MuseTalk for speech-generated mouth movement on a compatible NVIDIA GPU. The included videos and speech animation work on CPU.
 
+Generated media shows its rendering checkpoint below the preview, with workflow and seed details on hover. In Quantum Zero, **Advanced → Show live backend status** retrieves public IonQ telemetry.
+
 For images and video, open **Models → Media**, choose your drive and select **Set up recommended models**.
 
-To work with GitHub, ask “Check this repo https://github.com/owner/repo” or replace “Check” with “Build” or “Improve” to open a local Code project. Open **More → GitHub connection** for private repositories or to list your repositories. A fine-grained token with repository Contents read access works for importing the repositories you select. Use your regular Git sign-in for remote Git operations.
+To work with GitHub, ask “Check this repo https://github.com/owner/repo” or replace “Check” with “Build” or “Improve” to open a local Code project. Open **Settings → Connections → GitHub connection** to sign in or paste a fine-grained token. Ask “Show open issues” or “What is the latest release?” after naming a repository. A fine-grained token with repository Contents read access works for importing the repositories you select. Use your regular Git sign-in for remote Git operations.
 
 Use **New session in folder…** to work on a different drive. **Memory** shows where the conversation, project and models are stored. You can pin a goal for that session, change the folder for future GGUF downloads and see which earlier user messages were recalled when a long conversation filled the model’s context.
 
@@ -38,7 +40,7 @@ Use **New session in folder…** to work on a different drive. **Memory** shows 
 
 For local answers, install [Ollama](https://ollama.com/download) if you do not have it. TalkToAi reuses installed models and can set up Ollama on Windows. Choose **Models → Recommended → Install OpenZero 1.7B** to get started with about 1.1 GB of weights. If Qwen3.6 35B A3B already appears under **Installed Ollama**, select it without downloading again.
 
-**Local large uses Qwen4 35B A3B.** In **Models → Recommended**, choose Qwen4 to install a compatible llama.cpp runtime and both verified Unsloth UD-IQ3_S model files on your chosen drive. The weights total 29.8 GB. You can use Qwen4 for Chat, Code and AI Person. OpenZero 1.7B is the small default. Qwen3.6 and Ternary Bonsai 2.5 27B Q2_0 remain available through Ollama. [Qwen4 model files](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
+**Local large defaults to Qwen4 TALKTOAICODE Research.** In **Models → Recommended**, choose the [Research Edition](https://huggingface.co/shafire/Qwen4-35B-A3B-TALKTOAICODE-Research-GGUF) (31.3 GB, merged fine-tune) or the [Runtime Edition](https://huggingface.co/shafire/Qwen4-35B-A3B-Uncensored-TALKTOAICODE) (31.1 GB, custom chat template). The app verifies the published GGUF and prepares llama.cpp on the selected drive. Both need substantial memory. Qwen3.6 35B remains a one-click Ollama option. Smaller machines can start with OpenZero 1.7B.
 
 ## Start with an example
 
@@ -51,7 +53,7 @@ For local answers, install [Ollama](https://ollama.com/download) if you do not h
 | **Compare options** | Ask “Find a 2 TB SSD under £100 and compare delivery and returns.” Auto selects Shopping to check public seller pages and bring back links. |
 | **Talk and listen** | Use **Record** to dictate a draft and **Read aloud** to hear the last reply in Chat or Code. Choose a Piper voice and a Whisper speech model under **More → Local voice settings**. [Local voice and media setup](docs/LOCAL-VOICE-AND-MEDIA.md) |
 | **Check a project with multiple agents** | In Code, say “Use three agents to review the implementation, tests and README.” Agent Zero gathers separate read-only reports and brings the findings back into the task. |
-| **Work in a browser or Windows app** | In Code, ask “Open my Brave browser and find the Privacy settings.” Inspect and control supported windows using Windows PC Pilot or an available browser session. |
+| **Work in a browser or Windows app** | In Code, ask “Open my Brave browser and find the Privacy settings.” Watch the activity card for the selected browser or window and the result of each action. Local browser previews mask form fields. Windows PC Pilot refreshes the available controls after each input. |
 | **Follow a long task** | In Code, choose **Keep going** and **Until done**. Ask "show my to-do list" to see progress while the job runs. |
 | **Create a scene offline** | Ask "Make a 3D winter scene offline." Open the result in Evidence. Ask "Show it in my browser" for a local preview. |
 | **Build a game or scene** | Open a Godot or Unity project, import a Kenney pack under **Game assets**, or ask Agent Zero to run a Blender script from the project. |

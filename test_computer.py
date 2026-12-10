@@ -6,7 +6,7 @@ import threading
 from types import ModuleType
 import unittest
 from unittest.mock import MagicMock, patch
-from computer_tools import ComputerTools
+from computer_tools import ComputerTools, _observed_action
 
 
 class ComputerTests(unittest.TestCase):
@@ -44,6 +44,17 @@ class ComputerTests(unittest.TestCase):
         controls=json.loads(result)['controls']
         self.control_id=controls[0]['id'] if controls else None
         return result
+
+    def test_worker_reports_new_window_state_after_a_single_input(self):
+        self.inspect()
+        old = self.control_id
+        report = json.loads(_observed_action(self.engine, 'fill', old, 'Builder'))
+        self.control.set_edit_text.assert_called_once_with('Builder')
+        self.assertTrue(report['input_delivered'])
+        self.assertEqual(report['window_after']['title'], 'Fixture')
+        self.assertNotEqual(report['window_after']['controls'][0]['id'], old)
+        with self.assertRaises(ValueError):
+            self.engine.execute('click', old)
 
     def test_inspect_then_fill_requires_reobservation(self):
         result=json.loads(self.inspect())

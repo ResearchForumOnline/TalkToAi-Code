@@ -81,9 +81,14 @@ def _conversation_payload(model, history, performance, *, url=None, focus=None, 
     capacity = max(2048, int(performance.get('num_ctx', 8192)))
     profile = effort_from(performance)
     output_tokens = min(profile.chat_tokens, capacity // 2)
+    system_prompt += f"\nTalkToAi routed this request to model ID {model}. Use this runtime identity when asked."
     guidance = focus_guidance(focus)
     if guidance:
         system_prompt += '\n' + guidance
+    telemetry = history[-1].get('_ionq_telemetry') if history else None
+    if telemetry:
+        system_prompt += ("\nOptional IonQ backend status, for relevant questions only. No quantum job ran for this turn. "
+                          "Do not infer improved model performance from device status.\n" + telemetry[:4500])
     evidence = history[-1].get('_chat_web') if history else None
     if evidence:
         attribution = ('Name the sources naturally without saying or spelling their URLs. The app displays the links.'

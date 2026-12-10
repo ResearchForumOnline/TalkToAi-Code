@@ -50,6 +50,25 @@ class ChatUITests(unittest.TestCase):
         self.stack.callback(close)
         return window
 
+    def test_identity_in_chat_quantum_and_code_with_missing_folder(self):
+        missing = self.root / 'deleted-project'
+        for workspace in ('chat', 'quantum', 'code'):
+            with self.subTest(workspace=workspace):
+                self.w.workspace = workspace
+                self.w.new_task(project=missing)
+                self.w.route.setCurrentIndex(studio.MODEL_ROUTES.index('local_large'))
+                self.w.prompt.setPlainText('Sir what LLM are you?')
+                self.w.send()
+                self.wait_for(lambda: not self.w.busy)
+                answer = self.w.task['messages'][-1]['content']
+                self.assertIn('talktoaicode-qwen4-research', answer)
+                self.assertIn('Quantum Zero' if workspace == 'quantum' else 'Agent Zero', answer)
+                self.assertFalse(missing.exists())
+        self.w.new_task()
+        self.assertTrue(Path(self.w.task['project']).is_dir())
+        self.assertTrue(Path(self.w.task['project']).is_relative_to(self.root))
+        self.agent.assert_not_called()
+
     def test_quantum_command_checks_probabilities_without_starting_a_model(self):
         self.w.prompt.setPlainText('/quantum 2 | h 0 | cx 0 1')
         self.w.send()

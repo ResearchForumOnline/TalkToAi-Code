@@ -9,7 +9,7 @@ import urllib.request
 import urllib.error
 from pathlib import Path
 from urllib.parse import urlsplit
-from model_library import QWEN4_MODEL
+from model_library import NATIVE_QWEN_MODELS, QWEN4_MODEL
 
 
 PROVIDER_KEY_HOSTS = {
@@ -339,7 +339,7 @@ def configure_request(profile, request, options):
         if effort:
             request['reasoning_effort'] = effort
         # Leave sampling defaults alone: some reasoning models reject temperature.
-    elif profile.engine == 'llama.cpp' and profile.model == QWEN4_MODEL and urlsplit(profile.base_url).hostname == '127.0.0.1':
+    elif profile.engine == 'llama.cpp' and profile.model in NATIVE_QWEN_MODELS and urlsplit(profile.base_url).hostname == '127.0.0.1':
         # This GGUF's embedded template rejects "medium". Its four effort
         # strings differ from the levels offered by other compatible servers.
         aliases = {'minimal':'low', 'medium':'low', 'max':'xhigh'}

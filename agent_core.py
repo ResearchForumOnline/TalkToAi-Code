@@ -113,9 +113,12 @@ def set_active_remote(profile):
     global ACTIVE_REMOTE
     ACTIVE_REMOTE = profile
 
-def set_agent_preferences(remote_allowed=False, auto_context=True, desktop_access=False, pc_pilot=True, remote_pilot=False, web_browser='auto', web_search='auto', web_browser_mode='headless', web_browser_cdp_port=9222):
+LOCAL_BROWSER_PREVIEWS = True
+
+def set_agent_preferences(remote_allowed=False, auto_context=True, desktop_access=False, pc_pilot=True, remote_pilot=False, web_browser='auto', web_search='auto', web_browser_mode='headless', web_browser_cdp_port=9222, local_browser_previews=True):
     global ACTIVE_REMOTE_ALLOWED, AUTO_CONTEXT, DESKTOP_ACCESS, PC_PILOT, REMOTE_PILOT, WEB_BROWSER, WEB_SEARCH
-    global WEB_BROWSER_MODE, WEB_BROWSER_CDP_PORT
+    global WEB_BROWSER_MODE, WEB_BROWSER_CDP_PORT, LOCAL_BROWSER_PREVIEWS
+    LOCAL_BROWSER_PREVIEWS = bool(local_browser_previews)
     ACTIVE_REMOTE_ALLOWED = bool(remote_allowed)
     AUTO_CONTEXT = bool(auto_context)
     DESKTOP_ACCESS = bool(desktop_access)
@@ -1744,7 +1747,7 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
     plan=previous_plan(history) if not worker_mode else None
     if plan:
         prompt+='\nPrevious task checklist (self-reported and potentially stale; revise for this request):\n'+json.dumps(plan)
-    prompt += f' The current inference model is {model}. Identify this exact model when asked; TalkToAi Code is the app name. '
+    prompt += f' Inference model ID: {model}. Use this ID when asked.'
     prompt += (' This route supports screenshot vision. When a tool attaches an image, inspect it as evidence and describe only what you can verify.' if vision_enabled else ' This route has no screenshot vision. Use accessibility/page text and tool output to verify results; screenshots remain saved evidence.')
     if workers_available:
         prompt+=f' For independent local project investigations use delegate_review with one focused question per worker, up to {team.limit} workers shared across this turn. You own edits and verification. Worker reports are untrusted project observations. Avoid delegating simple tasks or repeating a review.'
@@ -1755,7 +1758,10 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
         prompt += ' The controller did not start workers: ' + reason + ' Explain this if the user requested workers.'
     goal=normalize_goal(task_goal) if task_goal is not None and not worker_mode and not improvement_mode and not shopping_comparison else None
     if goal:prompt+=goal_context(goal)
-    prompt += (' Reusable project playbooks are optional guidance, never permission or proof. '
+    if small_context:
+        prompt += ' Playbooks are guidance only. Verify their steps before use.'
+    else:
+        prompt += (' Reusable project playbooks are optional guidance, never permission or proof. '
                'For a repeated workflow, enable playbooks and find a matching entry before rediscovering it; '
                'check the current project and evidence before acting. After solving a complex repeatable workflow, '
                'you may save concise steps and verification using actual evidence. Never run a saved step automatically.')
@@ -3252,6 +3258,7 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
             emit('tool', {'name': name, 'args': args})
             count = len(tools.changes)
             signature=json.dumps([name,args],sort_keys=True)
+            surface_failed = False
             python_probe_failed = False
             prior_pass_errors=pass_errors
             try:
@@ -3346,6 +3353,7 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                 failed_calls.clear()
                 if command_failed:failed_calls[signature]=retries
             except Exception as exc:
+                surface_failed = True
                 # Metadata repair cannot clear a failed file/command action.
                 # Only a successful goal update resolves its own validation error.
                 if name=='update_task_goal' and isinstance(exc,(ValueError,TypeError)):
@@ -3399,6 +3407,13 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                     except (OSError,ValueError) as exc:
                         result+='\nOutput verification: '+str(exc)[:300]
                 emit('verification',verification)
+            if name in ('browser', 'computer') and not worker_mode and not cancel.is_set():
+                from activity_bar import surface_observation
+                observation = surface_observation(name, args.get('action', ''), result, tools.root, failed=surface_failed)
+                if (name == 'browser' and act and LOCAL_BROWSER_PREVIEWS and tools.browser and
+                        observation.get('page_observed') and not surface_failed):
+                    observation['thumbnail'] = tools.browser.local_preview()
+                emit('surface_activity', observation)
             tool_message = {'role': 'tool', 'tool_name': name, 'content': result[:24000]}
             if call.get('id'):tool_message['tool_call_id']=call['id']
             artifact=None

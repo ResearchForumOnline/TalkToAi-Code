@@ -33,7 +33,7 @@ from routing import choose_route, ensure_local_model, ensure_local_runtime, matc
 from model_library import DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL, DownloadCancelled, ollama_store
 from inkling_models import INKLING_PRESETS, prepared_path
 from inkling_runtime import INKLING_CONTEXT, INKLING_MODEL, InklingRuntime, supported as inkling_supported
-from qwen4_runtime import QWEN4_CONTEXT, QWEN4_LABEL, QWEN4_MODEL, Qwen4Runtime, installed_weights as qwen4_weights
+from qwen4_runtime import EDITIONS, NATIVE_QWEN_MODELS, QWEN4_RESEARCH_MODEL, edition, QWEN4_CONTEXT, QWEN4_LABEL, QWEN4_MODEL, Qwen4Runtime, installed_weights as qwen4_weights
 from ollama_retention import DEFAULT_KEEP_ALIVE, KEEP_ALIVE_CHOICES, local_port, normalize_keep_alive
 from ssh_tools import SSHProfile, SSHSession, load_profiles, save_profiles, validate_alias
 from providers import (ProviderProfile, forget_session_api_key, store_api_key,
@@ -77,7 +77,7 @@ from evidence_graph import EXAMPLE as EVIDENCE_EXAMPLE, evidence_reply
 
 def local_model_name(model):
     names={DEFAULT_LOCAL_MODEL.casefold():'OpenZero 1.7B', QWEN_LOCAL_MODEL.casefold():'Qwen3.6 35B A3B',
-           QWEN4_MODEL:QWEN4_LABEL}
+           QWEN4_MODEL:QWEN4_LABEL, **{key: item[0] for key, item in EDITIONS.items()}}
     return names.get(str(model).casefold(),model)
 
 
@@ -254,7 +254,7 @@ class Studio(QMainWindow):
         self.config = {
             'project': str(Path.home() if os.name != 'nt' else (Path.home() / 'Documents' if STORE_PACKAGE and (Path.home() / 'Documents').is_dir() else Path.home() if STORE_PACKAGE else HOME.parent)),
             'local_model': DEFAULT_LOCAL_MODEL,
-            'local_large_model': QWEN4_MODEL,
+            'local_large_model': QWEN4_RESEARCH_MODEL,
             'inkling_model': '',
             'inkling_acceleration': 'auto',
             'server_model': 'qwen3-coder:30b',
@@ -297,6 +297,11 @@ class Studio(QMainWindow):
             if self.config.get('local_large_model') == QWEN_LOCAL_MODEL and self.config.get('preferred_route') != 'local_large':
                 self.config['local_large_model'] = QWEN4_MODEL
             self.config['qwen4_catalog_seen'] = True
+        if not self.config.get('research_catalog_seen'):
+            if (self.config.get('local_large_model') in (QWEN_LOCAL_MODEL, QWEN4_MODEL)
+                    and self.config.get('preferred_route') != 'local_large'):
+                self.config['local_large_model'] = QWEN4_RESEARCH_MODEL
+            self.config['research_catalog_seen'] = True
         self.preferences_manager=AppPreferenceManager(self.config,self.persist_agent_preferences,
             STATE/'app-preference-audit.jsonl')
         self.specialists = saved_specialists(self.config.get('custom_specialists'))
@@ -487,6 +492,13 @@ class Studio(QMainWindow):
         self.quantum_actions.setToolTip('Evidence comparison and optional circuit simulations')
         advanced = QMenu(self.quantum_actions)
         advanced.addAction('Evidence check', lambda: self.fill_chat_draft(EVIDENCE_EXAMPLE))
+        advanced.addSection('IonQ Quantum Cloud')
+        advanced.addAction('Show live backend status', lambda: self.start_ionq('/ionq status') if not self.busy else None)
+        telemetry = advanced.addAction('Include backend telemetry in Quantum chats')
+        telemetry.setCheckable(True)
+        telemetry.setChecked(self.config.get('ionq_chat_telemetry') is True)
+        telemetry.toggled.connect(self.set_ionq_telemetry)
+        advanced.addAction('Connect IonQ job key…', self.ionq_connection)
         advanced.addSection('Circuit simulations')
         for label, draft in (
                 ('Bell check', '/quantum bell | expect 00=1/2 11=1/2'),
@@ -527,7 +539,18 @@ class Studio(QMainWindow):
         self.media_card.setStyleSheet('QFrame#mediaCard {background:#172b35;border:1px solid #3d6971;border-radius:10px;}')
         media_row=QHBoxLayout(self.media_card);media_row.setContentsMargins(10,8,10,8)
         self.media_preview=QLabel();self.media_preview.setAccessibleName('Generated image preview');media_row.addWidget(self.media_preview)
-        self.media_title=QLabel();self.media_title.setTextFormat(Qt.PlainText);media_row.addWidget(self.media_title,1)
+        media_text = QVBoxLayout()
+        self.media_title = QLabel()
+        self.media_title.setTextFormat(Qt.PlainText)
+        media_text.addWidget(self.media_title)
+        self.media_credit = QLabel()
+        self.media_credit.setTextFormat(Qt.PlainText)
+        self.media_credit.setObjectName('muted')
+        self.media_credit.setWordWrap(True)
+        self.media_credit.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.media_credit.setAccessibleName('Media model and provenance')
+        media_text.addWidget(self.media_credit)
+        media_row.addLayout(media_text, 1)
         self.media_open=self.button('Open media',self.open_generated_media,media_row)
         self.media_card.hide();chat.addWidget(self.media_card)
         self.chat_welcome=QWidget();welcome=QVBoxLayout(self.chat_welcome)
@@ -1308,6 +1331,13 @@ class Studio(QMainWindow):
         if self.busy: return
         self.task_search.clear();self.task_view.setCurrentIndex(0)
         folder = project or (self.task['project'] if self.task else self.config['project'])
+        if project is None and not Path(folder).is_dir():
+            folder = STATE / 'projects' / ('task-' + uuid.uuid4().hex[:12])
+            try:
+                folder.mkdir(parents=True, exist_ok=False)
+            except OSError as exc:
+                self.error(f'Could not create a local workspace: {exc}')
+                return
         kind = 'code' if self.workspace == 'code' else 'chat'
         task={'id':uuid.uuid4().hex,'title':'New chat' if kind=='chat' else 'New task','project':str(folder),'messages':[],'changes':[],'pinned':False,'archived':False,'kind':kind,'keep_going':bool(self.config.get('keep_going',True))}
         if self.workspace == 'quantum':
@@ -1396,8 +1426,9 @@ class Studio(QMainWindow):
             self.voice.stop('')
         if self.person is None:
             self.person = PersonPage(STATE, self, motion=self.config.get('zero_avatar_motion', True) is not False,
-                                     native_profile=lambda cancel,notify:self.qwen4_profile(cancel,notify),
-                                     native_ready=lambda:bool(installed_weights(self._qwen4_folder())),
+                                     native_profile=lambda cancel,notify,model=QWEN4_MODEL:self.qwen4_profile(cancel,notify,model),
+                                     native_ready=lambda model=QWEN4_MODEL:bool(installed_weights(self._qwen4_folder(model), model)),
+                                     native_default=self.config.get('local_large_model', QWEN4_RESEARCH_MODEL),
                                      native_release=self._release_person_qwen4, create_in_studio=self.create_from_person,
                                      web_settings=lambda:dict(browser_name=self.config.get('web_browser', 'auto'),
                                                               search_engine=self.config.get('web_search', 'auto')))
@@ -1845,6 +1876,11 @@ class Studio(QMainWindow):
         if type(seconds) in (int, float) and seconds > 0:
             detail.append(f'{seconds:g} s')
         self.media_title.setText(' · '.join(detail))
+        from media_provenance import provenance_caption
+        caption, provenance = provenance_caption(record, path)
+        self.media_credit.setText(caption)
+        self.media_credit.setToolTip(provenance)
+        self.media_credit.setAccessibleDescription(provenance)
         self.media_open.setText('Play video' if kind=='video' else 'Open image')
         if kind=='image':
             reader=QImageReader(str(path))
@@ -1949,7 +1985,8 @@ class Studio(QMainWindow):
         self.status.setText('Finding the local media generator…')
         cancel=self.cancel
         bus=self.bus
-        directory = Path(self.task['project']).resolve() / 'media' / 'generated'
+        project = Path(self.task['project'])
+        directory = (project.resolve() if project.is_dir() else STATE) / 'media' / 'generated'
         def work():
             try:
                 result=generate_media(kind,prompt,STATE,cancel,bus.publish,output_dir=directory)
@@ -2116,7 +2153,34 @@ class Studio(QMainWindow):
         from github_connector import github_request
         normalized=text.strip().lower().rstrip('.!')
         body = request_body(text)
-        if requested := github_request(body):
+        from model_identity import identity_question, route_identity
+        if identity_question(body):
+            route = MODEL_ROUTES[self.route.currentIndex()]
+            model = ''
+            last = self.task.get('model_route') or {}
+            if route == 'provider':
+                profile = self.active_provider()
+                if profile:
+                    model = profile.model
+            elif route == 'auto':
+                model = last.get('model', '')
+            else:
+                model = self.config.get({'local':'local_model', 'local_large':'local_large_model',
+                                         'server':'server_model', 'inkling':'inkling_model'}.get(route, ''), '')
+            agent = 'Quantum Zero' if task_workspace(self.task) == 'quantum' else 'Agent Zero'
+            reply = route_identity(agent, model, last.get('route', route) if route == 'auto' else route,
+                                   previous=route == 'auto')
+            if not model and route != 'auto':
+                reply = f'I’m {agent}. No model is configured for the selected {route} route.'
+            self.begin_local_run(text)
+            self.bus.event.emit('app_reply', reply)
+            self.bus.event.emit('finished', None)
+            return True
+        if task_workspace(self.task) == 'quantum' and (
+                body.lower().startswith('/ionq') or re.fullmatch(r'(?:show |check |get )?(?:live )?ionq (?:backend |hardware )?(?:status|telemetry)[.!?]*',body,re.I)):
+            self.start_ionq(text)
+            return True
+        if requested := github_request(body, self.task.get('github_url', '')):
             self.start_github_request(text, *requested)
             return True
         if (re.match(r'^(?:so )?(?:do i need|what (?:model|llm)|which (?:model|llm)|how do i (?:install|set up))\b', body, re.I)
@@ -2485,7 +2549,13 @@ class Studio(QMainWindow):
             return
         web_query = chat_web_query(text, attached=has_current_attachments,
                                    document_history=doc_history) if is_chat and not answering_task else None
-        conversation=is_chat and not answering_task and (retry or bool(web_query) or not chat_requests_tools(text,attached=bool(self.attachments),followup=followup,focus=resolved_focus))
+        ionq_context = task_workspace(self.task) == 'quantum' and self.config.get('ionq_chat_telemetry') is True
+        missing_project = not Path(self.task['project']).is_dir()
+        general_code_question = bool(re.match(r'^(?:how (?:can|do|does|would)|what (?:is|are)|explain|teach me)\b',
+                                               request_body(text), re.I)
+                                     and not re.search(r'\b(?:this|my|our|current|the selected) (?:code|repo|project|file|folder|function)\b',
+                                                       text, re.I) and not self.current_task_goal())
+        conversation=(is_chat or missing_project or general_code_question) and not answering_task and (retry or bool(web_query) or not chat_requests_tools(text,attached=bool(self.attachments),followup=followup,focus=resolved_focus))
         from scene_outputs import local_design, requests_local_generator
         scene_brief = ''
         if (not self.attachments and not retry and not answering_task and self.mode.currentText() == 'Act'):
@@ -2509,13 +2579,16 @@ class Studio(QMainWindow):
             self.status.setText('Set up Inkling in Models and setup. Your draft is kept.')
             self.models_dialog()
             if MODEL_ROUTES[self.route.currentIndex()] == 'inkling' and not self._inkling_weights():return
-        if self._qwen4_selected(MODEL_ROUTES[self.route.currentIndex()]) and not qwen4_weights(self._qwen4_folder()):
+        if self._qwen4_selected(MODEL_ROUTES[self.route.currentIndex()]) and not qwen4_weights(self._qwen4_folder(), self.config.get('local_large_model', QWEN4_MODEL)):
             self.status.setText('Install Qwen4 in Models and setup. Your draft is kept.')
             self.models_dialog()
-            if self._qwen4_selected(MODEL_ROUTES[self.route.currentIndex()]) and not qwen4_weights(self._qwen4_folder()):
+            if self._qwen4_selected(MODEL_ROUTES[self.route.currentIndex()]) and not qwen4_weights(self._qwen4_folder(), self.config.get('local_large_model', QWEN4_MODEL)):
                 return
         if not conversation:
             if not self.prepare_task_target(text):return
+            if not Path(self.task['project']).is_dir():
+                self.status.setText('This project folder is missing. Choose its current folder with Ctrl+O, or start a new Code task. Your message is kept.')
+                return
             try:ProjectTools(self.task['project'])
             except Exception as exc:self.error(exc);return
         elif not retry and requested_runtime(text,self.server_name())=='server':
@@ -2596,6 +2669,7 @@ class Studio(QMainWindow):
                 web_search=self.config.get('web_search','auto'),
                 web_browser_mode=self.config.get('web_browser_mode','headless'),
                 web_browser_cdp_port=self.config.get('web_browser_cdp_port',9222),
+                local_browser_previews=self.config.get('local_browser_previews',True),
             )
         def work():
             inkling_profile = None
@@ -2682,6 +2756,14 @@ class Studio(QMainWindow):
                 model_performance=self._tuned_performance(selected,model_performance)
                 if conversation:
                     from agent_core import OllamaCapacityError
+                    if ionq_context:
+                        from ionq_telemetry import backend_report
+                        try:
+                            evidence = backend_report()
+                        except (OSError, ValueError):
+                            evidence = 'IonQ backend telemetry was unavailable for this turn.'
+                        history[-1] = dict(history[-1], _ionq_telemetry=evidence)
+                        if self.cancel.is_set(): return
                     if web_query:
                         self.bus.event.emit('status', 'Checking public web sources…')
                         try:
@@ -3066,6 +3148,21 @@ class Studio(QMainWindow):
                 and self.task and self.live_task_id==self.task['id'] and not self.cancel.is_set()):
             self.call_streamed = True
             self.live_call.feed(data)
+        if kind == 'surface_activity':
+            if self.busy and not self.cancel.is_set():
+                self.activity.show_surface(data)
+            return
+        if kind == 'github_connected':
+            token, error = data
+            if token:
+                self.github_token = token
+            self.status.setText(error or 'GitHub connected. Ask to list your repositories.')
+            return
+        if kind == 'github_context':
+            if not self.cancel.is_set():
+                self.task['github_url'] = data
+                self.persist()
+            return
         if self.busy and (kind == 'error' or not self.cancel.is_set()):
             self.log_run_event(kind, data)
         if self.busy and (kind == 'error' or not self.cancel.is_set()):
@@ -3078,11 +3175,14 @@ class Studio(QMainWindow):
         if kind == 'github_checkout':
             if not self.cancel.is_set():
                 action, directory, readme, request = data
+                github_url = self.task.get('github_url', '')
                 self.handle_event('finished', None)
                 self.workspace = 'code'
                 self.config['last_workspace'] = 'code'
                 self.write_config()
                 self.new_task(project=directory)
+                self.task['github_url'] = github_url
+                self.persist()
                 if readme is not None:
                     self.task['github_readme'] = readme
                     self.persist()
@@ -3094,7 +3194,7 @@ class Studio(QMainWindow):
                 elif action in ('build', 'improve'):
                     goal = ('Identify and build this local project. Verify the build.' if action == 'build'
                             else 'Inspect this local project and make a focused, verifiable improvement. Run relevant checks.')
-                    self._send_queued(goal + ' Keep changes local.')
+                    self._send_queued(goal + ' Keep changes local.\n\nUser request: ' + request)
             return
         if kind == 'github_readme_published':
             if self.cancel.is_set():
@@ -3339,6 +3439,7 @@ class Studio(QMainWindow):
             self.task['messages'].append({'role':'assistant','content':'\n'.join(lines)})
             self.persist();self.render()
         elif kind=='route':
+            self.task['model_route'] = {'model': data.get('model', ''), 'route': data.get('route', '')}
             label=self.server_name() if data['route']=='server' else 'API' if data['route']=='provider' else 'Local'
             display_model = data.get('display_model', data['model'])
             self.route_description=label+' · '+display_model;self.status.setText(self.route_description+' · '+data['reason'])
@@ -3378,13 +3479,15 @@ class Studio(QMainWindow):
             elif str(data).lower().startswith(('retrying','repairing')):self.observe_progress('Retrying model response')
         elif kind=='api_route':
             if data.get('native_local'):
-                self.status.setText(QWEN4_LABEL+' · local llama.cpp')
-                self.observe_progress('Using '+QWEN4_LABEL)
+                label = data.get('label') or local_model_name(data.get('model', QWEN4_MODEL))
+                self.status.setText(label+' · local llama.cpp')
+                self.observe_progress('Using '+label)
                 return
             if self.route.currentIndex() == MODEL_ROUTES.index('inkling'):
                 self.status.setText(self.route.currentText())
                 self.observe_progress('Using Inkling 2 Mini')
                 return
+            self.task['model_route'] = {'route':'provider', 'model':data['model']}
             self.route_description='API · '+data['label']+' · '+data['model']
             if self.execution_kind=='conversation':
                 self.chat_model=data['model']
@@ -3550,7 +3653,7 @@ class Studio(QMainWindow):
         from auto_tune import api_context, plan
         performance=dict(performance)
         effort=performance.get('effort',DEFAULT_EFFORT)
-        if selected.get('model') == QWEN4_MODEL and selected.get('engine') == 'llama.cpp':
+        if selected.get('model') in NATIVE_QWEN_MODELS and selected.get('engine') == 'llama.cpp':
             return dict(performance, num_ctx=QWEN4_CONTEXT)
         if selected.get('route')=='provider':
             profile=self.active_provider()
@@ -3595,9 +3698,10 @@ class Studio(QMainWindow):
             self.model_setup.hide()
             return
         model=self.config['local_large_model' if index==3 else 'local_model']
-        if index == 3 and model == QWEN4_MODEL:
-            ready = qwen4_weights(self._qwen4_folder()) is not None
-            self.model_setup_label.setText('Install Qwen4 35B A3B for Local large (29.8 GB). Choose its disk in workspace storage.')
+        if index == 3 and model in NATIVE_QWEN_MODELS:
+            ready = qwen4_weights(self._qwen4_folder(), self.config.get('local_large_model', QWEN4_MODEL)) is not None
+            label, _, _, files = edition(model)
+            self.model_setup_label.setText(f'Install {label} for Local large ({sum(f.size for f in files)/1e9:.1f} GB).')
             self.model_setup.setVisible(not ready)
             return
         names=list(state.get('models',[])) if state['state']=='reachable' else []
@@ -3875,7 +3979,7 @@ Use `run tests`, `launch game`, `take a screenshot`, `map project`, `show git ch
 
 In Chat, ask a current public question or type “Search the web for lunar eclipses”. Agent Zero looks up sources even when the selected model cannot call tools. Only the current public query goes to the search service. Add “offline” to skip the lookup.
 
-In Act mode ask `Use Brave to open http://localhost:3000, test the Start button and save a screenshot.` The agent can inspect pages, click controls, fill fields and switch tabs. Managed browsers close after a turn. Screenshots are saved to Evidence.
+In Act mode ask `Use Brave to open http://localhost:3000, test the Start button and save a screenshot.` The agent can inspect pages, click controls, fill fields and switch tabs. The activity card shows the browser, current page and result. Local Act previews mask form fields and can be switched off in Settings. Explicit screenshots are saved to Evidence. Managed browsers close after a turn.
 
 For a browser you keep open between turns, go to **Settings → Browser control → Connect to a running Chromium browser**. Choose Chrome, Brave or Edge and click **Open connectable browser**, then save the settings. The new window has a dedicated browser profile. Open the tabs you want to work on and ask the agent to use that browser in Act mode. You can also connect to a Chromium profile already listening on the local debugging port you configured.
 
@@ -3934,10 +4038,10 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         name=self.server_name()
         def local_route(title,key):
             model=str(self.config.get(key) or '')
-            if model == QWEN4_MODEL and key == 'local_large_model':
-                ready = qwen4_weights(self._qwen4_folder()) is not None
-                return (title+' · '+QWEN4_LABEL+('' if ready else ' · set up'),
-                        'Qwen4 uses two verified GGUF files and a private llama.cpp server on this computer.')
+            if model in NATIVE_QWEN_MODELS and key == 'local_large_model':
+                ready = qwen4_weights(self._qwen4_folder(), self.config.get('local_large_model', QWEN4_MODEL)) is not None
+                return (title+' · '+edition(model)[0]+('' if ready else ' · set up'),
+                        'Runs the selected, verified GGUF edition with a private llama.cpp server on this computer.')
             missing=(self.local_inventory_names is not None and not matching_model(self.local_inventory_names,model)
                      or matching_model(self.local_removed_models,model))
             if not model or (missing and not matching_model([self.local_recent_model] if self.local_recent_model else [],model)):
@@ -4143,6 +4247,10 @@ Use an available local or server model, stop a task, or steer it into a smaller 
                            ('Connect to a running Chromium browser','attach')]:browser_mode.addItem(title,code)
         browser_mode.setCurrentIndex(max(0,browser_mode.findData(self.config.get('web_browser_mode','headless'))))
         form.addWidget(QLabel('Browser control'));form.addWidget(browser_mode)
+        browser_previews=QCheckBox('Show local previews of the tab used in Act mode')
+        browser_previews.setChecked(self.config.get('local_browser_previews', True))
+        browser_previews.setToolTip('Form fields are masked. The activity thumbnail stays in memory on this device.')
+        form.addWidget(browser_previews)
         port=QSpinBox();port.setObjectName('web_browser_cdp_port');port.setRange(1,65535)
         try:port.setValue(browser_port(self.config.get('web_browser_cdp_port',9222)))
         except ValueError:port.setValue(9222)
@@ -4217,6 +4325,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
             self.config['approval_policy']=policy.currentData();self.config['auto_context']=auto.isChecked();self.config['show_tool_activity']=activity.isChecked()
             self.config['access_mode']=access.currentData();self.config['pc_pilot']=pilot.isChecked();self.config['remote_pilot']=remote_pilot.isChecked();self.config['remote_enabled']=remote_pilot.isChecked() or self.config.get('remote_enabled',False)
             self.config['web_browser']=browser_choice.currentData();self.config['web_search']=search_choice.currentData()
+            self.config['local_browser_previews']=browser_previews.isChecked()
             self.config['web_browser_mode']=browser_mode.currentData();self.config['web_browser_cdp_port']=port.value()
             self.config['num_ctx']=context_choice.currentData()
             self.config['local_worker_limit']=worker_choice.currentData()
@@ -4244,8 +4353,58 @@ Use an available local or server model, stop a task, or steer it into a smaller 
                 self.inkling_runtime.stop()
             self.refresh_route_labels();self.refresh_connection_label();self.refresh_access_label();self.status.setText('Settings saved')
 
+    def set_ionq_telemetry(self, enabled):
+        self.config['ionq_chat_telemetry'] = bool(enabled)
+        self.write_config()
+
+    def ionq_connection(self):
+        value, ok = QInputDialog.getText(self, 'IonQ Quantum Cloud',
+            'Public backend status needs no key. For /ionq job <UUID>, enter your own key for this session.',
+            QLineEdit.EchoMode.Password)
+        if ok:
+            self.ionq_key = value.strip()
+            self.status.setText('IonQ job key connected for this session.' if self.ionq_key else 'Session key cleared.')
+
+    def start_ionq(self, text):
+        from ionq_telemetry import backend_report, job_report
+        self.begin_local_run(text)
+        cancel, emit = self.cancel, self.bus.publish
+        key = getattr(self, 'ionq_key', '')
+        def work():
+            try:
+                parts = text.strip().split()
+                if parts[0].lower() == '/ionq' and len(parts) > 1 and parts[1].lower() not in ('status', 'backends'):
+                    if len(parts) != 3 or parts[1].lower() != 'job':
+                        raise ValueError('Use /ionq status or /ionq job <UUID>.')
+                    report = job_report(parts[2], key)
+                else:
+                    report = backend_report(refresh=True)
+            except (OSError, ValueError) as exc:
+                report = str(exc)
+            if not cancel.is_set():
+                emit('app_reply', report)
+            emit('finished', None)
+        threading.Thread(target=work, daemon=True).start()
+
     def github_connection(self):
-        from github_connector import TOKEN
+        from github_connector import TOKEN, signed_in_token
+        choice, ok = QInputDialog.getItem(self, 'GitHub connection', 'Connect to github.com',
+                ['Use GitHub sign-in on this computer', 'Enter a fine-grained token', 'Disconnect this session'], 0, False)
+        if not ok:
+            return
+        if choice.startswith('Disconnect'):
+            self.github_token = ''
+            self.status.setText('GitHub disconnected for this session.')
+            return
+        if choice.startswith('Use GitHub'):
+            self.status.setText('Connecting to GitHub. Complete the Git sign-in window if it opens…')
+            def connect():
+                try:
+                    self.bus.event.emit('github_connected', (signed_in_token(), ''))
+                except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+                    self.bus.event.emit('github_connected', ('', str(exc)))
+            threading.Thread(target=connect, daemon=True).start()
+            return
         token, ok = QInputDialog.getText(
             self, 'GitHub connection', 'Enter a GitHub token with access to your chosen repositories. Leave blank to disconnect. This connection lasts until the app closes.',
             QLineEdit.EchoMode.Password)
@@ -4259,7 +4418,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         self.status.setText('GitHub token set for this session. Try “List my GitHub repositories”.' if token else 'GitHub token cleared.')
 
     def start_github_request(self, text, action, url):
-        from github_connector import checkout, profile_repository, publish_readme, readme_target, repositories, repository
+        from github_connector import checkout, project_activity, profile_repository, publish_readme, readme_target, repositories, repository
         target = self.task.get('github_readme')
         project_root = self.task['project']
         if action == 'publish_readme':
@@ -4289,7 +4448,11 @@ Use an available local or server model, stop a task, or steer it into a smaller 
                     report = report + '\n\nChoose a repository URL to check, open, build or improve.' if report else 'GitHub returned no accessible repositories.'
                 else:
                     row = profile_repository(token) if action == 'profile' else repository(url or target['url'], token)
+                    if cancel.is_set(): return
+                    emit('github_context', row['url'])
                     report = f"[{row['name']}]({row['url']}) · {row['language']} · default branch `{row['branch']}`"
+                    if action in ('issues', 'pulls', 'release'):
+                        report = project_activity(action, row, token)
                     if action in ('open', 'clone', 'import', 'build', 'compile', 'improve', 'fix', 'readme', 'profile'):
                         readme = readme_target(row, token) if action in ('readme', 'profile') else None
                         emit('status', 'Opening the repository in a local Code project…')
@@ -4359,8 +4522,8 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         model_setting=route+'_model'
         with self.config_write_lock:
             changes = {model_setting:model,'preferred_route':route}
-            if route == 'local_large' and model == QWEN4_MODEL:
-                changes['qwen4_model_root'] = str(self._qwen4_folder())
+            if route == 'local_large' and model in NATIVE_QWEN_MODELS:
+                changes['qwen4_model_root'] = str(self._qwen4_folder(model) if model in EDITIONS else self._qwen4_folder())
             if route == 'inkling':
                 changes['inkling_model_root'] = str(self.model_download_folder())
             original = {key:self.config.get(key) for key in changes}
@@ -4380,25 +4543,30 @@ Use an available local or server model, stop a task, or steer it into a smaller 
             # Replacing the model within a route does not fire Qt's index-changed signal.
             self.qwen4_runtime.stop()
         self.route.setCurrentIndex(index)
-        if route != 'inkling' and model != QWEN4_MODEL:self._record_local_model(model)
+        if route != 'inkling' and model not in NATIVE_QWEN_MODELS:self._record_local_model(model)
         self.status.setText('Selected '+(INKLING_PRESETS[model].label if route=='inkling' else model))
         self.health()
 
     def _qwen4_selected(self, route):
-        return route == 'local_large' and self.config.get('local_large_model') == QWEN4_MODEL
+        return route == 'local_large' and self.config.get('local_large_model') in NATIVE_QWEN_MODELS
 
     def _native_large_ready(self):
-        return self._qwen4_selected('local_large') and qwen4_weights(self._qwen4_folder()) is not None
+        return self._qwen4_selected('local_large') and qwen4_weights(self._qwen4_folder(), self.config.get('local_large_model', QWEN4_MODEL)) is not None
 
-    def _qwen4_folder(self):
+    def _qwen4_folder(self, model=None):
+        model = model or self.config.get('local_large_model', QWEN4_MODEL)
+        if model not in NATIVE_QWEN_MODELS: model = QWEN4_MODEL
         stored = self.config.get('qwen4_model_root')
         current = self.model_download_folder()
-        if isinstance(stored, str) and Path(stored).is_absolute() and not qwen4_weights(current):
+        if isinstance(stored, str) and Path(stored).is_absolute() and not qwen4_weights(current, model):
             return Path(stored)
         return current
 
-    def qwen4_profile(self, cancel, notify):
-        return self.qwen4_runtime.profile(self._qwen4_folder(), cancel, notify)
+    def qwen4_profile(self, cancel, notify, model=None):
+        model = model or self.config.get('local_large_model', QWEN4_MODEL)
+        if model in EDITIONS:
+            return self.qwen4_runtime.profile(self._qwen4_folder(model), cancel, notify, model)
+        return self.qwen4_runtime.profile(self._qwen4_folder(QWEN4_MODEL), cancel, notify)
 
     def _release_person_qwen4(self):
         # Chat and Code share this server with the person page, including an Auto fallback in flight.
@@ -4459,7 +4627,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
             try:
                 from runtime_diagnostics import report
                 if self._qwen4_selected(config['preferred_route']):
-                    self.bus.event.emit('runtime_diagnostics', self.qwen4_runtime.diagnostic(self._qwen4_folder()))
+                    self.bus.event.emit('runtime_diagnostics', self.qwen4_runtime.diagnostic(self._qwen4_folder(), self.config.get('local_large_model', QWEN4_MODEL)))
                     return
                 runtime = self.inkling_runtime if config['preferred_route'] == 'inkling' else None
                 hardware = runtime.status() if runtime is not None else None

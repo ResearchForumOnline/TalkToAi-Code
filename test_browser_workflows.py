@@ -58,6 +58,17 @@ class BrowserWorkflowTests(unittest.TestCase):
         self.folder=tempfile.TemporaryDirectory();self.addCleanup(self.folder.cleanup)
         self.tools=BrowserTools(self.folder.name,threading.Event());self.addCleanup(self.tools.close)
         self.tools.execute('open',self.url)
+    def test_preview_is_a_local_thumbnail_bound_to_the_observed_tab(self):
+        import io
+        from PIL import Image
+        self.tools.execute('inspect')
+        with Image.open(io.BytesIO(self.tools.local_preview())) as preview:
+            self.assertEqual(preview.format, 'JPEG')
+            self.assertLessEqual(preview.width, 480)
+            self.assertLessEqual(preview.height, 270)
+        self.tools.page.goto(self.url + 'report')
+        self.assertIsNone(self.tools.local_preview())
+
     def test_accessible_name_click(self):
         result=json.loads(self.tools.execute('click','Save project'))
         self.assertIn('Saved successfully',result['page'])
