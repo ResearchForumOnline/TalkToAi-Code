@@ -6,7 +6,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from agent_core import _http_stream, _provider_stream
-from model_library import QWEN4_MODEL
+from model_library import NATIVE_QWEN_MODELS, QWEN4_MODEL
 from ollama_retention import diagnostic_keep_alive
 from routing import installed_model_records, inventory, matching_model
 from runtime_diagnostics import resident_model, running_probe
@@ -51,7 +51,7 @@ def compare_routes(config, cancel, emit=lambda *_: None, timeout_seconds=240, *,
         if cancel.is_set():
             break
         model = str(config.get(key, ''))
-        native = route == 'local_large' and model == QWEN4_MODEL
+        native = route == 'local_large' and model in NATIVE_QWEN_MODELS
         if native:
             installed = model if native_profile is not None else None
         else:

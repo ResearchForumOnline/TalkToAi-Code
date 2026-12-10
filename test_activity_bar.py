@@ -1,7 +1,7 @@
 """The activity bar's text: what the agent is doing now, in plain words."""
 import unittest
 
-from activity_bar import ActivityFeed, describe_tool
+from activity_bar import ActivityFeed, describe_tool, surface_observation
 
 
 class ActivityFeedTests(unittest.TestCase):
@@ -14,6 +14,22 @@ class ActivityFeedTests(unittest.TestCase):
         self.assertEqual(describe_tool('build_native', {}), 'Building the C/C++ project')
         self.assertEqual(describe_tool('mystery_tool', None), 'Using mystery tool')
         self.assertLessEqual(len(describe_tool('run_command', {'command': 'x' * 500})), 96)
+
+    def test_surface_card_reports_observations_without_form_values_or_url_queries(self):
+        self.assertEqual(describe_tool('browser', {'action':'fill','value':'private input'}), 'Filling a field')
+        report = surface_observation('browser', 'wait_for',
+            '{"browser":"Brave","url":"https://example.org/?token=private","page":"private body","observed":false}', '.')
+        self.assertEqual(report['surface'], 'Brave · example.org')
+        self.assertEqual(report['detail'], 'Expected state not observed')
+        self.assertNotIn('private', str(report))
+        failed = surface_observation('computer', 'fill', 'private error details', '.', failed=True)
+        self.assertIn('failed', failed['detail'])
+        self.assertNotIn('private', str(failed))
+        native = surface_observation('computer', 'click',
+            '{"input_delivered":true,"window_after":{"title":"Notes","controls":[{"name":"private"}]}}', '.')
+        self.assertIn('1 visible control',native['detail'])
+        self.assertIn('Notes',native['surface'])
+        self.assertNotIn('private',str(native))
 
     def test_the_line_shows_the_running_action_and_its_time(self):
         now = [100.0]

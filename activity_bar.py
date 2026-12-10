@@ -5,6 +5,8 @@ of it, created only by the app window.
 """
 from collections import deque
 import json
+from pathlib import Path
+from urllib.parse import urlsplit
 import time
 
 
@@ -38,6 +40,69 @@ _VERBS = {
 }
 
 
+_SURFACE_ACTIONS = {
+    'open': 'Opening a page', 'search': 'Searching the web', 'new_tab': 'Opening a new tab',
+    'tabs': 'Listing browser tabs', 'switch': 'Switching tabs', 'windows': 'Listing windows',
+    'inspect': 'Inspecting controls', 'click': 'Clicking a control', 'click_point': 'Clicking an observed point',
+    'select': 'Choosing an option', 'fill': 'Filling a field', 'press': 'Pressing a key', 'key': 'Pressing a key',
+    'activate': 'Activating a window', 'focus': 'Focusing a control', 'set_checked': 'Setting a checkbox',
+    'wait_for': 'Checking the expected result', 'wait': 'Waiting for the window', 'scroll': 'Scrolling',
+    'back': 'Going back', 'reload': 'Reloading the page', 'screenshot': 'Capturing a screenshot',
+    'upload_package': 'Uploading the selected package',
+}
+
+
+def surface_observation(tool, action, result, project, *, failed=False):
+    """Only return presentation fields. Page bodies and typed values stay out of the card."""
+    browser = tool == 'browser'
+    surface = 'Browser' if browser else 'Windows desktop'
+    report = {'surface': surface, 'action': _SURFACE_ACTIONS.get(action, 'Using ' + surface),
+              'detail': 'Action failed. See the run log.' if failed else 'Tool returned.'}
+    if failed:
+        return report
+    try:
+        data = json.loads(result)
+    except (TypeError, ValueError):
+        return report
+    if isinstance(data, list):
+        if action == 'windows':
+            report['detail'] = f'{len(data)} windows listed'
+        return report
+    if not isinstance(data, dict):
+        return report
+    after = data.get('window_after')
+    view = after if isinstance(after, dict) else data
+    app = _short(view.get('browser') or surface, 40)
+    try:
+        host = urlsplit(str(view.get('url', ''))).hostname or ''
+    except ValueError:
+        host = ''
+    title = _short(view.get('title') or host, 72)
+    report['surface'] = app + (' · ' + title if title else '')
+    if 'page' in view and browser:
+        report.update(page_observed=True, detail='Page observed' + (' · ' + host if host else ''))
+    elif isinstance(view.get('controls'), list):
+        count = len(view['controls'])
+        noun = 'control' if count == 1 else 'controls'
+        report['detail'] = f'{count} visible {noun} observed' + (' · partial list' if view.get('scan_truncated') else '')
+    elif isinstance(view.get('tabs'), list):
+        report['detail'] = f"{len(view['tabs'])} browser tabs listed"
+    if data.get('input_delivered'):
+        report['detail'] = ('Input delivered · ' + report['detail'] if after else
+                            'Input delivered · inspect the active window to verify')
+    if 'observed' in data:
+        report['detail'] = 'Expected state observed' if data['observed'] else 'Expected state not observed'
+    if data.get('type') == 'image' and isinstance(data.get('artifact'), str):
+        try:
+            path = Path(data['artifact']).resolve(strict=True)
+            root = Path(project).resolve() / '.talktoai-code' / 'screenshots'
+            if path.is_relative_to(root) and path.suffix.lower() == '.png' and path.stat().st_size <= 24_000_000:
+                report.update(screenshot=str(path), detail='Screenshot saved in Evidence')
+        except (ValueError, OSError, RuntimeError):
+            pass
+    return report
+
+
 def describe_tool(name, args=None):
     """One short line for a tool call, such as "Running: cmake --build build"."""
     name = str(name or 'tool')
@@ -47,6 +112,8 @@ def describe_tool(name, args=None):
         except ValueError:
             args = {}
     args = args if isinstance(args, dict) else {}
+    if name in ('browser', 'computer'):
+        return _SURFACE_ACTIONS.get(args.get('action'), 'Using the browser' if name == 'browser' else 'Using the desktop')
     if name == 'run_command':
         command = _argument(args, 'command')
         return _short('Running: ' + command) if command else 'Running a command'
@@ -127,7 +194,8 @@ class ActivityFeed:
 def create_activity_bar(parent=None):
     """The Qt widget. Imported lazily so the feed above needs no Qt."""
     from PySide6.QtCore import QTimer, Qt
-    from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy
+    from PySide6.QtGui import QPixmap
+    from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout
 
     class ActivityBar(QFrame):
         def __init__(self, parent=None):
@@ -137,9 +205,12 @@ def create_activity_bar(parent=None):
             self.feed = ActivityFeed()
             self.setStyleSheet('#activity_bar{background:#10241f;border:1px solid #2f6f5f;border-radius:14px;}'
                                '#activity_bar QLabel{color:#d9fff1;background:transparent;}')
-            self.setFixedHeight(30)
             self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-            row = QHBoxLayout(self)
+            panel = QVBoxLayout(self)
+            panel.setContentsMargins(0, 0, 0, 0)
+            panel.setSpacing(0)
+            row = QHBoxLayout()
+            panel.addLayout(row)
             row.setContentsMargins(12, 2, 12, 2)
             self.light = QLabel('●')
             self.light.setStyleSheet('color:#65bea5;')
@@ -148,6 +219,22 @@ def create_activity_bar(parent=None):
             self.text.setTextInteractionFlags(Qt.TextSelectableByMouse)
             row.addWidget(self.light)
             row.addWidget(self.text, 1)
+            self.surface_card = QFrame()
+            preview_row = QHBoxLayout(self.surface_card)
+            preview_row.setContentsMargins(12, 2, 12, 8)
+            self.picture = QLabel()
+            self.picture.setAccessibleName('Latest observed view')
+            self.picture.setFixedSize(150, 84)
+            self.picture.setAlignment(Qt.AlignCenter)
+            self.picture.hide()
+            preview_row.addWidget(self.picture)
+            self.observed = QLabel()
+            self.observed.setTextFormat(Qt.PlainText)
+            self.observed.setWordWrap(True)
+            self.observed.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            preview_row.addWidget(self.observed, 1)
+            self.surface_card.hide()
+            panel.addWidget(self.surface_card)
             self.timer = QTimer(self)
             self.timer.setInterval(1000)
             self.timer.timeout.connect(self.refresh)
@@ -158,14 +245,43 @@ def create_activity_bar(parent=None):
 
         def begin(self, text='Starting…'):
             self.hide_timer.stop()
+            self.clear_surface()
             self.feed.begin(text)
             self.show()
             self.timer.start()
             self.refresh()
 
+        def clear_surface(self):
+            self.surface_card.hide()
+            self.picture.clear()
+            self.picture.hide()
+            self.observed.clear()
+
+        def show_surface(self, observation):
+            self.clear_surface()
+            label = observation['surface'] + '\n' + observation['detail']
+            self.observed.setText(label)
+            self.surface_card.setAccessibleName(observation['action'] + '. ' + label)
+            pixmap = QPixmap()
+            if isinstance(observation.get('thumbnail'), bytes):
+                pixmap.loadFromData(observation['thumbnail'], 'JPEG')
+            elif observation.get('screenshot'):
+                pixmap.load(observation['screenshot'])
+            if not pixmap.isNull():
+                self.picture.setPixmap(pixmap.scaled(self.picture.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                self.picture.show()
+            self.surface_card.show()
+            self.feed._set(observation['action'] + ' · ' + observation['detail'])
+            self.refresh()
+
         def event_received(self, kind, data):
             if kind == 'tool' and isinstance(data, dict):
-                self.feed.tool(data.get('name'), data.get('args'))
+                self.clear_surface()
+                name = data.get('name')
+                self.feed.tool(name, data.get('args'))
+                if name in ('browser', 'computer'):
+                    self.observed.setText('Using the browser' if name == 'browser' else 'Using the Windows desktop')
+                    self.surface_card.show()
             elif kind == 'status' and isinstance(data, str):
                 self.feed.status(data)
             elif kind == 'result':

@@ -1,7 +1,11 @@
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+import ionq_telemetry as ionq
+from github_connector import github_request
+from ai_person import reply
 
 import agent_core
 from model_library import QWEN_LOCAL_MODEL
@@ -55,3 +59,36 @@ class AgentZeroTests(unittest.TestCase):
                     [{'role':'user','content':'Explain my fixture'}],project,False,threading.Event(),lambda *_:None,
                     performance=settings)
         self.assertEqual([value for _,value in sent],['60m',-1,'15m'])
+
+
+class PublicEvidenceTests(unittest.TestCase):
+    def test_public_snapshot_caches_queue_units_and_has_no_authentication(self):
+        rows = [{'backend':'qpu.test','status':'available','qubits':3,'average_queue_time':120000,
+                 'last_updated':'2026-12-10T12:00:00Z'}]
+        with patch.object(ionq, '_snapshot', None), patch.object(ionq, '_get', return_value=rows) as get:
+            result = ionq.backend_report()
+            self.assertIn('average queue 2.0 min', result)
+            self.assertEqual(result, ionq.backend_report())
+            get.assert_called_once_with('/backends')
+
+    def test_job_lookup_checks_identity_and_only_reads_explicit_job(self):
+        job = '00000000-1234-4000-8000-000000000000'
+        with patch.object(ionq, '_get', return_value={'id':job,'status':'completed','backend':'simulator'}) as get:
+            self.assertIn('completed', ionq.job_report(job, 'test-key'))
+            get.assert_called_once_with('/jobs/' + job, 'test-key')
+            with self.assertRaises(ValueError):
+                ionq.job_report('../jobs', 'test-key')
+            get.assert_called_once()
+
+    def test_github_followups_keep_the_named_repository(self):
+        repo = 'https://github.com/ResearchForumOnline/TalkToAi-Code'
+        self.assertEqual(github_request('show open issues in repo ResearchForumOnline/TalkToAi-Code'), ('issues', repo))
+        self.assertEqual(github_request('what is the latest release?', repo), ('release', repo))
+        self.assertEqual(github_request('build this project', repo), ('build', repo))
+
+    def test_call_reports_actual_selected_model_and_does_not_start_inference(self):
+        publish = Mock()
+        with patch('ai_person.installed_choice', return_value=('my-local-model', True, {})):
+            reply('.', [{'role':'user','content':'Zero, which model are you using?'}], 'auto',
+                  threading.Event(), publish)
+        self.assertIn('my-local-model', publish.call_args.args[1]['content'])

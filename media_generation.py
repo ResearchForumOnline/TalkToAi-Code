@@ -602,6 +602,9 @@ def _delete_pending(job_id):
         pass
 
 
+from media_provenance import workflow_provenance
+
+
 def generate_media(kind, prompt, state, cancel, emit, output_dir=None):
     """Run an owner-configured native graph, then verify and save its actual media."""
     if kind not in _JOB_LIMIT:
@@ -660,6 +663,7 @@ def generate_media(kind, prompt, state, cancel, emit, output_dir=None):
         'title': f'Generated {kind}',
         'backend': 'local-comfyui',
         'prompt_id': job_id,
+        'provenance': workflow_provenance(graph, save_id),
         **({'requested_seconds': seconds} if seconds is not None else {}),
         **metadata,
     }

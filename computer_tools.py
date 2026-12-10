@@ -311,7 +311,7 @@ class ComputerTools:
             image.save(path)
             self.pixel_observed=time.monotonic();self.pixel_bounds=bounds
             return json.dumps({'artifact':str(path),'type':'image','window_bounds':list(bounds),
-                               'coordinate_system':'window-relative x,y',
+                               'coordinate_system':'window-relative x,y','title':self.window.window_text()[:200],
                                'note':'Use point coordinates only from this screenshot. It expires after 30 seconds or a window move. Inspect after input; screenshot alone does not prove a task result.'})
         if action not in ('click','fill','select','set_checked','focus','activate','key','scroll','click_point'):raise ValueError('Unknown computer action.')
         targets_control=action in ('click','fill','select','set_checked','focus') or (action=='scroll' and target)
@@ -387,6 +387,21 @@ class ComputerTools:
         return 'Input delivered. Inspect the window again to verify the result; input delivery alone does not establish success.'
 
 
+def _observed_action(engine, action, target, value):
+    result = engine.execute(action, target, value)
+    if action not in ('click', 'click_point', 'fill', 'select', 'set_checked', 'focus', 'activate', 'key', 'scroll'):
+        return result
+    report = {'input_delivered': True}
+    if action == 'set_checked':
+        report['check'] = json.loads(result)
+    try:
+        report['window_after'] = json.loads(engine.execute('inspect'))
+    except (ValueError, RuntimeError, OSError) as exc:
+        report['observation_error'] = str(exc)[:240]
+        report['next'] = 'List windows and inspect the active window. Input was already delivered.'
+    return json.dumps(report)
+
+
 def _worker(pipe, project):
     import threading
     if os.name=='nt':
@@ -398,7 +413,7 @@ def _worker(pipe, project):
         while True:
             args=pipe.recv()
             if args is None:break
-            try:pipe.send((True,engine.execute(*args)))
+            try:pipe.send((True,_observed_action(engine,*args)))
             except Exception as exc:pipe.send((False,f'{type(exc).__name__}: {exc}'))
     except EOFError:pass
     finally:pipe.close()

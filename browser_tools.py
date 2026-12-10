@@ -252,6 +252,30 @@ class BrowserTools:
             tabs.append({'id':self.tab_ids[page],'url':page.url,'current':page is self.page})
         return tabs
 
+    def local_preview(self):
+        """A transient view of the last observed tab for the desktop UI."""
+        if self.cancel.is_set() or self.page is None or self.observed_page is not self.page:
+            return None
+        if self.page.is_closed() or self.page.url != self.observed_url:
+            return None
+        try:
+            import io
+            from PIL import Image
+            masks = [frame.locator('input, textarea, select, [contenteditable=true], [role=textbox]')
+                     for frame in self.page.frames]
+            data = self.page.screenshot(type='jpeg', quality=48, mask=masks, timeout=1200,
+                                        scale='css', full_page=False)
+            if self.cancel.is_set() or self.page.url != self.observed_url:
+                return None
+            with Image.open(io.BytesIO(data)) as frame:
+                frame.thumbnail((480, 270))
+                out = io.BytesIO()
+                frame.convert('RGB').save(out, format='JPEG', quality=72)
+                return out.getvalue()
+        except Exception:
+            # A page can navigate or close during capture. Its tool result stands.
+            return None
+
     def _require_observation(self):
         if self.observed_page is not self.page or self.observed_url!=self.page.url:
             raise ValueError('Inspect the current browser page before interacting with it.')
@@ -401,7 +425,8 @@ class BrowserTools:
             folder=self.project/'.talktoai-code/screenshots';folder.mkdir(parents=True,exist_ok=True)
             path=folder/('browser-'+uuid.uuid4().hex+'.png')
             self.page.screenshot(path=str(path))
-            return json.dumps({'artifact':str(path),'type':'image','url':self.page.url})
+            return json.dumps({'artifact':str(path),'type':'image','url':self.page.url,
+                               'browser':self.active_browser,'title':self.page.title()})
         if self.cancel.is_set():raise InterruptedError('Task stopped.')
         if self.page.is_closed():
             self.observed_page=None

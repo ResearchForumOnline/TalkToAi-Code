@@ -187,6 +187,27 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 class MediaGenerationTests(unittest.TestCase):
+    def test_provenance_follows_the_saved_output_and_survives_legacy_pngs(self):
+        from PIL import Image, PngImagePlugin
+        from media_provenance import image_provenance, provenance_caption, workflow_provenance
+        graph = {'1': {'class_type':'CheckpointLoaderSimple', 'inputs':{'ckpt_name':'actual.safetensors'}},
+                 '2': {'class_type':'CheckpointLoaderSimple', 'inputs':{'ckpt_name':'unused.safetensors'}},
+                 '3': {'class_type':'KSampler', 'inputs':{'seed':0, 'model':['1',0]}},
+                 '4': {'class_type':'SaveImage', 'inputs':{'images':['3',0]}}}
+        result = workflow_provenance(graph,'4')
+        self.assertEqual(result['models'], ['actual.safetensors'])
+        self.assertEqual(result['seeds'], [0])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'old.png'
+            metadata = PngImagePlugin.PngInfo()
+            metadata.add_text('prompt', json.dumps(graph))
+            Image.new('RGB',(3,3)).save(path, pnginfo=metadata)
+            recovered = image_provenance(path)
+            self.assertEqual(recovered['workflow_sha256'], result['workflow_sha256'])
+            self.assertIn('actual.safetensors', provenance_caption({}, path)[0])
+            Image.new('RGB',(3,3)).save(path)
+            self.assertIn('Model not recorded', provenance_caption({}, path)[0])
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

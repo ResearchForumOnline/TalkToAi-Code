@@ -21,7 +21,8 @@ import zipfile
 
 from inkling_models import _usable
 from inkling_runtime import _choose_port, _digest, _download_pinned_archive, _log_tail, _request_local_json
-from model_library import DownloadCancelled, ModelFile, QWEN4_MODEL, download_files
+from model_library import (DownloadCancelled, ModelFile, NATIVE_QWEN_MODELS, QWEN4_MODEL,
+                           QWEN4_RESEARCH_MODEL, QWEN4_RUNTIME_MODEL, download_files)
 from model_storage import _plain, display_path, library_root, storage_lock
 from providers import ProviderProfile, forget_session_api_key, store_api_key
 
@@ -49,28 +50,54 @@ QWEN4_FILES = (
     ModelFile('UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf', 11_520_258_240,
               '419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4'),
 )
-QWEN4_EXPORTS = frozenset(f'{QWEN4_REPO}/{QWEN4_REVISION}/{file.name}' for file in QWEN4_FILES)
+EDITIONS = {
+    QWEN4_RESEARCH_MODEL: ('Qwen4 TALKTOAICODE Research', 'shafire/Qwen4-35B-A3B-TALKTOAICODE-Research-GGUF',
+                          '374d26cc83f651f17c18aa4c6778040977c46bb6',
+                          (ModelFile('Qwen4-TALKTOAICODE-Research-Merged.gguf', 31_343_941_472,
+                                     '28ec679e8a52612112a8858b7447ac4919870c41f30ac325ba51aa6118a208b6'),)),
+    QWEN4_RUNTIME_MODEL: ('Qwen4 TALKTOAICODE Runtime', 'shafire/Qwen4-35B-A3B-Uncensored-TALKTOAICODE',
+                         '21bbb10a344c1c28c8a154759034372a4b7f543e',
+                         (ModelFile('Qwen4-35B-A3B-Uncensored-TALKTOAICODE-IQ3_S-1File-Runtime.gguf', 31_088_351_168,
+                                    '14cbfbc84adc7171541088dde86b54db70b4c4669c38760b4cdd1d054c922097'),)),
+}
+
+
+def edition(model):
+    if model == QWEN4_MODEL:
+        return QWEN4_LABEL, QWEN4_REPO, QWEN4_REVISION, QWEN4_FILES
+    return EDITIONS[model]
+
+
+def receipt_name(model):
+    return '.qwen4-verified.json' if model == QWEN4_MODEL else f'.{model}-verified.json'
+
+
+QWEN4_EXPORTS = {f'{repo}/{revision}/{file.name}': model
+                 for model in NATIVE_QWEN_MODELS for _, repo, revision, files in (edition(model),) for file in files}
 _live_profiles = WeakKeyDictionary()
 _profiles_lock = threading.Lock()
 
 
-def _first_shard(root):
-    return _usable(root / QWEN4_REPO / QWEN4_REVISION / QWEN4_FILES[0].name)
+def _first_shard(root, model=QWEN4_MODEL):
+    _, repo, revision, files = edition(model)
+    return _usable(root / repo / revision / files[0].name)
 
 
 def owns_local_profile(profile, url, model):
     """Only a live native server started by this app is eligible for local-only workers."""
-    if not isinstance(profile, ProviderProfile) or model != QWEN4_MODEL or profile.base_url != url:
+    if not isinstance(profile, ProviderProfile) or model not in NATIVE_QWEN_MODELS or profile.model != model or profile.base_url != url:
         return False
     with _profiles_lock:
         process = _live_profiles.get(profile)
         return process is not None and process.poll() is None
 
 
-def download_qwen4(root, cancel, notify):
+def download_qwen4(root, cancel, notify, model=QWEN4_MODEL):
     """Both GGUF shards must stay together. The second holds the n-gram table."""
-    _, paths = download_files(QWEN4_REPO, QWEN4_REVISION, QWEN4_FILES, root, '', cancel,
-                              notify, bounded='parallel', on_verified=lambda folder: _save_receipt(folder, cancel))
+    _, repo, revision, files = edition(model)
+    def verified(folder):
+        _save_receipt(folder, cancel, model)
+    _, paths = download_files(repo, revision, files, root, '', cancel, notify, bounded='parallel', on_verified=verified)
     return paths[0]
 
 
@@ -96,10 +123,11 @@ def _check(cancel):
         raise DownloadCancelled('Qwen4 setup stopped.')
 
 
-def _stamps(root):
+def _stamps(root, model):
     records = []
-    for file in QWEN4_FILES:
-        path = _plain(root.joinpath(*QWEN4_REPO.split('/'), QWEN4_REVISION, file.name))
+    _, repo, revision, files = edition(model)
+    for file in files:
+        path = _plain(root / repo / revision / file.name)
         if not path.is_file():
             return None
         info = path.stat()
@@ -109,16 +137,16 @@ def _stamps(root):
     return records
 
 
-def installed_weights(folder):
+def installed_weights(folder, model=QWEN4_MODEL):
     """A receipt from verified setup covers both shards; detect replaced or edited weights."""
     try:
         root = library_root(folder)
-        receipt = _plain(root / '.qwen4-verified.json')
+        receipt = _plain(root / receipt_name(model))
         if not receipt.is_file() or receipt.stat().st_size > 4096:
             return None
-        stamps = _stamps(root)
+        stamps = _stamps(root, model)
         if stamps and json.loads(receipt.read_text(encoding='utf-8')) == stamps:
-            return _first_shard(root)
+            return _first_shard(root, model)
     except (OSError, ValueError):
         pass
     return None
@@ -209,7 +237,41 @@ def _check_version(exe):
         raise RuntimeError('The Qwen4 llama.cpp runner could not start on this operating system. '+output.strip()[-300:])
 
 
-def prepare_qwen4(folder, cancel, notify):
+def import_edition(source, folder, model, cancel, notify):
+    """Verify a previously downloaded single-file edition inside the selected library."""
+    _, repo, revision, files = EDITIONS[model]
+    item, = files
+    root = library_root(folder)
+    source = Path(source).resolve(strict=True)
+    if not source.is_file() or source.stat().st_size != item.size:
+        raise ValueError('This file does not match the published model size.')
+    existing = installed_weights(root, model)
+    if existing:
+        return existing
+    with storage_lock(root), tempfile.TemporaryDirectory(dir=root, prefix='.verify-edition-') as tmp:
+        stage = Path(tmp) / item.name
+        try:
+            os.link(source, stage)
+        except OSError:
+            if shutil.disk_usage(root).free < item.size:
+                raise ValueError('Select a model folder with enough free space to copy this GGUF.')
+            with source.open('rb') as src, stage.open('xb') as dst:
+                while data := src.read(8 * 1024 * 1024):
+                    _check(cancel)
+                    dst.write(data)
+        notify('Verifying ' + item.name, 0, item.size)
+        with stage.open('rb') as stream:
+            if _digest(stream, cancel) != item.sha256:
+                raise ValueError('The local GGUF does not match the published SHA-256.')
+        target = _plain(root / repo / revision / item.name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _check(cancel)
+        stage.replace(target)
+        _save_receipt(root, cancel, model)
+    return target
+
+
+def prepare_qwen4(folder, cancel, notify, model=QWEN4_MODEL):
     # Validate the operating system and runner before downloading either model shard.
     exe = ensure_engine(folder, cancel, notify)
     try:
@@ -221,14 +283,14 @@ def prepare_qwen4(folder, cancel, notify):
         notify('The GPU runner could not start. Checking the Qwen4 CPU runner.', 0, 0)
         _check_version(ensure_engine(folder, cancel, notify, cpu=True))
     _check(cancel)
-    current = installed_weights(folder)
+    current = installed_weights(folder, model)
     if current is not None:
         return current
-    return download_qwen4(folder, cancel, notify)
+    return download_qwen4(folder, cancel, notify, model)
 
 
-def _save_receipt(root, cancel):
-    stamps = _stamps(root)
+def _save_receipt(root, cancel, model=QWEN4_MODEL):
+    stamps = _stamps(root, model)
     if not stamps:
         raise ValueError('A verified Qwen4 shard moved during installation. Retry setup.')
     with tempfile.NamedTemporaryFile(dir=root, prefix='.qwen4-', delete=False) as out:
@@ -236,13 +298,13 @@ def _save_receipt(root, cancel):
     try:
         temp.write_text(json.dumps(stamps), encoding='utf-8')
         _check(cancel)
-        temp.replace(_plain(root / '.qwen4-verified.json'))
+        temp.replace(_plain(root / receipt_name(model)))
     finally:
         temp.unlink(missing_ok=True)
 
 
-def _command(executable, weights, port, cpu):
-    args = [str(executable), '-m', str(weights), '--alias', QWEN4_MODEL, '--host', '127.0.0.1',
+def _command(executable, weights, port, cpu, model=QWEN4_MODEL):
+    args = [str(executable), '-m', str(weights), '--alias', model, '--host', '127.0.0.1',
             '--port', str(port), '--no-webui', '--no-slots', '--jinja', '--parallel', '1',
             '--ctx-size', str(QWEN4_CONTEXT), '-b', '256', '-ub', '128',
             '--reasoning-effort', 'high', '--no-warmup', '--log-verbosity', '4',
@@ -266,14 +328,14 @@ def _environment(folder, key):
     return env
 
 
-def _healthy(port, key):
+def _healthy(port, key, model=QWEN4_MODEL):
     try:
         health = _request_local_json(port, '/health', key)
         if not isinstance(health, dict) or health.get('status') != 'ok':
             return False
         listing = _request_local_json(port, '/v1/models', key)
         models = listing.get('data') if isinstance(listing, dict) else None
-        return isinstance(models, list) and any(isinstance(m, dict) and m.get('id') == QWEN4_MODEL for m in models)
+        return isinstance(models, list) and any(isinstance(m, dict) and m.get('id') == model for m in models)
     except (OSError, ValueError, HTTPException):
         return False
 
@@ -288,15 +350,15 @@ class Qwen4Runtime:
         self._starting_weights = None
         atexit.register(self.stop)
 
-    def stop_for_library(self, folder):
+    def stop_for_library(self, folder, model=QWEN4_MODEL):
         """Release the exact model being removed, including a launch still in progress."""
-        weights = _first_shard(library_root(folder))
+        weights = _first_shard(library_root(folder), model)
         with self._guard:
             if self._starting_weights == weights or (self._session and self._session['weights'] == weights):
                 self.stop()
 
-    def diagnostic(self, folder):
-        weights = installed_weights(folder)
+    def diagnostic(self, folder, model=QWEN4_MODEL):
+        weights = installed_weights(folder, model)
         state = 'Ready to load' if weights else 'Setup required in Models and setup'
         with self._guard:
             session = self._session
@@ -304,9 +366,10 @@ class Qwen4Runtime:
                 state = 'Listening on '+session['route']['url'] if session['ready'] else 'Loading'
                 if session['ready']:
                     state += '\n'+session['route']['reason']
-        return (f'{QWEN4_LABEL} · llama.cpp {ENGINE_TAG}\n{state}\n'
+        label, _, _, files = edition(model)
+        return (f'{label} · llama.cpp {ENGINE_TAG}\n{state}\n'
                 f'Model library: {display_path(folder)}\n'
-                f'UD-IQ3_S · two GGUF shards · 29.8 GB · {QWEN4_CONTEXT:,} tokens per session.')
+                f'{len(files)} GGUF file(s) · {sum(f.size for f in files)/1e9:.1f} GB · {QWEN4_CONTEXT:,} tokens per session.')
 
     def running(self):
         with self._guard:
@@ -336,7 +399,7 @@ class Qwen4Runtime:
                 _live_profiles.pop(session['profile'], None)
             forget_session_api_key(session['profile'])
 
-    def profile(self, folder, cancel, notify):
+    def profile(self, folder, cancel, notify, model=QWEN4_MODEL):
         """Return a ready ProviderProfile plus route; caller selects it for the turn."""
         with self._guard:
             epoch = self._epoch
@@ -349,43 +412,44 @@ class Qwen4Runtime:
         try:
             with self._guard:
                 check()
-                self._starting_weights = _first_shard(library_root(folder))
-            weights = installed_weights(folder)
+                self._starting_weights = _first_shard(library_root(folder), model)
+            weights = installed_weights(folder, model)
             if weights is None:
-                raise ValueError('Open Models and setup and choose Install Qwen4 35B A3B to verify both model files.')
+                raise ValueError(f'Open Models → Recommended and install {edition(model)[0]}.')
             with self._guard:
                 session = self._session
                 if session and session['weights'] == weights and session['ready'] and session['process'].poll() is None:
                     return session['profile'], session['route']
                 self._stop_locked()
             try:
-                return self._start(folder, weights, cancel, notify, check, cpu=False)
+                return self._start(folder, weights, cancel, notify, check, model=model, cpu=False)
             except (OSError, RuntimeError) as exc:
                 check()
                 if _platform_engine() == _platform_engine(cpu=True) and sys.platform != 'darwin':
                     raise
                 notify('GPU startup did not finish. Trying Qwen4 on the CPU. ' + str(exc), 0, 0)
-                return self._start(folder, weights, cancel, notify, check, cpu=True)
+                return self._start(folder, weights, cancel, notify, check, model=model, cpu=True)
         finally:
             with self._guard:
                 self._starting_weights = None
             self._launch.release()
 
-    def _start(self, folder, weights, cancel, notify, check, *, cpu):
+    def _start(self, folder, weights, cancel, notify, check, *, cpu, model):
+        label = edition(model)[0]
         exe = ensure_engine(folder, cancel, notify, cpu=cpu)
         port, key = _choose_port(), secrets.token_urlsafe(32)
         env = _environment(exe.parent, key)
         hidden = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
         url = f'http://127.0.0.1:{port}/v1'
-        profile = ProviderProfile(QWEN4_LABEL, url, QWEN4_MODEL, engine='llama.cpp', api_mode='chat_completions',
+        profile = ProviderProfile(label, url, model, engine='llama.cpp', api_mode='chat_completions',
                                   cost_tier='self_hosted', max_output_tokens=4096)
-        route = {'route': 'local_large', 'url': url, 'model': QWEN4_MODEL, 'display_model': QWEN4_LABEL,
-                 'engine': 'llama.cpp', 'reason': f'Local llama.cpp {ENGINE_TAG} · UD-IQ3_S'}
+        route = {'route': 'local_large', 'url': url, 'model': model, 'display_model': label,
+                 'engine': 'llama.cpp', 'reason': f'Local llama.cpp {ENGINE_TAG} · {label}'}
         with self._guard:
             check()
             log = tempfile.TemporaryFile(dir=exe.parent.parent)
             try:
-                proc = subprocess.Popen(_command(exe, weights, port, cpu), cwd=exe.parent, env=env,
+                proc = subprocess.Popen(_command(exe, weights, port, cpu, model), cwd=exe.parent, env=env,
                                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                         creationflags=hidden)
             except BaseException:
@@ -394,7 +458,7 @@ class Qwen4Runtime:
             session = self._session = dict(weights=weights, port=port, key=key, process=proc, log=log,
                                            profile=profile, route=route, ready=False)
         try:
-            notify(f'Loading {QWEN4_LABEL} with llama.cpp {ENGINE_TAG}. The first load may take several minutes.', 0, 0)
+            notify(f'Loading {label} with llama.cpp {ENGINE_TAG}. The first load may take several minutes.', 0, 0)
             started = time.monotonic()
             deadline, next_update = started + 480, started + 15
             while time.monotonic() < deadline:
@@ -406,7 +470,7 @@ class Qwen4Runtime:
                         log.seek(max(0, log.tell() - 3200))
                         tail = log.read().decode(errors='replace').replace(key, '[private]')
                         raise RuntimeError('Qwen4 could not start. ' + ' '.join(tail.strip().splitlines()[-3:])[-600:])
-                if _healthy(port, key):
+                if _healthy(port, key, model):
                     with self._guard:
                         check()
                         try:
@@ -423,7 +487,7 @@ class Qwen4Runtime:
                         return profile, route
                 if time.monotonic() >= next_update:
                     seconds = int(time.monotonic() - started)
-                    notify(f'Loading {QWEN4_LABEL} · {seconds}s elapsed. Waiting for the local model server.', 0, 0)
+                    notify(f'Loading {label} · {seconds}s elapsed. Waiting for the local model server.', 0, 0)
                     next_update = time.monotonic() + 15
                 cancel.wait(.25)
             raise TimeoutError('Qwen4 took too long to load. Free RAM or choose a smaller local model.')

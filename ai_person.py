@@ -14,7 +14,7 @@ from live_voice import LiveVoice
 from chat_intent import chat_web_query, media_request, neutral_greeting, requests_new_blender_scene
 from chat_web import lookup_chat_web, public_source_url
 from model_library import DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL
-from qwen4_runtime import QWEN4_LABEL, QWEN4_MODEL
+from qwen4_runtime import EDITIONS, NATIVE_QWEN_MODELS, QWEN4_LABEL, QWEN4_MODEL, QWEN4_RESEARCH_MODEL
 from quantum_math import quantum_reply
 from evidence_graph import evidence_reply
 from person_stage import MOODS, PersonStage
@@ -73,6 +73,8 @@ class Direction:
 def pick_model(choice, records, hardware, residency, *, qwen4_ready=False):
     from routing import matching_model
     from runtime_diagnostics import resident_model
+    if choice in EDITIONS:
+        return choice
     if choice in (DEFAULT_LOCAL_MODEL,QWEN_LOCAL_MODEL,QWEN4_MODEL,'qwen3.5:9b','qwen3:8b'):
         return choice
     vram = max((int(g.get('vram_bytes') or 0) for g in hardware.get('gpus', [])), default=0)
@@ -97,7 +99,7 @@ def installed_choice(state, choice, qwen4_ready=False):
     from hardware_probe import cached
     from routing import LOCAL_PORT, installed_model_records, matching_model
     from runtime_diagnostics import running_probe, resident_model
-    if choice==QWEN4_MODEL:
+    if choice in NATIVE_QWEN_MODELS:
         return choice,qwen4_ready,{}
     try:
         records = installed_model_records(timeout=2)
@@ -105,7 +107,7 @@ def installed_choice(state, choice, qwen4_ready=False):
         records = []
     residency = running_probe(LOCAL_PORT) if records else {}
     model = pick_model(choice, records, cached(state), residency, qwen4_ready=qwen4_ready)
-    if model==QWEN4_MODEL:
+    if model in NATIVE_QWEN_MODELS:
         return model,True,{}
     return model, matching_model([r['name'] for r in records], model), resident_model(residency, model) or {}
 
@@ -115,7 +117,7 @@ def preload(state, choice, stop, native_ready=False):
     from routing import LOCAL_PORT
     try:
         model, installed, resident = installed_choice(state, choice, native_ready)
-        if model==QWEN4_MODEL or not installed or resident or stop.is_set():
+        if model in NATIVE_QWEN_MODELS or not installed or resident or stop.is_set():
             return
         payload = {'model':model, 'messages':[], 'stream':True, 'keep_alive':'15m', 'options':{'num_ctx':4096}}
         for _ in stream_chat(f'http://127.0.0.1:{LOCAL_PORT}',payload,stop,local_only=True):
@@ -177,6 +179,11 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
     from agent_focus import resolve_focus
     query = chat_web_query(body)
     previous=next((m['content'] for m in reversed(history[:-1]) if m.get('role')=='user'),'')
+    if re.fullmatch(r"(?:please )?(?:look (?:that|it) up|(?:search|check|verify|fact[- ]check) (?:that|it)(?: online)?)[?.! ]*",body,re.I):
+        query = chat_web_query(previous) if previous else None
+        if not query:
+            emit('message', {'role':'assistant','content':'Which public topic should I look up?'})
+            return
     if not query and previous and re.search(r'\bwhat (?:I|I had) just asked(?: about)?[?.!\s]*$|\bwhat did I (?:just|last) ask(?: (?:you|about)){0,2}[?.!\s]*$',question,re.I):
         if not stop.is_set():
             emit('message',{'role':'assistant','content':'You asked, “'+previous.strip()+'”'})
@@ -204,14 +211,22 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
     if stop.is_set():
         return
     emit('model', model)
+    from model_identity import identity_question, route_identity
+    if identity_question(body):
+        identity = route_identity('Zero', model, 'local_large' if model in NATIVE_QWEN_MODELS else 'local')
+        if not installed:
+            identity += ' This model still needs setup in Models.'
+        emit('message', {'role':'assistant', 'content': identity})
+        return
     stream=partial(stream_chat, local_only=True)
     url=f'http://127.0.0.1:{LOCAL_PORT}'
-    if model==QWEN4_MODEL:
+    if model in NATIVE_QWEN_MODELS:
         if not native_profile:
             raise ValueError('Open Models → Recommended and install Qwen4 35B A3B to use it for this call.')
         from agent_core import provider_messages
         from provider_stream import stream_provider
-        profile,_=native_profile(stop,lambda label,*_:emit('status',label))
+        notify = lambda label,*_:emit('status',label)
+        profile,_ = native_profile(stop, notify, model) if model in EDITIONS else native_profile(stop, notify)
         url=profile.base_url
         def stream(url, payload, cancel):
             options=dict(payload.get('options') or {})
@@ -250,9 +265,10 @@ class PersonPage(QWidget):
     setupVideo = Signal()
 
     def __init__(self, state, parent=None, *, motion=True, native_profile=None, native_ready=None, native_release=None,
-                 create_in_studio=None, web_settings=None):
+                 create_in_studio=None, web_settings=None, native_default=QWEN4_MODEL):
         super().__init__(parent)
         self.state = Path(state)
+        self.native_default = native_default if native_default in NATIVE_QWEN_MODELS else QWEN4_RESEARCH_MODEL
         self.native_profile = native_profile
         self.native_ready = native_ready or (lambda:False)
         self.native_release = native_release
@@ -293,6 +309,8 @@ class PersonPage(QWidget):
                              ('Qwen3.5 9B','qwen3.5:9b'), ('Qwen3 8B','qwen3:8b'),
                              (QWEN4_LABEL+' · Local large',QWEN4_MODEL),('Qwen3.6 35B A3B',QWEN_LOCAL_MODEL)]:
             self.choice.addItem(title, model)
+        for key, (label, *_) in EDITIONS.items():
+            self.choice.addItem(label, key)
         header.addWidget(self.choice)
         models = QPushButton('Models')
         models.clicked.connect(self.models)
@@ -305,6 +323,13 @@ class PersonPage(QWidget):
         video.setContentsMargins(0,0,9,0)
         self.stage = PersonStage(state,motion=motion)
         video.addWidget(self.stage, 1)
+        self.caption = QLabel()
+        self.caption.setTextFormat(Qt.PlainText)
+        self.caption.setAlignment(Qt.AlignCenter)
+        self.caption.setWordWrap(True)
+        self.caption.setAccessibleName('Live call captions')
+        self.caption.hide()
+        video.addWidget(self.caption)
         controls = QHBoxLayout()
         controls.addWidget(QLabel('Expression'))
         self.mood = QComboBox()
@@ -321,6 +346,10 @@ class PersonPage(QWidget):
         self.video_menu.aboutToShow.connect(self._video_menu)
         self.videos.setMenu(self.video_menu)
         controls.addWidget(self.videos)
+        self.captions = QCheckBox('Captions')
+        self.captions.setChecked(True)
+        self.captions.toggled.connect(self.draw_transcript)
+        controls.addWidget(self.captions)
         controls.addStretch()
         self.motion = QCheckBox('Motion')
         self.motion.setChecked(motion)
@@ -385,6 +414,7 @@ class PersonPage(QWidget):
         self.voice.interruptRequested.connect(self.cancel_reply)
         self.voice.warning.connect(self.warn)
         self.load()
+        self.captions.toggled.connect(self.save)
         self.choice.currentIndexChanged.connect(self.save)
         self.controls.headset.toggled.connect(self.save)
         self.controls.voices.triggered.connect(self.save)
@@ -462,6 +492,7 @@ class PersonPage(QWidget):
             self.history = [m for m in data['messages'] if isinstance(m,dict) and m.get('role') in ('user','assistant') and isinstance(m.get('content'),str)]
             self.choice.setCurrentIndex(max(0,self.choice.findData(data.get('model','auto'))))
             self.controls.headset.setChecked(data.get('headphones') is True)
+            self.captions.setChecked(data.get('captions', True) is not False)
             for action in self.controls.voices.actions():
                 if action.data()==data.get('voice','auto'):
                     action.setChecked(True)
@@ -479,7 +510,7 @@ class PersonPage(QWidget):
                 self.file = self.file.with_name(f'conversation-recovered-{time.time_ns()}.json')
 
     def save(self, *_):
-        data = dict(messages=self.history,model=self.choice.currentData(),headphones=self.controls.headset.isChecked(),
+        data = dict(messages=self.history,model=self.choice.currentData(),captions=self.captions.isChecked(),headphones=self.controls.headset.isChecked(),
                     voice=self.voice.output.preference,motion=self.motion.isChecked(),live_gpu=self.stage.live_gpu,
                     original_speech=self.stage.original_speech,procedural=self.stage.procedural)
         try:
@@ -517,10 +548,15 @@ class PersonPage(QWidget):
             self.cancel_reply()
             self.warn('')
             self.preload_stop = threading.Event()
-            threading.Thread(target=preload,args=(self.state,self.choice.currentData(),self.preload_stop,self.native_ready()),daemon=True).start()
+            threading.Thread(target=preload,args=(self.state,self.choice.currentData(),self.preload_stop,self._native_available(self.choice.currentData())),daemon=True).start()
             self.voice.start()
             if self.stage.motion:
                 self.stage.warm_video()
+
+    def _native_available(self, choice):
+        if choice in EDITIONS:
+            return self.native_ready(choice) if self.native_profile else False
+        return self.native_ready()
 
     def send_input(self):
         text = self.input.text().strip()
@@ -598,11 +634,17 @@ class PersonPage(QWidget):
             if not stop.is_set() and kind in ('status','model','delta','message','sources'):
                 events.event.emit(serial, kind, data)
         history, selection = list(self.history), self.choice.currentData()
+        if selection == 'auto' and self.native_default in EDITIONS and self._native_available(self.native_default):
+            from hardware_probe import cached
+            hardware = cached(self.state)
+            if pick_model('auto', [], hardware, {}, qwen4_ready=True) == QWEN4_MODEL:
+                selection = self.native_default
+        ready = self._native_available(selection)
         web_settings = self.web_settings()
         def work():
             try:
                 reply(self.state,history,selection,stop,publish,native_profile=self.native_profile,
-                      native_ready=self.native_ready(),performance_note=performance_note,**web_settings)
+                      native_ready=ready,performance_note=performance_note,**web_settings)
             except Exception as exc:
                 if not stop.is_set():
                     events.event.emit(serial,'error',str(exc) or type(exc).__name__)
@@ -634,7 +676,7 @@ class PersonPage(QWidget):
                 self.take(*self.direction.feed(data.get('content',''),final=True))
             self.take(*self.direction.feed('',final=True))
         elif kind=='model':
-            title = {DEFAULT_LOCAL_MODEL:'OpenZero 1.7B',QWEN_LOCAL_MODEL:'Qwen3.6 35B A3B',QWEN4_MODEL:QWEN4_LABEL}.get(data,data)
+            title = {DEFAULT_LOCAL_MODEL:'OpenZero 1.7B',QWEN_LOCAL_MODEL:'Qwen3.6 35B A3B',QWEN4_MODEL:QWEN4_LABEL, **{k:v[0] for k,v in EDITIONS.items()}}.get(data,data)
             self.info.setText('On this device  ·  '+title)
         elif kind=='status':
             self.controls.status.setText(str(data))
@@ -691,6 +733,12 @@ class PersonPage(QWidget):
         super().hideEvent(event)
 
     def draw_transcript(self):
+        latest = self.history[-1] if self.history else {}
+        caption = self.part or latest.get('content', '')
+        prefix = 'Zero' if self.part or latest.get('role') == 'assistant' else 'You'
+        tail = caption[-190:].split(' ', 1)[-1] if len(caption) > 190 else caption
+        self.caption.setText(prefix + ' · ' + tail)
+        self.caption.setVisible(bool(tail and self.captions.isChecked()))
         bar = self.transcript.verticalScrollBar()
         bottom = bar.value() >= bar.maximum()-3
         pos = bar.value()

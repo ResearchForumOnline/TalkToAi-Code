@@ -45,7 +45,21 @@ def repo_slug(url):
     return f'{owner}/{name}'
 
 
-def github_request(body):
+def github_request(body, current=''):
+    body = body.strip()
+    if url := re.fullmatch(r'(?:https://)?github\.com/([\w.-]+/[\w.-]+)/?[.!?]?', body, re.I):
+        return 'check', 'https://github.com/' + url[1].rstrip('.')
+    short = re.search(r'(?<![\w/:.-])([A-Za-z0-9][\w-]{0,38}/[\w.-]+)(?=[\s!?,.]|$)', body)
+    if short and not REPO_URL.search(body) and (re.search(r'\b(?:github|repo(?:sitory)?)\b', body, re.I)
+            or re.fullmatch(r'(?:open|clone|review|inspect|build|check)\s+' + re.escape(short[0]) + r'[.!?]?', body, re.I)):
+        body = body[:short.start()] + 'https://github.com/' + short[1] + body[short.end():]
+    linked = REPO_URL.search(body)
+    target = linked[0].rstrip('.,!?)') if linked else current
+    if target and re.match(r'^(?:what|which|show|list|check|get|find|any|are there)\b', body, re.I):
+        if re.search(r'\b(?:latest|newest|last) (?:github )?release\b|\brelease notes\b', body, re.I):
+            return 'release', target
+        if re.search(r'\b(?:open |github )?(?:issues|pull requests)\b', body, re.I):
+            return ('pulls' if re.search(r'\bpull requests\b', body, re.I) else 'issues'), target
     if _PUBLISH_README.fullmatch(body):
         return 'publish_readme', ''
     if ACCOUNT.fullmatch(body):
@@ -58,12 +72,15 @@ def github_request(body):
         return 'profile', ''
     if not url and action and _README.search(body) and re.search(r'\b(?:my|this) github (?:repo|repository)\b', body, re.I):
         return 'readme', ''
+    if not url and current and action and re.search(r'\b(?:this|that|the|same) (?:github )?(?:repo(?:sitory)?|project)\b', body, re.I):
+        return github_request(body + ' ' + current)
     if action and url:
         verb = action[0].lower()
         if re.search(r'\b(?:build|compile)\b', body[:url.start()], re.I):
             verb = 'build'
         elif re.search(r'\b(?:improve|fix|update|rewrite|redesign)\b', body[:url.start()], re.I):
             verb = 'improve'
+        verb = {'compile':'build','fix':'improve','rewrite':'improve','redesign':'improve','update':'improve'}.get(verb,verb)
         return verb, url[0].rstrip('.,!?)')
     return None
 
@@ -120,6 +137,54 @@ def repositories(token):
 
 def repository(url, token=''):
     return _summary(_api('/repos/' + repo_slug(url), token))
+
+
+def project_activity(action, repo, token):
+    slug = repo_slug(repo['url'])
+    endpoint = '/repos/' + slug
+    if action == 'release':
+        rows = _api(endpoint + '/releases?per_page=8', token)
+        if not isinstance(rows, list):
+            raise ValueError('GitHub returned an unexpected release list.')
+        stable = next((r for r in rows if isinstance(r, dict) and not r.get('draft') and not r.get('prerelease')), None)
+        if stable is None:
+            return 'No stable release appeared in the recent releases for ' + slug + '. ' + repo['url'] + '/releases'
+        tag = str(stable.get('tag_name') or '')[:160]
+        return f"{slug} · {tag} · {str(stable.get('published_at') or '')[:10]}\\n{repo['url']}/releases/tag/{quote(tag, safe='')}"
+    rows = _api(endpoint + '/' + action + '?state=open&per_page=30', token)
+    if not isinstance(rows, list):
+        raise ValueError('GitHub returned an unexpected project activity list.')
+    label = 'pull requests' if action == 'pulls' else 'issues'
+    items = [r for r in rows if isinstance(r, dict) and type(r.get('number')) is int
+             and (action == 'pulls' or 'pull_request' not in r)]
+    lines = [f"{slug} · open {label}"]
+    for row in items[:8]:
+        number = row['number']
+        title = ' '.join(str(row.get('title') or '').split())[:180]
+        lines.append(f"#{number} {title} — {repo['url']}/{'pull' if action == 'pulls' else 'issues'}/{number}")
+    if not items:
+        lines.append('No matching items in the latest results.')
+    return '\\n'.join(lines)
+
+
+def signed_in_token():
+    """Reuse the sign-in the user selects. Credentials stay out of argv and UI output."""
+    options = dict(cwd=Path.home(), capture_output=True, text=True, timeout=100,
+                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GH_PROMPT_DISABLED='1')
+    cli = shutil.which('gh')
+    if cli:
+        run = subprocess.run([cli, 'auth', 'token', '--hostname', 'github.com'], env=env, **options)
+        if run.returncode == 0 and TOKEN.fullmatch(run.stdout.strip()):
+            return run.stdout.strip()
+    git = shutil.which('git')
+    if git:
+        run = subprocess.run([git, 'credential-manager', 'get'], env=env, input='protocol=https\\nhost=github.com\\n\\n', **options)
+        for line in run.stdout.splitlines() if run.returncode == 0 else ():
+            field, _, value = line.partition('=')
+            if field == 'password' and TOKEN.fullmatch(value):
+                return value
+    raise ValueError('GitHub sign-in was unavailable. Use a fine-grained token or sign in with GitHub CLI.')
 
 
 def profile_repository(token):

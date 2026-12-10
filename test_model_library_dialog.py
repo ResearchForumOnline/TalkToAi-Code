@@ -37,7 +37,7 @@ class ModelDialogTests(unittest.TestCase):
     def test_qwen4_reuses_previous_drive_when_new_downloads_move(self):
         previous=self.root/'other-drive'
         shard=previous/'model.gguf'
-        with patch.object(ui,'qwen4_weights',side_effect=lambda folder:shard if folder==previous else None):
+        with patch.object(ui,'qwen4_weights',side_effect=lambda folder,model=ui.QWEN4_MODEL: shard if folder==previous and model==ui.QWEN4_MODEL else None):
             dialog=ui.ModelLibraryDialog(None,self.root,self.selected,self.removed,Mock(),Mock(),Mock(),qwen4_root=previous)
         self.addCleanup(dialog.close)
         self.assertIn('Use installed',dialog.qwen4_button.text())
@@ -49,21 +49,21 @@ class ModelDialogTests(unittest.TestCase):
 
     def test_install_click_immediately_shows_status_then_explains_error(self):
         with patch.object(ui, 'require_model_runtime', side_effect=ConnectionError('Install Ollama using the official installer.')):
-            self.dialog.presets[1].click()
+            self.dialog.legacy_large_button.click()
             self.assertIn('Preparing Qwen', self.dialog.status.text())
             self.assertEqual(self.dialog.progress.maximum(), 0)
             self.assertTrue(self.dialog.stop.isEnabled())
             self.assertFalse(self.dialog.presets[0].isEnabled())
             self.run_worker()
         self.assertIn('Error · Install Ollama', self.dialog.status.text())
-        self.assertTrue(self.dialog.presets[1].isEnabled())
+        self.assertTrue(self.dialog.legacy_large_button.isEnabled())
         self.selected.assert_not_called()
 
     def test_successful_preset_uses_exact_installed_model_for_large_route(self):
         with patch.object(ui, 'require_model_runtime') as setup, patch.object(
             ui, 'install_model', return_value=QWEN_LOCAL_MODEL,
         ) as install:
-            self.dialog.presets[1].click()
+            self.dialog.legacy_large_button.click()
             self.run_worker()
         setup.assert_called_once()
         self.assertEqual(install.call_args.args[0], QWEN_LOCAL_MODEL)

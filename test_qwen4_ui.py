@@ -127,7 +127,7 @@ class Qwen4UITests(unittest.TestCase):
         self.addCleanup(case.doCleanups)
         case.setUp()
         window = case.w
-        self.assertEqual(window.config['local_large_model'], QWEN4_MODEL)
+        self.assertEqual(window.config['local_large_model'], studio.QWEN4_RESEARCH_MODEL)
         self.assertEqual(window.config['local_model'], studio.DEFAULT_LOCAL_MODEL)
         url = f'http://127.0.0.1:{server.server_port}/v1'
         profile = ProviderProfile('Qwen4', url, QWEN4_MODEL, engine='llama.cpp', cost_tier='self_hosted')
