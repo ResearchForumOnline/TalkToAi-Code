@@ -28,6 +28,115 @@ _README = re.compile(r'(?:\breadme\b|\blanding page\b)', re.I)
 _PUBLISH_README = re.compile(r'(?:publish|commit|push) (?:the |this |my )?github (?:profile )?readme[.!?]*', re.I)
 _README_FILE = re.compile(r'README\.md\Z', re.I)
 _SHA = re.compile(r'[0-9a-f]{40}\Z')
+_WORKFLOW_URL = re.compile(r'(https://github\.com/[\w-]+/[\w.-]+)/actions'
+                           r'(?:/runs/([1-9]\d{0,19})(?:/job/[1-9]\d{0,19})?)?/?(?:[?#][^\s<>]*)?', re.I)
+_BUILD_QUERY = re.compile(r'\b(?:github actions?|(?:ci|workflow|build) (?:status|runs?|results?|failures?|errors?)|'
+                          r'(?:latest|last|failed|cancelled|canceled) (?:github )?(?:workflows?|builds?|runs?)|'
+                          r'(?:workflow|build|ci) (?:fail(?:ed)?|was cancelle?d))\b', re.I)
+
+
+def workflow_request(body, current=''):
+    """Route only a direct run link or a read request. Discard email tracking parameters."""
+    body = re.sub(r'^(?:(?:please|zero|hey|sir)[, ]+|(?:can|could|would) you )+', '', body.strip(), flags=re.I)
+    url = REPO_URL.search(body)
+    link = url[0].rstrip('.,!?)') if url else ''
+    run = _WORKFLOW_URL.fullmatch(link)
+    question = re.match(r'^(?:what|which|show|list|check|get|find|any|are there|why|how did|did|has|is|inspect|review|investigate)\b', body, re.I)
+    if run and (question or body.rstrip('.,!?)') == link):
+        return 'workflow', run[1] + ('/actions/runs/' + run[2] if run[2] else '')
+    if not question or not _BUILD_QUERY.search(body) or re.match(
+            r'^(?:what (?:is|are) github actions?\b|how (?:do|can|to)\b)', body, re.I):
+        return None
+    if url and not REPOSITORY.fullmatch(link):
+        return None
+    short = re.search(r'(?<![\w/:.-])([A-Za-z0-9][\w-]{0,38}/[A-Za-z0-9_.-]+)(?=[\s!?,.]|$)', body)
+    if not link and short:
+        link = 'https://github.com/' + short[1].rstrip('.')
+    if not link and re.search(r'\btalk\s*to\s*ai\s*code\b', body, re.I):
+        link = 'https://github.com/ResearchForumOnline/TalkToAi-Code'
+    if not link and not current and not re.search(r'\bgithub\b', body, re.I):
+        return None
+    return ('failed_workflow' if re.search(r'\bfailed (?:github )?(?:workflow|build|run)\b', body, re.I)
+            else 'workflow'), link or current
+
+
+def clean_run_links(text):
+    def clean(match):
+        run = _WORKFLOW_URL.fullmatch(match[0])
+        return re.split(r'[?#]', match[0], 1)[0] if run else match[0]
+    return REPO_URL.sub(clean, text)
+
+
+def workflow_report(url, token, cancel, *, failed=False):
+    """Return an observed status with a short spoken version and canonical GitHub links."""
+    def get(path):
+        if cancel.is_set():
+            raise InterruptedError()
+        result = _api(endpoint + path, token)
+        if cancel.is_set():
+            raise InterruptedError()
+        if not isinstance(result, dict):
+            raise ValueError('GitHub returned an unexpected workflow response.')
+        return result
+
+    def label(value):
+        return re.sub(r'[^\w .+()/-]', '', ' '.join(str(value or '').split()))[:100].strip()
+
+    if not url:
+        raise ValueError('Which repository should I check? Paste a GitHub repository or Actions run link.')
+    match = _WORKFLOW_URL.fullmatch(url)
+    slug = repo_slug(match[1] if match else url)
+    base = 'https://github.com/' + slug
+    endpoint = '/repos/' + slug + '/actions/runs'
+    number = match[2] if match else None
+    if number:
+        run = get('/' + number)
+    else:
+        runs = get('?per_page=1' + ('&status=failure' if failed else '')).get('workflow_runs')
+        if not isinstance(runs, list):
+            raise ValueError('GitHub did not return a workflow list.')
+        if not runs:
+            noun = 'failed runs' if failed else 'workflow runs'
+            return base, f'I found no {noun} for {slug}.', [{'title':'GitHub Actions', 'url':base+'/actions'}]
+        run = runs[0]
+    if (not isinstance(run, dict) or type(run.get('id')) is not int or run['id'] <= 0
+            or (number and int(number) != run['id'])):
+        raise ValueError('GitHub returned an unexpected workflow run.')
+    path = '/' + str(run['id'])
+    link = base + '/actions/runs' + path
+    title = label(run.get('name')) or 'Workflow'
+    state = label(run.get('conclusion') or run.get('status')).replace('_', ' ') or 'unknown'
+    sources = [{'title':f'{title} · run {run["id"]}', 'url':link}]
+    outcome = {'success':'passed','failure':'failed','cancelled':'was cancelled',
+               'in progress':'is running','queued':'is queued','timed out':'timed out'}.get(state,'has status '+state)
+    summary = f'The {title} run for {slug.split("/")[-1]} {outcome}.'
+    jobs = get(path + '/jobs?filter=latest&per_page=50')
+    items = jobs.get('jobs')
+    if not isinstance(items, list):
+        raise ValueError('GitHub did not return workflow jobs.')
+    details = []
+    for job in items:
+        if not isinstance(job, dict):
+            continue
+        result = label(job.get('conclusion') or job.get('status')).replace('_', ' ') or 'unknown'
+        name = label(job.get('name')) or 'Job'
+        if result in ('success', 'skipped', 'neutral'):
+            continue
+        detail = name + ' · ' + result
+        steps = job.get('steps')
+        if isinstance(steps, list):
+            problem = next((label(step.get('name')) for step in steps if isinstance(step, dict)
+                            and step.get('conclusion') in ('failure', 'cancelled', 'timed_out')), '')
+            if problem:
+                detail += ' at ' + problem
+        details.append(detail)
+        if type(job.get('id')) is int and job['id'] > 0 and len(sources) < 4:
+            sources.append({'title':name, 'url':link+'/job/'+str(job['id'])})
+    if details:
+        summary += ' ' + '. '.join(details[:4]) + '.'
+    if len(details) > 4 or jobs.get('total_count', len(items)) != len(items):
+        summary += ' See the run for more jobs.'
+    return base, summary, sources
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -50,6 +159,8 @@ def repo_slug(url):
 
 def github_request(body, current=''):
     body = body.strip()
+    if request := workflow_request(body, current):
+        return request
     if CONNECT.fullmatch(body):
         return 'connect', ''
     parts = re.split(r'\s+and(?: then)?\s+', body, maxsplit=1, flags=re.I)

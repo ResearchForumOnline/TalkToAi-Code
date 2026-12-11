@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel
 from live_voice import LiveVoice
 from chat_intent import chat_web_query, media_request, neutral_greeting, requests_new_blender_scene
 from chat_web import lookup_chat_web, public_source_url
+from github_connector import clean_run_links, workflow_report, workflow_request
 from model_library import DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL
 from qwen4_runtime import EDITIONS, NATIVE_QWEN_MODELS, QWEN4_LABEL, QWEN4_MODEL, QWEN4_RESEARCH_MODEL
 from quantum_math import quantum_reply
@@ -31,9 +32,65 @@ _PERSON_CAPABILITIES = re.compile(
     r"(?:can you|are you able to) (?:search|browse) the (?:web|internet)|"
     r"do you have (?:web|internet) access)[.!?]*", re.I,
 )
-_PERSON_INTRO = ('I’m Zero, the AI person in TalkToAi Code. You can talk to me or type a message. '
-                 'Ask me to search the web for a public topic and I’ll show the sources in the conversation. '
-                 'I can also check small quantum circuits locally.')
+_PERSON_INTRO = ('I’m Zero, the AI person in TalkToAi Code. We can bounce ideas around or work through a problem together. '
+                 'Ask me to check a GitHub build or search the web and I’ll show the sources here.')
+
+_CODE_BRIEF = re.compile(r'^(?:(?:hey|hi) )?(?:zero[,! ]+)?(?:(?:please|can you|could you)[, ]+)*'
+                         r'(?:(?:ask|tell) (?:the )?code(?: agent)? to[ ,:]+|'
+                         r'(?:start|open|create) a code task(?: to| for)?[ ,:]+)(.+)$',re.I|re.S)
+
+
+def _recent_sources(history):
+    for turn in reversed(history[:-1]):
+        if turn.get('role') != 'assistant' or turn.get('interrupted') or not isinstance(turn.get('sources'), list):
+            continue
+        links = [{'title': str(s.get('title') or s['url'])[:140], 'url':s['url']} for s in turn['sources'][:4]
+                 if isinstance(s, dict) and public_source_url(s.get('url'))]
+        if links:
+            return links
+    return []
+
+
+def _last_run(history):
+    for source in _recent_sources(history):
+        if re.fullmatch(r'https://github\.com/[\w-]+/[\w.-]+/actions/runs/[1-9]\d*',source['url']):
+            return source['url']
+    return ''
+
+
+def _call_tools(body, history, stop, emit, github_context):
+    if re.fullmatch(r"(?:(?:can|could|would) you |please )?(?:(?:show|repeat|bring back|read|list)(?: me)? "
+                    r"(?:the |your |those |my |last |previous )*(?:sources|links)(?: again)?|"
+                    r"where did you (?:find|get|read|see) (?:it|that)|what (?:were|are) your sources)[?.! ]*", body, re.I):
+        links = _recent_sources(history)
+        if not links:
+            return 'We haven’t used any sources yet. What would you like me to look up?'
+        from urllib.parse import urlsplit
+        hosts = list(dict.fromkeys(urlsplit(s['url']).hostname.removeprefix('www.') for s in links))
+        emit('sources', links)
+        return 'I’ve brought those links back. They’re from ' + ', '.join(hosts) + '.'
+    current, token = github_context
+    previous = next((m['github_url'] for m in reversed(history[:-1]) if m.get('role') == 'assistant'
+                     and isinstance(m.get('github_url'), str) and m.get('github_url')), '')
+    request = workflow_request(body, previous or current)
+    if not request and re.fullmatch(r'(?:(?:what|which) (?:job|step)s? failed|why did (?:it|that|the build) fail|'
+                                    r'check (?:it|that (?:build|run)) again)[.?! ]*',body,re.I):
+        if run := _last_run(history):
+            request=('workflow',run)
+    if request:
+        action, url = request
+        emit('status', 'Checking GitHub Actions…')
+        try:
+            base, summary, links = workflow_report(url, token, stop, failed=action == 'failed_workflow')
+        except InterruptedError:
+            return ''
+        except (ValueError, RuntimeError, OSError) as exc:
+            return str(exc)
+        if not stop.is_set():
+            emit('github_url', base)
+            emit('sources', links)
+        return summary
+    return None
 
 def person_prompt():
     profile = json.loads(AGENT_PROFILE.read_text(encoding='utf-8'))
@@ -126,13 +183,16 @@ def preload(state, choice, stop, native_ready=False, native_default=QWEN4_MODEL,
             if native_profile:
                 editions = (model,) if model in EDITIONS else ()
                 native_profile(stop, lambda *_:None, *editions)
+                return model if not stop.is_set() else None
             return
         if resident:
-            return
+            return model
         payload = {'model':model, 'messages':[], 'stream':True, 'keep_alive':'5m', 'options':{'num_ctx':4096}}
-        for _ in stream_chat(f'http://127.0.0.1:{LOCAL_PORT}',payload,stop,local_only=True):
+        for event in stream_chat(f'http://127.0.0.1:{LOCAL_PORT}',payload,stop,local_only=True):
             if stop.is_set():
-                break
+                return
+            if event.get('done'):
+                return model
     except (ConnectionError, OSError, ValueError, RuntimeError):
         pass  # A real turn reports runtime/installation errors with its recovery action.
 
@@ -236,7 +296,7 @@ def _device_demo(state):
 
 
 def reply(state, history, choice, stop, emit, *, native_profile=None, native_ready=False, performance_note='',
-          browser_name='auto', search_engine='auto', native_default=QWEN4_MODEL, warm_done=None):
+          browser_name='auto', search_engine='auto', native_default=QWEN4_MODEL, warm_done=None, github_context=('', '')):
     question=history[-1]['content']
     if stop.is_set():
         return
@@ -249,6 +309,10 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
             body = _ZERO_ADDRESS.sub('', question).strip()
             history = [*history[:-1], dict(history[-1], content=question)]
     local_result = neutral_greeting(question) or quantum_reply(question) or evidence_reply(question)
+    if not local_result:
+        local_result = _call_tools(body, history, stop, emit, github_context)
+        if stop.is_set():
+            return
     if not local_result and _TOOL_DEMO.search(body):
         emit('status', 'Checking the local clock and device report…')
         local_result = _device_demo(state)
@@ -370,6 +434,7 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
 
 class _Events(QObject):
     event = Signal(int, str, object)
+    warmed = Signal(object,object)
     imported = Signal(str, str)
 
 
@@ -380,7 +445,7 @@ class PersonPage(QWidget):
     setupVideo = Signal()
 
     def __init__(self, state, parent=None, *, motion=True, native_profile=None, native_ready=None, native_release=None,
-                 create_in_studio=None, web_settings=None, native_default=QWEN4_MODEL):
+                 create_in_studio=None, web_settings=None, native_default=QWEN4_MODEL, github_context=None, code_draft=None):
         super().__init__(parent)
         self.state = Path(state)
         self.native_default = native_default if native_default in NATIVE_QWEN_MODELS else QWEN4_RESEARCH_MODEL
@@ -389,6 +454,8 @@ class PersonPage(QWidget):
         self.native_release = native_release
         self.create_in_studio = create_in_studio
         self.web_settings = web_settings or dict
+        self.github_context = github_context or (lambda: ('', ''))
+        self.turn_repo = ''
         self.file = self.state/'ai-person'/'conversation.json'
         self.history = []
         self.serial = 0
@@ -396,6 +463,8 @@ class PersonPage(QWidget):
         self.preload_stop = self.preload_done = None
         self.part = ''
         self.first_text_seconds = None
+        self.code_draft=code_draft
+        self.turn_metrics = {}
         self.turn_model_label = None
         self.turn_started = None
         self._rendered_key = self._rendered_part = None
@@ -407,6 +476,7 @@ class PersonPage(QWidget):
         self.voice = LiveVoice(state, self, persona=True)
         self.events = _Events(self)
         self.events.event.connect(self._event, Qt.QueuedConnection)
+        self.events.warmed.connect(self._warmed, Qt.QueuedConnection)
         self.events.imported.connect(self._clip_imported, Qt.QueuedConnection)
         self.flush = QTimer(self)
         self.flush.setSingleShot(True)
@@ -423,6 +493,10 @@ class PersonPage(QWidget):
         heading = QLabel('AI Person')
         heading.setStyleSheet('font-size:25px;font-weight:650;padding-left:12px;')
         header.addWidget(heading, 1)
+        self.focus_video = QPushButton('Focus video')
+        self.focus_video.setCheckable(True)
+        self.focus_video.setToolTip('Hide the conversation while keeping captions and call controls.')
+        header.addWidget(self.focus_video)
         self.choice = QComboBox()
         self.choice.setAccessibleName('Conversation model')
         self.choice.setToolTip('Auto chooses a local model for this computer. A selected model stays pinned for calls.')
@@ -479,12 +553,21 @@ class PersonPage(QWidget):
         video.addLayout(controls)
         split.addWidget(left)
         right = QFrame()
+        self.focus_video.toggled.connect(right.setHidden)
+        self.focus_video.toggled.connect(lambda on:self.focus_video.setText('Show chat' if on else 'Focus video'))
         side = QVBoxLayout(right)
         side.setContentsMargins(15,0,0,0)
         title = QHBoxLayout()
         subtitle = QLabel('Conversation')
         subtitle.setStyleSheet('font-size:18px;font-weight:600;')
         title.addWidget(subtitle,1)
+        self.tools = QToolButton()
+        self.tools.setText('Call tools')
+        self.tools.setPopupMode(QToolButton.InstantPopup)
+        self.tools_menu=QMenu(self.tools)
+        self.tools.setMenu(self.tools_menu)
+        self.tools_menu.aboutToShow.connect(self._tools_menu)
+        title.addWidget(self.tools)
         new = QPushButton('New chat')
         new.clicked.connect(self.new_chat)
         title.addWidget(new)
@@ -542,6 +625,37 @@ class PersonPage(QWidget):
         self.motion.toggled.connect(self.save)
         self.draw_transcript()
 
+    def _tools_menu(self):
+        self.tools_menu.clear()
+        prepare=self.tools_menu.addAction('Warm up model before calling',self.warm_model)
+        prepare.setEnabled(not self.voice.active and not self.stop_event and
+                           (not self.preload_done or self.preload_done.is_set()))
+        self.tools_menu.addSeparator()
+        def draft(prompt):
+            self.input.setText(prompt)
+            self.input.setFocus()
+            self.input.setCursorPosition(len(prompt))
+        for title,prompt in [('Search the web…','Search the web for '),
+                             ('Check a GitHub build…','Check the latest GitHub build for '),
+                             ('Last failed build…','Check the last failed build for ')]:
+            self.tools_menu.addAction(title,lambda checked=False,p=prompt:draft(p))
+        if self.create_in_studio:
+            self.tools_menu.addAction('Create an image…',lambda:draft('Make an image of '))
+            self.tools_menu.addAction('Create a video…',lambda:draft('Make a 5 second video of '))
+        if self.code_draft:
+            self.tools_menu.addAction('Ask Code to…',lambda:draft('Ask Code to '))
+            run=self._recent_run()
+            if run:
+                self.tools_menu.addAction('Investigate build in Code',lambda:self.submit('Ask Code to investigate this build '+run))
+        self.tools_menu.addSeparator()
+        self.tools_menu.addAction('Check TalkToAi Code builds',lambda:self.submit('Check the latest build for TalkToAi Code'))
+        self.tools_menu.addAction('Check this computer',lambda:self.submit('Try some tools'))
+        again=self.tools_menu.addAction('Show sources again',lambda:self.submit('Show me those sources again'))
+        again.setEnabled(bool(_recent_sources([*self.history,{}])))
+
+    def _recent_run(self):
+        return _last_run([*self.history,{}])
+
     def _video_menu(self):
         self.video_menu.clear()
         procedural = self.video_menu.addAction('Use 3D avatar')
@@ -549,6 +663,11 @@ class PersonPage(QWidget):
         procedural.setChecked(self.stage.procedural)
         procedural.toggled.connect(self.stage.set_procedural)
         procedural.toggled.connect(self.save)
+        economy=self.video_menu.addAction('Low power · 15 fps, pause GPU lip sync')
+        economy.setCheckable(True)
+        economy.setChecked(self.stage.low_power)
+        economy.toggled.connect(self.stage.set_low_power)
+        economy.toggled.connect(self.save)
         self.video_menu.addSeparator()
         original=self.video_menu.addAction('Use audio-paced filmed performance')
         original.setCheckable(True)
@@ -559,6 +678,8 @@ class PersonPage(QWidget):
         gpu=self.video_menu.addAction('Use live GPU lip sync when installed')
         gpu.setCheckable(True)
         gpu.setChecked(self.stage.live_gpu)
+        gpu.setEnabled(not self.stage.low_power)
+        economy.toggled.connect(gpu.setDisabled)
         gpu.toggled.connect(self.stage.use_live_gpu)
         gpu.toggled.connect(self.save)
         self.video_menu.addAction('Import a performance video…',self.choose_clip)
@@ -620,6 +741,7 @@ class PersonPage(QWidget):
                     self.voice.output.preference = action.data()
             if isinstance(data.get('motion'), bool):
                 self.motion.setChecked(data['motion'])
+            self.stage.set_low_power(data.get('low_power') is True)
             self.stage.use_live_gpu(data.get('live_gpu',True) is not False)
             self.stage.set_original_speech(data.get('original_speech',True) is not False)
             self.stage.set_procedural(data.get('procedural') is True)
@@ -633,13 +755,15 @@ class PersonPage(QWidget):
     def save(self, *_):
         data = dict(messages=self.history,model=self.choice.currentData(),captions=self.captions.isChecked(),headphones=self.controls.headset.isChecked(),
                     voice=self.voice.output.preference,motion=self.motion.isChecked(),live_gpu=self.stage.live_gpu,
-                    original_speech=self.stage.original_speech,procedural=self.stage.procedural)
+                    original_speech=self.stage.original_speech,procedural=self.stage.procedural,low_power=self.stage.low_power)
         try:
             atomic_write(self.file,json.dumps(data,ensure_ascii=False).encode('utf-8'))
         except OSError as exc:
             self.warn('Could not save this conversation. '+str(exc))
 
     def warn(self, text):
+        if text:
+            self.focus_video.setChecked(False)
         self.notice.setText(text)
         self.notice.setVisible(bool(text))
 
@@ -654,6 +778,8 @@ class PersonPage(QWidget):
         self.history = []
         self.file = self.state/'ai-person'/'conversation.json'
         self.input.clear()
+        self.info.setText('On this device')
+        self.focus_video.setChecked(False)
         self.warn('')
         self.stage.expression('neutral')
         self.draw_transcript()
@@ -662,30 +788,45 @@ class PersonPage(QWidget):
     def select_expression(self):
         self.stage.expression(self.mood.currentData() if self.mood.currentData()!='auto' else self.explicit or 'neutral')
 
+    def warm_model(self):
+        if self.preload_done and not self.preload_done.is_set():
+            return
+        self.preload_stop = threading.Event()
+        done = self.preload_done = threading.Event()
+        choice, stop, default = self.choice.currentData(), self.preload_stop, self.native_default
+        self.info.setText('Warming up the call model… You can start talking now.')
+        def warm():
+            model=None
+            try:
+                ready = self._native_available(default if choice == 'auto' else choice)
+                model=preload(self.state, choice, stop, ready, default,
+                              self._acquire_native if self.native_profile else None)
+            except (OSError, ValueError, RuntimeError, InterruptedError):
+                pass
+            finally:
+                done.set()
+                if not stop.is_set():
+                    self.events.warmed.emit(done,model)
+        threading.Thread(target=warm, daemon=True).start()
+
+    @Slot(object,object)
+    def _warmed(self,done,model):
+        if done is self.preload_done and not self.stop_event:
+            self.info.setText('Ready to talk  ·  '+model if model else 'Warm-up unavailable. Check the selected model in Models.')
+
     def toggle_call(self):
         if self.voice.active:
             self.leave()
         else:
             self.cancel_reply()
             self.warn('')
-            self.preload_stop = threading.Event()
-            done = self.preload_done = threading.Event()
-            choice, stop = self.choice.currentData(), self.preload_stop
-            def warm():
-                try:
-                    ready = self._native_available(self.native_default if choice == 'auto' else choice)
-                    preload(self.state, choice, stop, ready, self.native_default,
-                            self._acquire_native if self.native_profile else None)
-                except (OSError, ValueError, RuntimeError, InterruptedError):
-                    pass  # A real turn reports setup or transport errors.
-                finally:
-                    done.set()
-            threading.Thread(target=warm, daemon=True).start()
+            self.warm_model()
             self.voice.start()
             if self.stage.motion:
                 self.stage.warm_video()
 
     def _model_changed(self):
+        self.info.setText('On this device')
         if self.preload_stop:
             self.preload_stop.set()
             self.preload_stop = self.preload_done = None
@@ -707,6 +848,10 @@ class PersonPage(QWidget):
             self.native_release()
         self._native_in_call = False
 
+    def set_native_default(self, model):
+        # Refresh Auto after an install without overwriting a pinned call choice.
+        self.native_default = model if model in NATIVE_QWEN_MODELS else QWEN4_RESEARCH_MODEL
+
     def _native_available(self, choice):
         if choice in EDITIONS:
             return self.native_ready(choice) if self.native_profile else False
@@ -723,6 +868,26 @@ class PersonPage(QWidget):
             self.controls.status.setToolTip('No words recognized. Watch the microphone level and try again.')
 
     def submit(self, text):
+        text = clean_run_links(text)
+        self.turn_repo = ''
+        match=_CODE_BRIEF.fullmatch(text.strip()) if self.code_draft else None
+        if match and match[1].strip():
+            if self.stop_event or self.voice.responding:
+                self.cancel_reply()
+                self.voice.interrupt()
+            brief=match[1].strip()
+            if re.search(r'\b(?:this|that) (?:build|run|workflow)\b',brief,re.I) and 'https://' not in brief:
+                run=self._recent_run()
+                if run:
+                    brief+=' '+run
+            self.history.append({'role':'user','content':text})
+            detail=self.code_draft(brief)
+            self.history.append({'role':'assistant','content':detail})
+            self.save()
+            self.draw_transcript()
+            if self.voice.active:
+                QTimer.singleShot(0,self.voice.listen)
+            return
         if self.create_in_studio:
             brief = re.sub(r'^\s*(?:hey\s+)?zero[\s,:!–—-]+', '', text, flags=re.I).strip()
             # Voice recognizers may spell the format out rather than returning "3D".
@@ -753,6 +918,8 @@ class PersonPage(QWidget):
         performance_note = ('Voice call is active.' if self.voice.active else 'This turn is typed. Voice call is off.')
         if self.create_in_studio:
             performance_note += ' A direct request for an image, video or Blender 3D scene opens a creation task in Studio.'
+        if self.code_draft:
+            performance_note += ' Say “Ask Code to” followed by a task to prepare an editable draft in Code. The caller reviews and sends it.'
         if self.voice.active:
             performance_note += ' Microphone is muted.' if self.voice.muted else ' Microphone input is enabled.'
         if self.stage.motion:
@@ -775,6 +942,7 @@ class PersonPage(QWidget):
         self.sources = []
         self.history.append({'role':'user','content':text})
         self.turn_started = time.monotonic()
+        self.turn_metrics = {}
         self.turn_model_label = None
         self.first_text_seconds = None
         self.save()
@@ -788,16 +956,18 @@ class PersonPage(QWidget):
             self.stage.status('thinking','Thinking')
         events = self.events
         def publish(kind, data):
-            if not stop.is_set() and kind in ('status','model','model_wait','delta','message','sources'):
+            if not stop.is_set() and kind in ('status','model','model_wait','delta','message','sources','github_url','metrics'):
                 events.event.emit(serial, kind, data)
         history, selection = list(self.history), self.choice.currentData()
+        github_context = self.github_context()
         warm_done = self.preload_done
         web_settings = self.web_settings()
         def work():
             try:
                 ready = self._native_available(self.native_default if selection == 'auto' else selection)
                 reply(self.state,history,selection,stop,publish,native_profile=self._acquire_native if self.native_profile else None,
-                      native_ready=ready,native_default=self.native_default,warm_done=warm_done,performance_note=performance_note,**web_settings)
+                      native_ready=ready,native_default=self.native_default,warm_done=warm_done,performance_note=performance_note,
+                      github_context=github_context,**web_settings)
             except Exception as exc:
                 if not stop.is_set():
                     events.event.emit(serial,'error',str(exc) or type(exc).__name__)
@@ -839,8 +1009,14 @@ class PersonPage(QWidget):
                 self.info.setText(f"{self.turn_model_label}  ·  Waiting {int(data['elapsed_seconds'])}s for first text")
         elif kind=='status':
             self.controls.status.setText(str(data))
+        elif kind=='metrics':
+            self.turn_metrics = {k:data[k] for k in ('load_seconds','prompt_seconds','tokens_per_second')
+                                 if isinstance(data.get(k),(float,int))}
         elif kind=='sources':
+            self.focus_video.setChecked(False)
             self.sources = data
+        elif kind=='github_url':
+            self.turn_repo = data
         elif kind=='error':
             self.warn(data)
         elif kind=='finished':
@@ -854,6 +1030,17 @@ class PersonPage(QWidget):
                         self.info.setText(f'{self.turn_model_label}  ·  First text in {self.first_text_seconds:g}s')
                 if self.sources:
                     entry['sources'] = self.sources
+                if self.turn_repo:
+                    entry['github_url'] = self.turn_repo
+                    self.info.setText('Checked GitHub Actions  ·  Open the run below')
+                elif self.sources and not self.turn_model_label:
+                    self.info.setText('Sources from this conversation')
+                elif not self.turn_model_label and (not self.preload_done or self.preload_done.is_set()):
+                    self.info.setText('On this device')
+                if self.turn_model_label:
+                    entry['model_label'] = self.turn_model_label
+                    if self.turn_metrics:
+                        entry['timings']=self.turn_metrics
                 self.history.append(entry)
             self.part = ''
             self.sources = []
@@ -862,6 +1049,7 @@ class PersonPage(QWidget):
             if self.voice.active:
                 self.voice.finish()
             else:
+                self.controls.show_state('ready','Ready to call')
                 self.stage.status('ready','Ready to call')
 
     def cancel_reply(self):
@@ -882,6 +1070,7 @@ class PersonPage(QWidget):
             self.preload_stop.set()
             self.preload_stop = self.preload_done = None
         self.cancel_reply()
+        self.info.setText('On this device')
         self.voice.end()
         self.stage.neural.close()
         self.stage.playback(None)
@@ -924,6 +1113,15 @@ class PersonPage(QWidget):
             text = escape(entry['content']).replace('\n','<br>')
             interrupted = ' · interrupted' if entry.get('interrupted') else ''
             html.append(f'<p style="margin-top:12px;color:{color}"><b>{title}</b>{interrupted}</p><p style="color:#edf0ed">{text}</p>')
+            if not mine and isinstance(entry.get('model_label'),str):
+                detail = escape(entry['model_label'][:100])
+                seconds = entry.get('first_text_seconds')
+                if isinstance(seconds,(float,int)):
+                    detail += f' · First text in {seconds:g}s'
+                stats=entry.get('timings')
+                if isinstance(stats,dict) and isinstance(stats.get('tokens_per_second'),(float,int)) and stats['tokens_per_second']>0:
+                    detail+=f" · {stats['tokens_per_second']:g} tokens/s"
+                html.append(f'<p style="font-size:small;color:#9cb6ca">{detail}</p>')
             sources = entry.get('sources')
             if not mine and isinstance(sources, list):
                 links = []
@@ -931,7 +1129,7 @@ class PersonPage(QWidget):
                     url = public_source_url(source.get('url')) if isinstance(source, dict) else None
                     if url:
                         label = escape(str(source.get('title') or url)[:140])
-                        links.append(f'<a href="{escape(url)}">{label}</a>')
+                        links.append(f'<a style="color:#78ddec" href="{escape(url)}">{label}</a>')
                 if links:
                     html.append('<p>Sources<br>' + '<br>'.join(links) + '</p>')
         self.transcript.setHtml(''.join(html))

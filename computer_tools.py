@@ -204,6 +204,22 @@ class ComputerTools:
             self.handles={w['handle'] for w in windows}
             self.window_titles={w['handle']:w['title'] for w in windows}
             return json.dumps(windows)
+        if action=='find_window':
+            query=str(target).strip().casefold()
+            if not query:
+                raise ValueError('Give part or all of the window title.')
+            windows=json.loads(self.execute('windows'))
+            matches=[row for row in windows if query in row['title'].casefold()]
+            if len(matches)!=1:
+                return json.dumps({'observed':False,'matches':matches[:12],'count':len(matches),
+                                   'next':'Inspect a specific handle.' if matches else 'List windows to check the title.'})
+            match=matches[0]
+            result=json.loads(self.execute('inspect',match['handle'],value))
+            if result['title'][:200]!=match['title'] or result['handle']!=match['handle']:
+                self.window=None
+                self.controls={}
+                raise ValueError('The window changed during the search. Find it again.')
+            return json.dumps({'observed':True,**result})
         if action=='inspect':
             selector=str(target).strip()
             title_match=False
@@ -297,6 +313,24 @@ class ComputerTools:
         if not self.window or time.monotonic()-self.observed>90:
             raise ValueError('Inspect the target window first; observations expire after 90 seconds or one input.')
         rect=self._validate_window()
+        if action=='verify_text':
+            observed=self._control_for_target(target)
+            control=self._validate_control(observed)
+            if observed.role not in ('Edit','Document','Text') or not isinstance(value,str) or len(value)>4000:
+                raise ValueError('Verify up to 4000 characters on a text, edit or document control.')
+            try:
+                actual=control.iface_text.DocumentRange.GetText(4001)
+            except Exception:
+                try:
+                    actual=control.get_value()
+                except Exception as exc:
+                    raise ValueError('This control does not expose a readable text value.') from exc
+            self._validate_window()
+            self._validate_control(observed)
+            if not isinstance(actual,str):
+                raise ValueError('The text could not be verified.')
+            # The current contents may be private. Return only the comparison.
+            return json.dumps({'observed':actual.replace('\r\n','\n')==value.replace('\r\n','\n')})
         if action=='screenshot':
             if self.native:self._activate()
             rect=self._validate_window()
@@ -447,7 +481,7 @@ class ComputerSession:
         if self.cancel.is_set():self.close();raise InterruptedError('Computer control stopped.')
         if not self.process or not self.process.is_alive():
             self.close()
-            if action!='windows':raise RuntimeError('The computer worker ended. List windows again before taking any action.')
+            if action not in ('windows','find_window'):raise RuntimeError('The computer worker ended. List windows again before taking any action.')
             self._start()
         deadline=time.monotonic()+_CALL_TIMEOUT
         try:

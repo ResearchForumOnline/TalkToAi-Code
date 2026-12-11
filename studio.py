@@ -37,6 +37,7 @@ from qwen4_runtime import EDITIONS, NATIVE_QWEN_MODELS, QWEN4_RESEARCH_MODEL, ed
 from ollama_retention import DEFAULT_KEEP_ALIVE, KEEP_ALIVE_CHOICES, local_port, normalize_keep_alive
 from ssh_tools import SSHProfile, SSHSession, load_profiles, save_profiles, validate_alias
 from ssh_login import login_request as ssh_login_request, safe_draft as safe_ssh_draft
+from github_connector import clean_run_links
 from providers import (ProviderProfile, forget_session_api_key, store_api_key,
                        load_profiles as load_provider_profiles, save_profiles as save_provider_profiles)
 from desktop_inventory import inspect_desktop
@@ -303,6 +304,13 @@ class Studio(QMainWindow):
                     and self.config.get('preferred_route') != 'local_large'):
                 self.config['local_large_model'] = QWEN4_RESEARCH_MODEL
             self.config['research_catalog_seen'] = True
+        if not self.config.get('research_v2_catalog_seen'):
+            from model_library import QWEN4_RESEARCH_V1_MODEL
+            if (self.config.get('local_large_model') == QWEN4_RESEARCH_V1_MODEL
+                    and self.config.get('preferred_route') != 'local_large'
+                    and not qwen4_weights(self._qwen4_folder(QWEN4_RESEARCH_V1_MODEL), QWEN4_RESEARCH_V1_MODEL)):
+                self.config['local_large_model'] = QWEN4_RESEARCH_MODEL
+            self.config['research_v2_catalog_seen'] = True
         self.preferences_manager=AppPreferenceManager(self.config,self.persist_agent_preferences,
             STATE/'app-preference-audit.jsonl')
         self.specialists = saved_specialists(self.config.get('custom_specialists'))
@@ -848,7 +856,7 @@ class Studio(QMainWindow):
         save_tasks(self.session_path,self.tasks)
 
     def save_draft(self):
-        if self.task:self.task['draft']=safe_ssh_draft(self.prompt.toPlainText())
+        if self.task:self.task['draft']=safe_ssh_draft(clean_run_links(self.prompt.toPlainText()))
         if self.busy and hasattr(self, 'send_button'):
             checklist = not self.attachments and bool(task_checklist.command(self.prompt.toPlainText()))
             steer = self.execution_kind != 'conversation'
@@ -1081,7 +1089,7 @@ class Studio(QMainWindow):
 
     def switch_workspace(self, kind):
         if self.busy or kind not in WORKSPACE_IDS:return
-        if self.task:self.task['draft']=safe_ssh_draft(self.prompt.toPlainText())
+        if self.task:self.task['draft']=safe_ssh_draft(clean_run_links(self.prompt.toPlainText()))
         self.workspace=kind
         self.config['last_workspace']=kind
         self.write_config()
@@ -1355,7 +1363,7 @@ class Studio(QMainWindow):
 
     def select_task(self,row):
         if self.busy or row<0 or row>=self.task_list.count(): return
-        if self.task:self.task['draft']=safe_ssh_draft(self.prompt.toPlainText())
+        if self.task:self.task['draft']=safe_ssh_draft(clean_run_links(self.prompt.toPlainText()))
         self.attachments=[];self.attachment_read=None;self.send_after_read=False;self.refresh_attachments()
         item=self.task_list.item(row)
         task_id=item.data(Qt.UserRole) if item else None
@@ -1439,6 +1447,8 @@ class Studio(QMainWindow):
                                      native_ready=lambda model=QWEN4_MODEL:bool(installed_weights(self._qwen4_folder(model), model)),
                                      native_default=self.config.get('local_large_model', QWEN4_RESEARCH_MODEL),
                                      native_release=self._release_person_qwen4, create_in_studio=self.create_from_person,
+                                     code_draft=self.code_from_person,
+                                     github_context=lambda:((self.task or {}).get('github_url',''), getattr(self, 'github_token', '')),
                                      web_settings=lambda:dict(browser_name=self.config.get('web_browser', 'auto'),
                                                               search_engine=self.config.get('web_search', 'auto')))
             self.person.back.connect(lambda: self.pages.setCurrentIndex(0))
@@ -1446,8 +1456,24 @@ class Studio(QMainWindow):
             self.person.setup.connect(self.setup_call_models)
             self.person.setupVideo.connect(lambda: self.models_dialog(video=True))
             self.pages.addWidget(self.person)
+        self.person.set_native_default(self.config.get('local_large_model'))
         self.pages.setCurrentWidget(self.person)
         self.person.input.setFocus()
+
+    def code_from_person(self,brief):
+        if self.busy or self.attachments or self.attachment_read:
+            return 'I’ve kept your request here. Finish the current Studio task or attachment first.'
+        previous={task['id'] for task in self.tasks}
+        self.person.leave()
+        self.pages.setCurrentIndex(0)
+        self.new_in_workspace('code')
+        if not self.task or self.task['id'] in previous or self.workspace!='code':
+            return 'I couldn’t open a new task. Your request is saved in the call.'
+        self.prompt.setPlainText(brief)
+        self.prompt.setFocus()
+        self.task['draft']=safe_ssh_draft(brief)
+        self.persist()
+        return 'I’ve opened a draft in Code. Check the folder and press Send when you’re ready.'
 
     def create_from_person(self, brief):
         if self.busy:
@@ -2560,6 +2586,10 @@ class Studio(QMainWindow):
     def send(self,checked=False,*,retry=False):
         if not retry:
             draft = self.prompt.toPlainText()
+            cleaned = clean_run_links(draft)
+            if cleaned != draft:
+                draft = cleaned
+                self.prompt.setPlainText(draft)
             redacted = safe_ssh_draft(request_body(draft))
             if redacted == 'Connect to my server' and redacted != request_body(draft):
                 self.prompt.setPlainText(redacted)
@@ -3669,7 +3699,7 @@ class Studio(QMainWindow):
                 noun='Local model tuning' if self.execution_kind=='tuning' else 'Media generation'
                 self.status.setText(noun+' stopped.' if self.cancel.is_set() else '')
                 self.performance_label.setText('')
-                self.task['draft']=safe_ssh_draft(self.prompt.toPlainText())
+                self.task['draft']=safe_ssh_draft(clean_run_links(self.prompt.toPlainText()))
                 self.persist();self.render()
                 return
             if self.execution_kind=='conversation':
@@ -3684,14 +3714,14 @@ class Studio(QMainWindow):
                     self.status.setText('The reply reached the model’s length limit. Send “Continue” to keep going.')
                 elif self.chat_recovery:self.status.setText('Replied with '+self.chat_model+' after the first model ran out of memory.')
                 else:self.status.clear()
-                self.set_busy(False);self.task['draft']=safe_ssh_draft(self.prompt.toPlainText());self.persist();self.render()
+                self.set_busy(False);self.task['draft']=safe_ssh_draft(clean_run_links(self.prompt.toPlainText()));self.persist();self.render()
                 return
             if self.explicit_stop.is_set():
                 failure_status=self.status.text() if self.status.text().startswith('Request failed') else ''
                 self._request_stop(clear_pending=True)
                 if failure_status:self.status.setText(failure_status)
             if self.partial:self.task['messages'].append({'role':'assistant','content':self.partial+'\n\n[Interrupted]'});self.partial=''
-            self.set_busy(False);self.task['draft']=safe_ssh_draft(self.prompt.toPlainText());self.persist();self.render()
+            self.set_busy(False);self.task['draft']=safe_ssh_draft(clean_run_links(self.prompt.toPlainText()));self.persist();self.render()
             if self.cancel.is_set() and not self.status.text().startswith('Request failed'):self.status.setText('Stopped · review the last tool result before continuing')
             metrics=self.task.get('last_metrics',{})
             if self.execution_kind=='local':
@@ -4717,7 +4747,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         self.status.setText('GitHub token set for this session. Try “List my GitHub repositories”.' if token else 'GitHub token cleared.')
 
     def start_github_request(self, text, action, url, *, from_settings=False):
-        from github_connector import checkout, project_activity, profile_repository, publish_readme, readme_target, repositories, repository
+        from github_connector import checkout, project_activity, profile_repository, publish_readme, readme_target, repositories, repository, workflow_report
         from github_signin import connect
         target = self.task.get('github_readme')
         project_root = self.task['project']
@@ -4754,7 +4784,13 @@ Use an available local or server model, stop a task, or steer it into a smaller 
                     if not cancel.is_set():
                         emit('github_readme_published', result)
                     return
-                if action == 'account' or (action == 'readme' and not url and not target):
+                if action in ('workflow', 'failed_workflow'):
+                    base, summary, links = workflow_report(url, credential, cancel, failed=action == 'failed_workflow')
+                    if cancel.is_set():
+                        return
+                    emit('github_context', base)
+                    report = summary + '\n\n' + '\n'.join(f"- [{item['title']}]({item['url']})" for item in links)
+                elif action == 'account' or (action == 'readme' and not url and not target):
                     rows = repositories(credential)
                     report = '\n'.join(f"- [{row['name']}]({row['url']})" for row in rows)
                     report = report + '\n\nChoose a repository URL to check, open, build or improve.' if report else 'GitHub returned no accessible repositories.'
@@ -4858,7 +4894,9 @@ Use an available local or server model, stop a task, or steer it into a smaller 
             self.qwen4_runtime.stop()
         self.route.setCurrentIndex(index)
         if route != 'inkling' and model not in NATIVE_QWEN_MODELS:self._record_local_model(model)
-        self.status.setText('Selected '+(INKLING_PRESETS[model].label if route=='inkling' else model))
+        if route == 'local_large' and getattr(self, 'person', None) is not None:
+            self.person.set_native_default(model)
+        self.status.setText('Selected '+(INKLING_PRESETS[model].label if route=='inkling' else local_model_name(model)))
         self.health()
 
     def _qwen4_selected(self, route):
@@ -5113,7 +5151,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         if self.person is not None:
             self.person.leave()
         if self.voice is not None:self.voice.stop('')
-        if self.task:self.task['draft']=safe_ssh_draft(self.prompt.toPlainText())
+        if self.task:self.task['draft']=safe_ssh_draft(clean_run_links(self.prompt.toPlainText()))
         self.persist()
         if self.tray and not self.allow_quit:
             self.hide();event.ignore();return

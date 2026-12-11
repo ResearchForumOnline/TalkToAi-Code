@@ -9,7 +9,7 @@ import ctypes
 import sys
 from pathlib import Path
 
-VERSION = '9.3.2'
+VERSION = '9.4.0'
 # Original project provenance: TalkToAi.org, Nottingham, England.
 __author__ = 'Shafaet Brady Hussain'
 PROJECT_WEBSITE = 'https://talktoai.org'

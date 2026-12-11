@@ -1,7 +1,8 @@
-"""Verified Qwen4 split GGUFs and a private, app-owned llama.cpp server."""
+"""Verified Qwen4 single-file and split GGUFs and a private llama.cpp server."""
 import atexit
 from contextlib import contextmanager
 import ctypes.util
+import hashlib
 from http.client import HTTPException
 import json
 import os
@@ -22,7 +23,7 @@ import zipfile
 from inkling_models import _usable
 from inkling_runtime import _choose_port, _digest, _download_pinned_archive, _log_tail, _request_local_json
 from model_library import (DownloadCancelled, ModelFile, NATIVE_QWEN_MODELS, QWEN4_MODEL,
-                           QWEN4_RESEARCH_MODEL, QWEN4_RUNTIME_MODEL, download_files)
+                           QWEN4_RESEARCH_MODEL, QWEN4_RESEARCH_V1_MODEL, QWEN4_RUNTIME_MODEL, download_files)
 from model_storage import _plain, display_path, library_root, storage_lock
 from providers import ProviderProfile, forget_session_api_key, store_api_key
 
@@ -51,7 +52,11 @@ QWEN4_FILES = (
               '419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4'),
 )
 EDITIONS = {
-    QWEN4_RESEARCH_MODEL: ('Qwen4 TALKTOAICODE Research', 'shafire/Qwen4-35B-A3B-TALKTOAICODE-Research-GGUF',
+    QWEN4_RESEARCH_MODEL: ('TalkToAi Qwen4 Research v2', 'shafire/Qwen4-35B-A3B-TALKTOAICODE-Research-v2-GGUF',
+                          '94b8ee2bc7899a7ee3018912f6f18d50e93ac065',
+                          (ModelFile('Qwen4-TALKTOAICODE-Research-v2.gguf', 31_343_941_472,
+                                     'e741064c73367d850b02d30e7d757fc642990d54cd85d930865238308621ee31'),)),
+    QWEN4_RESEARCH_V1_MODEL: ('TalkToAi Qwen4 Research v1', 'shafire/Qwen4-35B-A3B-TALKTOAICODE-Research-GGUF',
                           '374d26cc83f651f17c18aa4c6778040977c46bb6',
                           (ModelFile('Qwen4-TALKTOAICODE-Research-Merged.gguf', 31_343_941_472,
                                      '28ec679e8a52612112a8858b7447ac4919870c41f30ac325ba51aa6118a208b6'),)),
@@ -245,30 +250,50 @@ def import_edition(source, folder, model, cancel, notify):
     source = Path(source).resolve(strict=True)
     if not source.is_file() or source.stat().st_size != item.size:
         raise ValueError('This file does not match the published model size.')
-    existing = installed_weights(root, model)
-    if existing:
-        return existing
+    _check(cancel)
     with storage_lock(root), tempfile.TemporaryDirectory(dir=root, prefix='.verify-edition-') as tmp:
+        existing = installed_weights(root, model)
+        if existing and source.samefile(existing):
+            return existing
         stage = Path(tmp) / item.name
+        linked = True
         try:
             os.link(source, stage)
         except OSError:
+            linked = False
             if shutil.disk_usage(root).free < item.size:
                 raise ValueError('Select a model folder with enough free space to copy this GGUF.')
-            with source.open('rb') as src, stage.open('xb') as dst:
-                while data := src.read(8 * 1024 * 1024):
-                    _check(cancel)
+        # v1 and v2 have exactly the same size. Check the bytes even for renamed
+        # imports, and hash while copying so another drive needs only one pass.
+        from contextlib import nullcontext
+        label = ('Verifying ' if linked else 'Copying and verifying ') + item.name
+        notify(label, 0, item.size)
+        digest = hashlib.sha256()
+        done = 0
+        last = time.monotonic()
+        with (stage if linked else source).open('rb') as src, (nullcontext() if linked else stage.open('xb')) as dst:
+            while data := src.read(8 * 1024 * 1024):
+                _check(cancel)
+                done += len(data)
+                if done > item.size:
+                    raise ValueError('The selected file changed during verification.')
+                digest.update(data)
+                if dst is not None:
                     dst.write(data)
-        notify('Verifying ' + item.name, 0, item.size)
-        with stage.open('rb') as stream:
-            if _digest(stream, cancel) != item.sha256:
-                raise ValueError('The local GGUF does not match the published SHA-256.')
+                if time.monotonic() - last >= .15 or done == item.size:
+                    notify(label, done, item.size)
+                    last = time.monotonic()
+        _check(cancel)
+        if done != item.size or digest.hexdigest() != item.sha256:
+            raise ValueError('The local GGUF does not match the published SHA-256 for ' + edition(model)[0] + '.')
+        if existing:
+            return existing
         target = _plain(root / repo / revision / item.name)
         target.parent.mkdir(parents=True, exist_ok=True)
         _check(cancel)
         stage.replace(target)
         _save_receipt(root, cancel, model)
-    return target
+    return _usable(target)
 
 
 def prepare_qwen4(folder, cancel, notify, model=QWEN4_MODEL):

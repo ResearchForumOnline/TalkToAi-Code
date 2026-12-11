@@ -45,6 +45,29 @@ class ComputerTests(unittest.TestCase):
         self.control_id=controls[0]['id'] if controls else None
         return result
 
+    def test_find_window_and_verify_without_echoing_private_values(self):
+        result=json.loads(self.engine.execute('find_window','IXTU','edit'))
+        self.assertTrue(result['observed'])
+        key=result['controls'][0]['id']
+        self.control.iface_text.DocumentRange.GetText.return_value='Private\r\ncontent'
+        self.assertEqual(json.loads(self.engine.execute('verify_text',key,'Private\ncontent')),{'observed':True})
+        self.assertEqual(json.loads(self.engine.execute('verify_text',key,'Wrong')),{'observed':False})
+        self.control.element_info.element.CurrentIsPassword=True
+        with self.assertRaisesRegex(ValueError,'password'):
+            self.engine.execute('verify_text',key,'Wrong')
+
+    def test_window_search_refuses_ambiguity_and_clears_stale_controls(self):
+        self.inspect()
+        other=MagicMock(handle=124)
+        other.window_text.return_value='Fixture 2'
+        self.desktop.windows.return_value=[self.window,other]
+        result=json.loads(self.engine.execute('find_window','Fixture'))
+        self.assertEqual(result['count'],2)
+        self.assertFalse(result['observed'])
+        with self.assertRaises(ValueError):
+            self.engine.execute('fill',self.control_id,'Wrong window')
+        self.assertFalse(json.loads(self.engine.execute('find_window','Missing'))['observed'])
+
     def test_worker_reports_new_window_state_after_a_single_input(self):
         self.inspect()
         old = self.control_id

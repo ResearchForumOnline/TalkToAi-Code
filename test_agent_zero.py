@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import ionq_telemetry as ionq
-from github_connector import github_request
+from github_connector import github_request, workflow_request, workflow_report, clean_run_links
 from ai_person import reply
 
 import agent_core
@@ -13,6 +13,57 @@ import routing
 
 
 class AgentZeroTests(unittest.TestCase):
+    def test_workflow_queries_and_email_links(self):
+        base='https://github.com/example/demo'
+        url=base+'/actions/runs/103/job/8?email_token=private&source=mail'
+        self.assertEqual(clean_run_links('Check '+url),'Check '+url.split('?')[0])
+        self.assertEqual(github_request('Check '+url),('workflow',base+'/actions/runs/103'))
+        self.assertEqual(workflow_request('Check the last failed build for example/demo.'),('failed_workflow',base))
+        self.assertEqual(workflow_request('How did the latest build go?',base),('workflow',base))
+        self.assertEqual(workflow_request('Check the latest build for TalkToAi Code')[1],
+                         'https://github.com/ResearchForumOnline/TalkToAi-Code')
+        for question in ('What is GitHub Actions?', 'Cancel the latest build', 'Create a GitHub Actions workflow'):
+            self.assertIsNone(workflow_request(question,base))
+
+    def test_zero_checks_actual_failed_steps_without_a_model_and_replays_sources(self):
+        history=[{'role':'user','content':'Hey Zero, check the latest build for example/demo'}]
+        events={}
+        with patch('github_connector._api',side_effect=[
+                {'workflow_runs':[{'id':43,'name':'Release apps','conclusion':'failure'}]},
+                {'jobs':[{'id':11,'name':'tests','conclusion':'failure','steps':[{'name':'Run tests','conclusion':'failure'}]},
+                         {'id':12,'name':'macOS','conclusion':'cancelled'}]}]) as api, \
+                patch('ai_person.installed_choice') as model:
+            def ask():
+                reply('.',history,'auto',threading.Event(),lambda k,v:events.update({k:v}),github_context=('', 'test-token'))
+                self.assertNotIn('test-token',str(events))
+            ask()
+            self.assertIn('at Run tests',events['message']['content'])
+            self.assertIn('macOS · cancelled',events['message']['content'])
+            self.assertEqual(events['sources'][1]['url'],'https://github.com/example/demo/actions/runs/43/job/11')
+            history.extend([dict(events['message'],sources=events['sources']),{'role':'user','content':'Show me those sources again'}])
+            events.clear()
+            ask()
+            self.assertIn('github.com',events['message']['content'])
+            self.assertNotIn('https:',events['message']['content'])
+            self.assertEqual(len(events['sources']),3)
+            self.assertEqual(api.call_count,2)
+            model.assert_not_called()
+        with patch('ai_person.workflow_report',return_value=('https://github.com/example/demo','Still failed.',[])) as report:
+            history[-1]['content']='Which step failed?'
+            ask()
+            self.assertEqual(report.call_args.args[0],'https://github.com/example/demo/actions/runs/43')
+
+    def test_workflow_query_stops_and_rejects_unrelated_results(self):
+        stop=threading.Event()
+        url='https://github.com/example/demo/actions/runs/23'
+        with patch('github_connector._api',return_value={'id':99}) as api:
+            with self.assertRaises(ValueError):
+                workflow_report(url,'',stop)
+            stop.set()
+            with self.assertRaises(InterruptedError):
+                workflow_report(url,'',stop)
+            api.assert_called_once()
+
     def test_native_entry_point_supplies_agent_identity(self):
         requests = []
 

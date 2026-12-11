@@ -94,6 +94,17 @@ class BrowserWorkflowTests(unittest.TestCase):
         changed = json.loads(self.tools.execute('screenshot'))
         self.assertEqual(changed['unchanged_captures'], 0)
         self.assertNotEqual(changed['artifact'], first['artifact'])
+    def test_checkbox_changes_exactly_once_and_reports_page_reverts(self):
+        self.tools.page.set_content('''<label>Alerts <input type="checkbox" onchange="window.events=(window.events||0)+1"></label>
+            <label>Revert <input type="checkbox" onchange="this.checked=false"></label>''')
+        self.tools.execute('inspect')
+        for value,changed in [('on',True),('on',False),('off',True)]:
+            report=json.loads(self.tools.execute('set_checked','Alerts',value))
+            self.assertTrue(report['observed'])
+            self.assertEqual(report['changed'],changed)
+        self.assertEqual(self.tools.page.evaluate('window.events'),2)
+        self.assertFalse(json.loads(self.tools.execute('set_checked','Revert','on'))['observed'])
+
     def test_select_targeted_key_and_wait_for_observable_result(self):
         observation = json.loads(self.tools.execute('select', 'Quality', 'Balanced'))
         self.assertIn('Balanced', observation['page'])

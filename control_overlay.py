@@ -15,9 +15,12 @@ def safe_action_label(name,args):
         return {'search':'Searching the web','open':'Opening a web page','inspect':'Reading the current page',
                 'click':'Clicking a page control','fill':'Entering text in a page','press':'Using a browser key',
                 'tabs':'Finding browser tabs','switch':'Selecting a tab','new_tab':'Opening a tab',
+                'select':'Choosing a page option','set_checked':'Checking a page setting','wait_for':'Waiting for a page result',
                 'back':'Returning to the previous page','reload':'Reloading the page',
                 'screenshot':'Capturing a page screenshot'}.get(action,'Using the browser')
     return {'list':'Finding application windows','windows':'Finding application windows',
+            'find_window':'Finding the requested window','verify_text':'Verifying text in a control',
+            'set_checked':'Checking an application setting','select':'Choosing an option','wait_for':'Waiting for a control',
             'inspect':'Reading application controls','screenshot':'Capturing the desktop',
             'click':'Clicking an observed control','type':'Entering text','type_text':'Entering text',
             'fill':'Entering text','press':'Using a keyboard action','key':'Using a keyboard action',

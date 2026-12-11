@@ -22,6 +22,7 @@ from model_library import (
 from inkling_models import INKLING_PRESETS, INKLING_REPO, prepare_inkling, prepared_path, preset_for_hub, preset_for_path
 from inkling_runtime import ENGINE_TAG
 from qwen4_runtime import (EDITIONS, edition, import_edition, QWEN4_EXPORTS, QWEN4_FILES, QWEN4_LABEL, QWEN4_MODEL, QWEN4_REPO, QWEN4_REVISION,
+                           QWEN4_RESEARCH_MODEL, QWEN4_RESEARCH_V1_MODEL,
                            installed_weights as qwen4_weights, prepare_qwen4)
 from model_storage import (
     PARTIAL_RETENTION_DAYS, clear_partials, display_path, library_root, native_path,
@@ -95,7 +96,6 @@ class ModelLibraryDialog(QDialog):
                      DEFAULT_LOCAL_MODEL, 'local')
         qwen4_row = QHBoxLayout()
         self.qwen4_button = QPushButton('Use installed '+QWEN4_LABEL if qwen4_weights(self.qwen4_root) else 'Install '+QWEN4_LABEL)
-        self.qwen4_button.setObjectName('accent')
         self.qwen4_button.clicked.connect(self._setup_qwen4)
         qwen4_row.addWidget(self.qwen4_button)
         qwen4_row.addWidget(self._text(f'Original Qwen4 · 29.8 GB. Two verified GGUF files and llama.cpp. '
@@ -110,9 +110,23 @@ class ModelLibraryDialog(QDialog):
             self.presets.append(button)
             self.edition_buttons[key] = button
             row.addWidget(button)
-            detail = 'Default for Local large · merged OpenZero research fine-tune' if key.endswith('research') else 'TalkToAi and Agent Zero chat template'
+            detail = {QWEN4_RESEARCH_MODEL: 'Local large default · 35B A3B · reasoning and tool calls',
+                      QWEN4_RESEARCH_V1_MODEL: 'Original Research v1 · OpenZero fine-tune'}.get(key, 'TalkToAi and Agent Zero chat template')
             row.addWidget(self._text(f'{detail} · {format_size(files[0].size)} · local llama.cpp'), 1)
             recommended.addLayout(row)
+            if key == QWEN4_RESEARCH_MODEL:
+                button.setObjectName('accent')
+                options = QHBoxLayout()
+                self.use_v2_file = QPushButton('Use a v2 GGUF I already have…')
+                self.use_v2_file.setToolTip('Verify a local Research v2 file, even if renamed. Reuse it on the same drive when possible.')
+                self.use_v2_file.clicked.connect(self._choose_research_v2)
+                self.presets.append(self.use_v2_file)
+                options.addWidget(self.use_v2_file)
+                card = QPushButton('Model card and tests ↗')
+                card.clicked.connect(lambda checked=False, url=f'https://huggingface.co/{repo}': QDesktopServices.openUrl(QUrl(url)))
+                options.addWidget(card)
+                options.addStretch()
+                recommended.addLayout(options)
         recommended.addLayout(qwen4_row)
         if self.qwen4_root!=self.root:
             copy_here=QPushButton('Install Qwen4 in the selected download folder')
@@ -395,13 +409,14 @@ class ModelLibraryDialog(QDialog):
             files = []
         available = self.cancel is None and bool(files)
         inkling_repo = bool(self.loaded and self.loaded[0].casefold() == INKLING_REPO.casefold())
-        qwen4_repo = bool(self.loaded and self.loaded[0].casefold() == QWEN4_REPO.casefold())
+        native = next((key for key in self.edition_buttons if self.loaded and
+                       self.loaded[0].casefold() == edition(key)[1].casefold()), None)
         inkling_key = preset_for_hub(self.loaded[0], files) if inkling_repo else None
         can_import = available and (bool(self.inkling and inkling_key) if inkling_repo else gguf_selection(files))
-        if qwen4_repo:
-            can_import = (available and self.loaded[1] == QWEN4_REVISION and
-                          {f.name for f in files} == {f.name for f in QWEN4_FILES})
-        self.install.setText('Use the verified Qwen4 IQ3_S preset with llama.cpp' if qwen4_repo else
+        if native:
+            can_import = available and self._matches_edition(native, self.loaded[1], files)
+        self.install.setText('Use the verified Qwen4 IQ3_S preset with llama.cpp' if native == QWEN4_MODEL else
+                             f'Use the verified {edition(native)[0]} preset with llama.cpp' if native else
                              'Set up Inkling with its own llama.cpp runner' if inkling_repo else
                              'Import selected GGUF into Ollama and use it for Local')
         self.install.setEnabled(can_import)
@@ -674,6 +689,19 @@ class ModelLibraryDialog(QDialog):
         name = name or ('Qwen3.6 35B A3B' if route == 'local_large' else 'OpenZero 1.7B')
         self._start(f'Preparing {name} · checking Ollama…', work)
 
+    def _choose_research_v2(self):
+        path, _ = QFileDialog.getOpenFileName(self, 'Choose your Research v2 model', '', 'GGUF models (*.gguf)')
+        if path:
+            self._setup_qwen4(model=QWEN4_RESEARCH_MODEL, source=Path(path))
+
+    @staticmethod
+    def _matches_edition(key, commit, files):
+        _, _, revision, required = edition(key)
+        # A later model-card edit can change the Hub commit without changing any weights.
+        return (len(files) == len(required) and {f.name for f in files} == {f.name for f in required}
+                and (commit == revision or
+                     {(f.name, f.size, f.sha256) for f in files} == {(f.name, f.size, f.sha256) for f in required}))
+
     def _setup_qwen4(self, checked=False, *, folder=None, model=QWEN4_MODEL, source=None):
         root = folder or self.qwen4_root
         def work(cancel, notify):
@@ -737,13 +765,13 @@ class ModelLibraryDialog(QDialog):
     def _save_files(self, repo, commit, files, token, install, *, install_route='local', model_name=''):
         for key, (_, preset_repo, revision, required) in EDITIONS.items():
             if install and repo.casefold() == preset_repo.casefold():
-                if commit == revision and {f.name for f in files} == {f.name for f in required}:
+                if self._matches_edition(key, commit, files):
                     self._setup_qwen4(model=key, folder=self.root)
                 else:
                     self._set_status('Select the matching single-file edition under Recommended.', error=True)
                 return
         if install and repo.casefold() == QWEN4_REPO.casefold():
-            if commit == QWEN4_REVISION and {f.name for f in files} == {f.name for f in QWEN4_FILES}:
+            if self._matches_edition(QWEN4_MODEL, commit, files):
                 self._setup_qwen4()
             else:
                 self._set_status('Choose the Qwen4 preset under Recommended to set up its verified local runner.', error=True)

@@ -20,7 +20,9 @@ def neutral_greeting(text):
     """Reply to a standalone greeting without consulting saved conversation or a model."""
     normalized = ' '.join(text.replace('’', "'").split())
     if _NEUTRAL_GREETING.fullmatch(normalized):
-        return 'Hi! How can I help?'
+        if re.search(_HOW_ARE_YOU, normalized, re.I):
+            return 'Hey! I’m here and ready to chat. How’s your day going?'
+        return 'Hey! What’s on your mind?'
     return None
 
 

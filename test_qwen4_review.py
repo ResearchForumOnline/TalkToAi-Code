@@ -32,6 +32,34 @@ class Qwen4ReviewTests(unittest.TestCase):
         self.addCleanup(runner.stop)
         return runner
 
+    def test_single_file_import_checks_bytes_and_supports_renames_and_cancellation(self):
+        model=native.QWEN4_RESEARCH_MODEL
+        label,repo,revision,(published,)=native.edition(model)
+        self.assertIn('v2',label)
+        self.assertIn('v2',published.name)
+        source=self.root/'renamed.gguf'
+        data=b'GGUF Research v2'
+        item=ModelFile(published.name,len(data),hashlib.sha256(data).hexdigest())
+        self.enterContext(patch.dict(native.EDITIONS,{model:(label,repo,revision,(item,))}))
+        notify=Mock()
+        folder=self.root/'library'
+        source.write_bytes(b'GGUF Research v1')
+        with self.assertRaisesRegex(ValueError,'SHA-256'):
+            native.import_edition(source,folder,model,self.cancel,notify)
+        self.assertIsNone(native.installed_weights(folder,model))
+        source.write_bytes(data)
+        self.cancel.set()
+        with self.assertRaises(DownloadCancelled):
+            native.import_edition(source,folder,model,self.cancel,notify)
+        self.cancel.clear()
+        self.assertIsNone(native.installed_weights(folder,model))
+        with patch.object(native.os,'link',side_effect=OSError):
+            path=native.import_edition(source,folder,model,self.cancel,notify)
+        self.assertEqual(notify.call_args.args[1:],(len(data),len(data)))
+        self.assertEqual(path,native.installed_weights(folder,model))
+        self.assertEqual(path.read_bytes(),data)
+        self.assertFalse(path.samefile(source))
+
     def test_interrupted_second_shard_resumes_with_verified_receipt_only_after_both(self):
         contents = (b'GGUFgolden-temple', b'GGUFjungle-and-courtyard')
         files = tuple(ModelFile(f'IQ3_S/model-0000{i}-of-00002.gguf', len(data), hashlib.sha256(data).hexdigest())

@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import time
 
 from PySide6.QtCore import QObject, QUrl, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QPainter, QTransform
@@ -111,6 +112,7 @@ class _Stream(QObject):
         self.image=QImage()
         self.msec=0
         self.fresh=False
+        self.last_frame=0.
 
 
 def performance_image(frame):
@@ -149,6 +151,7 @@ class VideoDeck(QObject):
         self.state=Path(state)
         self.idle,self.performance=_Stream(self),_Stream(self)
         self.current=self.idle
+        self.low_power=False
         self.upcoming=deque()
         self.enabled=False
         self.idle.player.setLoops(QMediaPlayer.Infinite)
@@ -238,9 +241,15 @@ class VideoDeck(QObject):
     def _frame(self,stream,frame):
         if not self.enabled or not frame.isValid() or (stream is self.performance and not stream.key):
             return
+        # Drop excess frames before the expensive RGB conversion. Take the first
+        # frame of each new performance immediately, including on a slow device.
+        now=time.monotonic()
+        if self.low_power and stream.fresh and now-stream.last_frame<.060:
+            return
         image=performance_image(frame)
         if image.isNull():
             return
+        stream.last_frame=now
         stream.image=image
         stream.msec=frame.startTime()/1000 if frame.startTime()>=0 else stream.player.position()
         if stream is self.performance and not stream.fresh:

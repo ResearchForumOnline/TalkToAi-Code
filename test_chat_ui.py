@@ -38,6 +38,22 @@ class ChatUITests(unittest.TestCase):
         self.tunnel = self.stack.enter_context(patch('studio.ensure_amd_tunnel'))
         self.agent = self.stack.enter_context(patch('studio.run_agent'))
 
+    def test_zero_hands_a_build_to_code_without_running_a_voice_transcript(self):
+        self.w.prompt.setPlainText('My unsent notes')
+        original=self.w.task
+        self.w.open_person()
+        page=self.w.person
+        link='https://github.com/example/demo/actions/runs/123'
+        page.history=[{'role':'assistant','content':'Tests failed','sources':[{'url':link}]}]
+        with patch.object(self.w,'send') as send:
+            page.submit('Zero, ask Code to investigate this build')
+            send.assert_not_called()
+        self.assertEqual(self.w.workspace,'code')
+        self.assertIsNot(self.w.task,original)
+        self.assertEqual(original['draft'],'My unsent notes')
+        self.assertEqual(self.w.prompt.toPlainText(),'investigate this build '+link)
+        self.assertIn('press Send',page.history[-1]['content'])
+
     def make_window(self):
         window = studio.Studio()
         window.show()
@@ -128,7 +144,9 @@ class ChatUITests(unittest.TestCase):
         with patch('studio.run_conversation') as model:
             self.submit('Hello, Zero! How are you?')
             model.assert_not_called()
-        self.assertEqual(self.w.task['messages'][-1]['content'], 'Hi! How can I help?')
+        greeting = self.w.task['messages'][-1]['content']
+        self.assertIn('How’s your day', greeting)
+        self.assertNotIn('Nottingham', greeting)
         self.local.assert_not_called()
         self.agent.assert_not_called()
 

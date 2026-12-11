@@ -33,8 +33,8 @@ CHROMIUM_PROGRAMS = {
     'brave': (('brave-browser', 'brave-browser-stable', 'brave'), 'BraveSoftware/Brave-Browser/Application/brave.exe', 'Brave Browser'),
     'chromium': (('chromium', 'chromium-browser'), '', 'Chromium'),
 }
-_ACTIONS = {'search','open','tabs','switch','new_tab','inspect','click','fill','select','press','upload_package','wait_for','back','reload','screenshot'}
-_INPUT_ACTIONS = {'click', 'fill', 'select', 'press', 'upload_package'}
+_INPUT_ACTIONS = {'click', 'fill', 'select', 'set_checked', 'press', 'upload_package'}
+_ACTIONS = {'search','open','tabs','switch','new_tab','inspect','wait_for','back','reload','screenshot'} | _INPUT_ACTIONS
 _REF = re.compile(r'(?:f[0-9]+)?e[0-9]+\Z')
 _ACCESSIBLE_NODE = re.compile(r'^(?P<indent>\s*)- (?P<role>[a-z][a-z0-9-]*)(?: (?P<name>"(?:[^"\\]|\\.)*"))?(?P<rest>.*)$')
 _NODE_PROPERTY = re.compile(r'^\s*\[([^\]\r\n]+)\]')
@@ -460,7 +460,7 @@ class BrowserTools:
             self.last_capture = None
             self.unchanged_captures = 0
         if action not in _ACTIONS:
-            raise ValueError('Use search, open, tabs, switch, new_tab, inspect, click, fill, select, press, upload_package, wait_for, back, reload or screenshot.')
+            raise ValueError('Use search, open, tabs, switch, new_tab, inspect, click, fill, select, set_checked, press, upload_package, wait_for, back, reload or screenshot.')
         if (action=='open' or (action=='new_tab' and target)) and not web_url(target):
             raise ValueError('Enter an http(s) page URL without credentials.')
         preferred=str(value or self.search_engine).strip().lower() if action=='search' else ''
@@ -478,6 +478,7 @@ class BrowserTools:
                 self.search_attempts.append('serper: '+str(exc).splitlines()[0][:200])
                 preferred='auto'
         self.start()
+        receipt=None
         if action=='tabs':
             return json.dumps({'browser':self.active_browser,'mode':self.mode,'tabs':self._tabs()})
         if action=='switch':
@@ -523,7 +524,7 @@ class BrowserTools:
                 raise RuntimeError('Web search returned no usable source links. '+ '; '.join(self.search_attempts))
         elif action=='open':
             self.page.goto(target,wait_until='domcontentloaded',timeout=25000)
-        elif action in _INPUT_ACTIONS:self._input(action,target,value)
+        elif action in _INPUT_ACTIONS:receipt=self._input(action,target,value)
         elif action=='wait_for':return self._wait_for(target, value)
         elif action=='back':self.page.go_back(wait_until='domcontentloaded',timeout=15000)
         elif action=='reload':self.page.reload(wait_until='domcontentloaded',timeout=15000)
@@ -566,7 +567,10 @@ class BrowserTools:
             self.observed_page=None
             raise ValueError('The browser navigated to a non-web page. List the tabs and select an HTTP or HTTPS page.')
         self.page.wait_for_load_state('domcontentloaded',timeout=8000)
-        return self._observe()
+        result=self._observe()
+        if receipt is not None:
+            return json.dumps({**json.loads(result), **receipt})
+        return result
 
     def _upload_partner_package(self, page, element):
         from playwright.sync_api import Error as PlaywrightError
@@ -685,6 +689,7 @@ class BrowserTools:
         page=self.page
         element = self._target(target) if action != 'press' or value else None
         opened=[]
+        receipt=None
         try:
             expects_popup = action == 'click' and element.evaluate("""el => {
                 const link = el.closest('a[href],area[href]');
@@ -723,6 +728,22 @@ class BrowserTools:
                         page.keyboard.press(target)
                 elif action=='fill':element.fill(value,timeout=2500)
                 elif action=='select':element.select_option(label=value, timeout=2500)
+                elif action=='set_checked':
+                    choice=str(value).strip().lower()
+                    if choice not in ('on','off') or not element.evaluate("el => el.matches('input[type=checkbox]')"):
+                        raise ValueError('Use on or off with a native checkbox.')
+                    if not element.is_enabled() or not element.is_visible():
+                        raise ValueError('The checkbox is disabled or hidden. Inspect the page again.')
+                    desired=choice=='on'
+                    before=element.is_checked()
+                    if before!=desired:
+                        try:
+                            element.set_checked(desired,timeout=2500)
+                        except PlaywrightError as exc:
+                            # Some forms undo a change in their event handler.
+                            # Observe the result below without clicking a second time.
+                            if 'did not change its state' not in str(exc):
+                                raise
                 elif action=='upload_package':self._upload_partner_package(page, element)
                 else:
                     opener = page.opener()
@@ -736,6 +757,10 @@ class BrowserTools:
                         self.page = opener
                 if not page.is_closed() and not self.cancel.is_set():
                     page.wait_for_timeout(60)
+                if action=='set_checked':
+                    state=None if page.is_closed() else element.evaluate(
+                        "el => el.isConnected && !el.indeterminate ? el.checked : null")
+                    receipt={'observed':state is desired,'requested':choice,'changed':before!=desired and state is desired}
                 # First responses can arrive in different orders. Wait for outstanding
                 # new pages, then select exclusively from this tab's own popup events.
                 deadline = time.monotonic() + 8
@@ -759,6 +784,7 @@ class BrowserTools:
             raise ValueError('The action opened multiple browser pages. List the tabs and select the intended page.')
         if live_popups:
             self.page=live_popups[0]
+        return receipt
 
     def search_snippets(self):
         """Read titles and snippets from the search result cards in this isolated session."""

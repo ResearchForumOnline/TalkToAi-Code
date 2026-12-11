@@ -31,11 +31,13 @@ class PersonStage(QWidget):
         self.setMinimumSize(270,250)
         self.setAttribute(Qt.WA_OpaquePaintEvent)
         self.deck=VideoDeck(state,self)
-        self.deck.changed.connect(self.update)
+        self._frame_dirty=True
+        self.low_power=False
+        self.deck.changed.connect(self._frame_ready)
         self.deck.warning.connect(self.warning)
         self.deck.ended.connect(self._after_action)
         self.neural=NeuralVideo(state,self.deck,self)
-        self.neural.changed.connect(self.update)
+        self.neural.changed.connect(self._frame_ready)
         self.neural.status.connect(self.engineStatus)
         self.motion=motion
         self.procedural=False
@@ -55,13 +57,32 @@ class PersonStage(QWidget):
         self.timer=QTimer(self)
         self.timer.setTimerType(Qt.PreciseTimer)
         self.timer.setInterval(33)
-        self.timer.timeout.connect(self.update)
+        self.timer.timeout.connect(self._tick)
         self.thinking=QTimer(self)
         self.thinking.setSingleShot(True)
         self.thinking.timeout.connect(lambda:self._automatic('thinking') if self.phase=='thinking' else None)
         self.reaction = QTimer(self)
         self.reaction.setSingleShot(True)
         self.reaction.timeout.connect(self._finish_reaction)
+
+    def _frame_ready(self):
+        self._frame_dirty=True
+
+    def _tick(self):
+        # Video and lip sync share one presentation clock. Idle video only
+        # repaints when a new decoded frame is ready.
+        if self._frame_dirty or self.procedural or self.phase=='speaking':
+            self._frame_dirty=False
+            self.update()
+
+    def set_low_power(self,enabled):
+        self.low_power=self.deck.low_power=bool(enabled)
+        self.timer.setInterval(67 if enabled else 33)
+        if enabled:
+            self.neural.close()
+        else:
+            self.warm_video()
+        self.update()
 
     def _clock(self):
         if self.isVisible() and self.motion:
@@ -95,7 +116,7 @@ class PersonStage(QWidget):
             self.warm_video()
 
     def warm_video(self):
-        if self.isVisible() and self.motion and self.live_gpu and not self.original_speech and not self.procedural:
+        if self.isVisible() and self.motion and self.live_gpu and not self.low_power and not self.original_speech and not self.procedural:
             self.neural.start()
 
     def set_procedural(self, enabled):
@@ -208,7 +229,7 @@ class PersonStage(QWidget):
 
     def prepare(self,file,track):
         role=self.deck.performance.key if self.priority else 'speaking'
-        if self.original_speech or self.procedural:
+        if self.original_speech or self.procedural or self.low_power or not self.live_gpu or not self.motion:
             return
         self.warm_video()
         self.neural.prepare(file,track,role if role and self.deck.available(role) else 'idle')
@@ -219,7 +240,7 @@ class PersonStage(QWidget):
             self.film.playback(track, self.track_start)
         if self.phase=='speaking':
             self._automatic('speaking')
-        if not self.procedural:
+        if not self.procedural and not self.low_power and self.live_gpu and not self.original_speech:
             self.neural.playback(track)
         self.word_text=''
 

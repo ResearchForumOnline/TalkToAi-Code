@@ -113,7 +113,9 @@ class LivePersonTests(unittest.TestCase):
         with patch('ai_person.installed_choice') as model:
             reply(Path('.'), history, 'auto', Event(), say)
             model.assert_not_called()
-        say.assert_called_once_with('message', {'role': 'assistant', 'content': 'Hi! How can I help?'})
+        say.assert_called_once()
+        self.assertIn('How’s your day', say.call_args.args[1]['content'])
+        self.assertNotIn('Nottingham', say.call_args.args[1]['content'])
 
     def test_zero_can_explain_call_web_search_without_a_model(self):
         from ai_person import reply
@@ -199,6 +201,38 @@ class LivePersonTests(unittest.TestCase):
             reply(Path('.'), [{'role': 'user', 'content': 'Search the web for my private file'}],
                   'auto', stop, emit)
             lookup.assert_not_called()
+
+    def test_call_tools_low_power_and_caption_focus(self):
+        from ai_person import PersonPage
+        app=QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as directory:
+            page=PersonPage(directory,motion=False)
+            self.addCleanup(page.close)
+            page.show()
+            app.processEvents()
+            page._tools_menu()
+            next(a for a in page.tools_menu.actions() if a.text().startswith('Check a GitHub')).trigger()
+            self.assertIn('GitHub build',page.input.text())
+            self.assertFalse(page.history)
+            page.focus_video.click()
+            self.assertFalse(page.transcript.isVisible())
+            page.warn('Test warning')
+            self.assertTrue(page.transcript.isVisible())
+            page._event(page.serial,'status','Checking GitHub Actions…')
+            page._event(page.serial,'message',{'content':'The build passed.'})
+            page._event(page.serial,'finished',None)
+            self.assertEqual(page.controls.status.text(),'Ready to call')
+            page.history=[dict(role='assistant',content='Hello',model_label='Qwen <v2>',first_text_seconds=1.5)]
+            page.draw_transcript()
+            self.assertIn('Qwen <v2> · First text in 1.5s',page.transcript.toPlainText())
+            page._video_menu()
+            next(a for a in page.video_menu.actions() if a.text().startswith('Low power')).trigger()
+            self.assertTrue(page.stage.deck.low_power)
+            restored=PersonPage(directory,motion=False)
+            self.addCleanup(restored.close)
+            self.assertEqual(restored.stage.timer.interval(),67)
+            restored.stage.set_low_power(False)
+            self.assertEqual(restored.stage.timer.interval(),33)
 
     def test_procedural_avatar_renders_pose_and_keeps_film_as_default(self):
         from ai_person import PersonPage
