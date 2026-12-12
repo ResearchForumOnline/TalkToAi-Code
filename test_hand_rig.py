@@ -5,7 +5,7 @@ import unittest
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QImage, QPainter
 
-from hand_rig import _RAYS, _ray, paint_hands
+from hand_rig import _RAYS, _arm, _ray, paint_hands
 
 
 def _render(count=5, left=1., right=0., time=1., target=None):
@@ -36,8 +36,8 @@ class HandRigTests(unittest.TestCase):
         self.assertGreaterEqual(min(widths),22)
         self.assertGreaterEqual(sum(widths),100)
         cuff = _silhouette(img, 350)
-        self.assertGreaterEqual(sum(cuff[565:]),96)
-        self.assertGreater(sum(cuff[565:]),sum(_silhouette(img, 323)[565:]))
+        self.assertGreaterEqual(sum(cuff),96)
+        self.assertGreater(sum(cuff),sum(_silhouette(img, 323)))
 
     def test_black_leather_covers_open_and_folded_hands(self):
         for count in (0, 2, 5):
@@ -57,7 +57,7 @@ class HandRigTests(unittest.TestCase):
                 band = _silhouette(img, 180)
                 tips = sum(b and not a for a,b in zip(band, band[1:]))
                 self.assertEqual(tips, min(4, n))
-                self.assertEqual(any(_silhouette(img, 234)[490:555]), n == 5)
+                self.assertEqual(any(_silhouette(img, 234)[474:515]), n == 5)
 
     def test_own_left_and_right_are_mirrored_and_clear_of_the_face(self):
         for left, right in ((1,0), (0,1), (1,1)):
@@ -67,6 +67,23 @@ class HandRigTests(unittest.TestCase):
             self.assertEqual(any(band[:240]), bool(right))
             for y in range(85, 305, 10):
                 self.assertFalse(any(_silhouette(img, y)[250:470]))
+
+    def test_forearm_is_connected_through_the_lift_and_preserves_the_actor_shoulder(self):
+        for i in range(21):
+            elbow,wrist,depth = _arm(i/20,1.)
+            self.assertAlmostEqual(math.hypot(wrist.x()-elbow.x(),wrist.y()-elbow.y(),depth),255.)
+            self.assertGreater(elbow.y(),540)
+            self.assertLess(wrist.x(),elbow.x())
+        for fraction in (.60,.75,.9,1.):
+            img = _render(4,left=fraction)
+            rows = [_silhouette(img,y) for y in range(370,540,6)]
+            visible = [i for i,row in enumerate(rows) if any(row)]
+            self.assertEqual(visible,list(range(visible[0],len(rows))))
+            self.assertFalse(any(_silhouette(img,390)[460:535]))
+        def centre(y):
+            band = _silhouette(img,y)
+            return (band.index(True)+len(band)-1-band[::-1].index(True))/2.
+        self.assertGreater(centre(520),centre(390)+20)
 
     def test_bone_lengths_are_fixed_through_the_curl(self):
         for i, (_, _, _, _, lengths) in enumerate(_RAYS):

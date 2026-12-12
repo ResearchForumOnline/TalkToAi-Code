@@ -117,17 +117,19 @@ def hand_sequence(text, previous=None):
 
 BEAT = 2.05
 MOVE = .46
+LIFT = .68
 
 
 def hand_pose(steps, seconds):
     """Return a label and interpolated joint parameters, or None once lowered."""
-    if not steps or seconds >= len(steps)*BEAT + MOVE:
+    if not steps or seconds >= len(steps)*BEAT + LIFT:
         return None
     t = max(0., seconds)
     index = int(t/BEAT)
     start = steps[index-1] if index else Hands()
     end = steps[index] if index < len(steps) else Hands()
-    f = min(1., (t-index*BEAT)/MOVE)
+    duration = LIFT if any((a is None)!=(b is None) for a,b in zip(start,end)) else MOVE
+    f = min(1., (t-index*BEAT)/duration)
     f = f*f*(3-2*f)
     pose = {'seconds':t}
     for side,a,b in zip(('left','right'), start, end):

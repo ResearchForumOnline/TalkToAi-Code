@@ -56,22 +56,23 @@ def _glow(p, point, w, h, colour):
     p.restore()
 
 
-def _sleeve(p, start, end, top, bottom, side, cuff=False):
-    """A fitted leather sleeve. The near end of the forearm carries the cuff."""
+def _sleeve(p, start, end, side):
+    """Only the foreground forearm. Keep the original jacket and shoulders."""
     delta = end - start
     h = max(1., hypot(delta.x(), delta.y()))
     p.save()
     p.translate(start)
     p.rotate(-degrees(atan2(delta.x(), delta.y())))
     p.scale(1., h/190.)
-    p.drawImage(QRectF(-66,-22,132,256), _leather(top,bottom,side,cuff))
+    p.drawImage(QRectF(-66,-22,132,256), _leather(side))
     p.restore()
 
 
-@lru_cache(maxsize=4)
-def _leather(top, bottom, side, cuff):
+@lru_cache(maxsize=2)
+def _leather(side):
     """Light each sleeve once. The moving joints set its projected length."""
     h = 190.
+    top, bottom = 38., 53.
     image = QImage(264, 512, QImage.Format_ARGB32_Premultiplied)
     image.fill(Qt.transparent)
     p = QPainter(image)
@@ -80,48 +81,29 @@ def _leather(top, bottom, side, cuff):
     p.scale(2.,2.)
     p.translate(66,22)
     shape = QPainterPath(QPointF(-top, 0))
-    if cuff:
-        shape.cubicTo(-top, -top*.53, top*.94, -top*.53, top, 0)
-    else:
-        shape.cubicTo(-top*.26, -top*.23, top*.94, -top*.07, top, top)
-    shape.cubicTo(top*1.16, h*.45, bottom*.94, h*.76, bottom, h)
+    shape.cubicTo(-top, -top*.53, top*.94, -top*.53, top, 0)
+    shape.cubicTo(top*.96, h*.33, bottom*1.08, h*.69, bottom, h)
     shape.cubicTo(bottom*.9, h+bottom*.88, -bottom*.94, h+bottom*.88, -bottom, h)
-    shape.cubicTo(-bottom*.98, h*.74, -top*1.06, h*.42, -top, 0)
+    shape.cubicTo(-bottom*1.24, h*.69, -top*.96, h*.35, -top, 0)
     rim = '#1f6f8e' if side < 0 else '#6e5144'
     p.fillPath(shape, _ramp(-bottom, 0, bottom, 0, [
         (0, '#050608'), (.14, '#18191f'), (.23, '#090911'), (.39, '#050608'),
         (.62, '#1c1e25'), (.73, '#111217'), (.85, '#282a30'), (.97, '#07080b'), (1, rim)]))
     p.setClipPath(shape, Qt.IntersectClip)
     _glow(p, QPointF(top*.22, top*.35), top, top*.77, '#4367707b')
-    if not cuff:
-        for dy, colour in ((4, '#81595a56'), (6, '#d5030508'), (14, '#bd030508'), (16, '#7942434e')):
-            _stroke(p, colour, 1.6, QPointF(-top, dy), QPointF(-top*.27, -top*.21+dy),
-                    QPointF(top*.71, -top*.09+dy), QPointF(top, top+dy))
-        _glow(p, QPointF(top*.5, h*.36), top*.93, h*.43, '#98000205')
-    for t, lift in ((.25, .05), (.58, -.04), (.68, .03), (.8, -.13), (.96, .06)):
+    for dx, colour in ((0, '#cf030407'),(2.4, '#51515c65'),(5., '#9502070b')):
+        _stroke(p,colour,1.7,QPointF(-25+dx,0),QPointF(-22+dx,55),QPointF(-47+dx,113),QPointF(-35+dx,h))
+    for t, lift in ((.24, .08), (.32, -.04), (.62, -.16), (.76, .09), (.95, -.08)):
         y = h*t
         r = top + t*(bottom-top)
         a, b, c, d = (QPointF(-r*.67, y+r*lift), QPointF(.15*r, y+r*.27),
                       QPointF(.5*r, y-r*.12), QPointF(1.14*r, y-r*.21))
         b += QPointF(0, r*lift)
         d += QPointF(0, r*lift*4)
-        _stroke(p, '#9d020108', 3.7, a, b, c, d)
+        _stroke(p, '#9d020108', 5.1, a, b, c, d)
         _stroke(p, '#3269727e', 1.15, *(q-QPointF(0, 2.4) for q in (a, b, c, d)))
         _glow(p, QPointF(r*.52, y-5), r*.58, 4., '#39565866')
-    if cuff:
-        p.fillRect(QRectF(-top*1.2, -top, top*2.4, top+min(29., h*.46)),
-                   _ramp(-top, 0, top, 0, [(0, '#212028'), (.15, '#070810'),
-                                          (.65, '#303038'), (.91, '#08090d'), (1, rim)]))
-        hem = min(28., h*.46)
-        for off, colour in ((0, '#030509'), (-1.6, '#5a55575a'), (-4, '#a508080b')):
-            _stroke(p, colour, 1.15, QPointF(-top, hem+off), QPointF(-top*.43, hem+off-3),
-                    QPointF(top*.52, hem+off+3), QPointF(top, hem+off))
-        snap = QPointF(top*.46, hem*.43)
-        p.setBrush(QColor('#07080a'))
-        p.drawEllipse(snap, 4.7, 4.7)
-        p.setBrush(_ramp(snap.x()-4, snap.y()-4, snap.x()+3, snap.y()+3,
-                         [(0, '#bbb7ad'), (.29, '#6d7074'), (.64, '#181b1e'), (1, '#676669')]))
-        p.drawEllipse(snap, 3.6, 3.6)
+    _glow(p, QPointF(0, 22), 67, 28, '#e5050506')
     p.fillPath(shape, _grain())
     p.end()
     return image
@@ -396,6 +378,21 @@ def _held(side, count):
     return image
 
 
+def _arm(amount, t):
+    """Project a fixed-length elbow-to-wrist arc as the forearm turns upward.
+
+    The elbow is just outside this shoulder-up camera. Depth is positive toward
+    the viewer. The hand passes in front of the chest, then moves out to one side.
+    """
+    elbow = QPointF(234+40*amount, 595-35*amount+2*cos(t*.8))
+    angle = .88+amount*1.99+.021*sin(t*.94)
+    yaw = -.085-.147*amount+.012*cos(t*.81)
+    length = 255.
+    wrist = elbow + QPointF(length*sin(yaw),length*cos(yaw)*cos(angle))
+    depth = length*cos(yaw)*sin(angle)
+    return elbow, wrist, depth
+
+
 def paint_hands(painter, target: QRectF, *, left: float, right: float,
                 left_count: int, right_count: int, seconds: float):
     """Draw raised arms in the actor's coordinates. Zero elevation leaves the frame untouched."""
@@ -410,7 +407,7 @@ def paint_hands(painter, target: QRectF, *, left: float, right: float,
     frame_scale = target.height()/540
     painter.scale(frame_scale, frame_scale)
     available = target.width()/(2*frame_scale)
-    scale = min(1.08, available/262.)
+    scale = min(1.08, available/313.)
     for side, level, count in ((1, left, left_count), (-1, right, right_count)):
         if level <= 0:
             continue
@@ -421,18 +418,13 @@ def paint_hands(painter, target: QRectF, *, left: float, right: float,
         painter.setOpacity(painter.opacity()*_ease(amount/.28))
         # Bend the elbow through the camera plane. The forearm becomes
         # foreshortened at mid-lift, then the hand settles beside the cheek.
-        reach = min(233., available/scale-59.)
-        shoulder = QPointF(142+6*amount, 357-14*amount)
-        elbow = QPointF(181+28*amount+21*sin(amount*3.14), 555-37*amount+3*cos(t*.8))
-        angle = .09+amount*2.84
-        wrist = QPointF(elbow.x()+(reach-elbow.x())*amount+3*sin(t*.91),
-                         elbow.y()+198*cos(angle)+3.6*sin(t*1.27))
-        _sleeve(painter, shoulder, elbow, 45., 56., side)
-        _sleeve(painter, wrist+QPointF(0,17), elbow, 33., 53., side, cuff=True)
+        elbow,wrist,depth = _arm(amount,t)
+        if wrist.y() < 540:
+            _sleeve(painter, wrist, elbow, side)
         painter.translate(wrist)
-        hand_scale = 1. + sin(angle)*.065
+        hand_scale = 1. + depth*.00028
         painter.scale(hand_scale, hand_scale*scale)
-        painter.rotate(-3.8 + 3*sin(t*.88) + 11*(1-amount))
+        painter.rotate(-5.5 + 2.5*sin(t*.88) + 14*(1-amount))
         count = max(0., min(5., float(count)))
         if amount >= .999 and count.is_integer():
             painter.drawImage(QRectF(-106, -210, 192, 234), _held(side, int(count)))
