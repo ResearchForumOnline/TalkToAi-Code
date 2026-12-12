@@ -12,6 +12,7 @@ from neural_video import NeuralVideo, feather
 from person_video import LIBRARY, VideoDeck
 from procedural_person import PortraitMotion, lip_pose, paint_portrait
 from recorded_speech import RecordedSpeech
+from gesture_performance import GesturePlayer
 from call_agents import AGENTS
 from call_effects import eye_colour, filmed_eyes, scene_light
 
@@ -45,6 +46,8 @@ class PersonStage(QWidget):
         self.call_agent='zero'
         self.effects=True
         self.hand_steps=()
+        self.gestures=GesturePlayer()
+        self.input_levels=[0.]*12
         self.hand_started=0.
         self.procedural=False
         self.animation_start=time.monotonic()
@@ -82,6 +85,13 @@ class PersonStage(QWidget):
         if self._frame_dirty or self.procedural or self.phase=='speaking' or self.hand_steps:
             self._frame_dirty=False
             self.update()
+
+    def input_level(self, rms):
+        # Only keep twelve display amplitudes. Capture and VAD keep their own clock.
+        if self.phase=='listening' and self.motion and self.isVisible():
+            self.input_levels.pop(0)
+            self.input_levels.append(min(1., math.sqrt(max(0.,float(rms)-.002)*11)))
+            self._frame_dirty=True
 
     def set_effects(self,enabled):
         self.effects=bool(enabled)
@@ -261,6 +271,8 @@ class PersonStage(QWidget):
 
     def status(self,phase,label):
         old,self.phase,self.label=self.phase,phase,label
+        if old!=phase:
+            self.input_levels=[0.]*12
         if phase=='thinking' and old!='thinking':
             self.thinking.start(1100)
         elif phase=='speaking':
@@ -358,20 +370,24 @@ class PersonStage(QWidget):
                            eye_tint=eye_colour(self.effect_agent()))
         else:
             bounds=self._paint_video(p,now,w,h)
+        label=self.label
+        if self.hand_steps:
+            from hand_actions import hand_pose
+            elapsed=now-self.hand_started
+            frame=hand_pose(self.hand_steps, elapsed)
+            if frame:
+                label, pose=frame
+                if self.procedural:
+                    from hand_rig import paint_hands
+                    paint_hands(p,bounds,**pose)
+                else:
+                    self.gestures.paint(p,bounds,self.hand_steps,elapsed,self.effect_agent())
+            else:
+                self.hand_steps=()
         if self.effects and self.effect_agent()!='zero':
             animated=self.motion and not self.low_power
             level=self.track.pose(now-self.track_start)[1] if animated and self.track and self.phase=='speaking' else 0.
             scene_light(p,QRectF(self.rect()),self.effect_agent(),now-self.animation_start if animated else 0.,level)
-        label=self.label
-        if self.hand_steps:
-            from hand_actions import hand_pose
-            from hand_rig import paint_hands
-            frame=hand_pose(self.hand_steps, now-self.hand_started)
-            if frame:
-                label, pose=frame
-                paint_hands(p,bounds,**pose)
-            else:
-                self.hand_steps=()
         gradient=QLinearGradient(0,h-94,0,h)
         gradient.setColorAt(0,QColor(5,12,16,0))
         gradient.setColorAt(1,QColor(5,12,16,212))
@@ -384,6 +400,13 @@ class PersonStage(QWidget):
         p.setFont(QFont('Segoe UI',10))
         p.setPen(QColor('#d4e6dc'))
         p.drawText(23,h-16,p.fontMetrics().elidedText(label,Qt.ElideRight,max(w-46,1)))
+        if self.phase=='listening' and self.motion and w>=330 and any(self.input_levels):
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor('#9bebe1'))
+            for i,level in enumerate(self.input_levels):
+                radius=1.+level*12
+                p.drawRoundedRect(QRectF(w-88+5*i,h-49-radius,3,2*radius),1.5,1.5)
         p.end()
         self.last=now
         self.frameDrawn.emit(now)

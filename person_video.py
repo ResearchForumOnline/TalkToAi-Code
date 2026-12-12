@@ -23,6 +23,28 @@ GESTURES = {'idle':'Listening','wave':'Wave','one':'One finger','two':'Two finge
 NUMBERS = dict(zip('12345',('one','two','three','four','five')))
 
 
+def local_performance(text):
+    """Accept a whole motion direction. Leave questions and mixed tasks for the model."""
+    if len(text) > 216:
+        return ()
+    text = ' '.join(text.casefold().split()).strip(' ,.!?')
+    text = re.sub(r'^(?:(?:hey )?zero[, ]+|please |(?:can|could|would|will) you )+', '', text)
+    text = re.sub(r'[, ]+(?:please|sir|zero)$', '', text)
+    patterns = {
+        'wave': r'wave(?: (?:hello|at me|your hand))?',
+        'nod': r'nod(?: your head)?',
+        'dance': r'(?:dance(?: for me)?|(?:do|show me) (?:a |the )?(?:little )?dance)',
+        'one': r'(?:show(?: me)?|raise|hold up) (?:1|one|a) finger',
+    }
+    sequence = []
+    for part in re.split(r'(?:,?\s+(?:and then|then|and)\s+|,\s*)', text):
+        cue = next((k for k,regex in patterns.items() if re.fullmatch(regex,part)),None)
+        if not cue or len(sequence) == 6:
+            return ()
+        sequence.append(cue)
+    return tuple(sequence)
+
+
 def actions_for(text):
     requests = []
     # Respond to instructions in order. Merely discussing an action leaves the call alone.

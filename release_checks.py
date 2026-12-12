@@ -293,8 +293,10 @@ def smoke(destination):
         video_stage.show_hands(poses)
         video_stage.hand_started = time.monotonic()-1
         raised = video_stage.grab().toImage()
+        filmed_hands = video_stage.gestures.image
         video_stage.interrupt()
         result['zero_gloves'] = (poses==(Hands(4,2),) and not raised.isNull() and
+                                 filmed_hands is not None and filmed_hands.width()==1080 and
                                  not video_stage.hand_steps and raised != video_stage.grab().toImage())
         video_stage.close()
         if os.name=='nt':

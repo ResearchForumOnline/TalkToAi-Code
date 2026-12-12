@@ -4,7 +4,7 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.13.1.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.13.2.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
 
 **Try a quick PC check.** Type “Check my PC and tools” in Chat, Code or Quantum Zero, or ask Zero on a call. The app reads local system information and looks for common programs on PATH. It doesn’t install packages or launch a benchmark.
 
@@ -14,9 +14,11 @@
 
 **Talk to your current Chat or Code project.** Select **Voice mode**, speak and pause. The reply plays aloud and the microphone opens for your next turn. **Interrupt** gives you the floor. With headphones, enable **Interrupt by speaking** in Call options.
 
-**Try AI Person in 9.4.1.** Open **Call tools → Warm up model before calling** to load your choice before switching on the microphone. **Focus video** keeps the captions and call controls visible. On a busy computer, **Video options → Low power** limits animation to about 15 frames per second and pauses live GPU lip sync.
+**Try AI Person in 9.4.2.** Open **Call tools → Warm up model before calling** to load your choice before switching on the microphone. **Focus video** keeps the captions and call controls visible. On a busy computer, **Video options → Low power** limits animation to about 15 frames per second and pauses live GPU lip sync.
 
-**Give Zero directions.** Say “Raise your left arm then your right arm”, “Count to five on your fingers” or “Show two fingers on your right hand and four on your left”. Try “Now the other hand” after a single-hand pose. Choose **Call tools → Hands and counting** to try it without a mic. Zero faces you, so his left is on your right. The 1056 × 792 portrait camera uses recorded performances paced to speech. The hands are animated locally. Try **Playful** or **Quick chat** for a different conversation style.
+**No model wait for a wave.** Direct requests to wave, nod or dance use the built-in video player. Type or say "Wave then hold up one finger and dance". Interrupt with "Stop Zero" or a new request. A small live indicator shows microphone activity during listening.
+
+**Give Zero directions.** Say “Raise your left arm then your right arm”, “Count to five on your fingers” or “Show two fingers on your right hand and four on your left”. Try “Now the other hand” after a single-hand pose. Choose **Call tools → Hands and counting** to try it without a mic. Zero faces you, so his left is on your right. The 1056 × 792 portrait camera uses recorded performances paced to speech. The default video camera switches to a wider performance for finger counts. The shoulder, elbow and sleeve are recorded together. A locally animated glove follows the tracked wrist. For two hands the second sleeve is mirrored, with independent fingers. The optional procedural portrait has illustrated arms. Try **Playful** or **Quick chat** for a different conversation style.
 
 **Choose a call agent.** Tap a name above the portrait or say “Switch to the Mardy agent”. Zero, Friendly, Happy, Angry, Mardy, Sad, Insane, Calm and Curious share the same conversation and model. A small tag identifies each reply. Try “Count to ten on your fingers”, “Switch hands” or “Effects off”. Automatic effects include Angry’s red eyes and Sad’s rain. Eye positions are prepared from the supplied footage at build time, without accessing your camera. Imported clips keep their own eyes.
 
@@ -56,9 +58,9 @@ Use **New session in folder…** to work on a different drive. **Memory** shows 
 
 | System | Download | Install and open |
 | --- | --- | --- |
-| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.4.1/TalkToAi-Code-9.4.1-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. |
-| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.4.1/TalkToAi-Code-9.4.1-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
-| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.4.1/TalkToAi-Code-9.4.1-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.4.1/TalkToAi-Code-9.4.1-Linux-x86_64.tar.gz) | Make the AppImage executable and open it, or extract the archive and run `./install.sh` for an applications-menu entry. The binaries require glibc 2.35 or newer. |
+| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.4.2/TalkToAi-Code-9.4.2-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. |
+| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.4.2/TalkToAi-Code-9.4.2-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
+| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.4.2/TalkToAi-Code-9.4.2-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.4.2/TalkToAi-Code-9.4.2-Linux-x86_64.tar.gz) | Make the AppImage executable and open it, or extract the archive and run `./install.sh` for an applications-menu entry. The binaries require glibc 2.35 or newer. |
 
 For local answers, install [Ollama](https://ollama.com/download) if you do not have it. TalkToAi reuses installed models and can set up Ollama on Windows. Choose **Models → Recommended → Install OpenZero 1.7B** to get started with about 1.1 GB of weights. If Qwen3.6 35B A3B already appears under **Installed Ollama**, select it without downloading again.
 

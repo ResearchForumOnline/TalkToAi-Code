@@ -678,6 +678,7 @@ class PersonPage(QWidget):
         self.controls.configure.connect(self.setup)
         outer.addWidget(self.controls)
         self.voice.changed.connect(self.stage.status)
+        self.voice.capture.levelChanged.connect(self.stage.input_level)
         self.voice.changed.connect(self._live_words)
         self.voice.capture.changed.connect(self._capture_status)
         self.voice.utterance.connect(self.submit)
@@ -1011,21 +1012,25 @@ class PersonPage(QWidget):
         from run_control import control_intent
         from hand_actions import Hands, hand_sequence
         body = _ZERO_ADDRESS.sub('',text).strip(' ,.!?')
+        from person_video import local_performance
         poses = hand_sequence(body, self.last_hands)
+        cue = () if poses or self.stage.procedural else local_performance(body)
+        if cue and not all(self.stage.deck.available(k) for k in cue):
+            cue = ()
         selected = requested_agent(body)
         effect = re.fullmatch(r'(?:(?:turn|switch) )?(?:video )?effects (on|off)(?: please)?',body,re.I)
         style = requested_style(text)
         replay = re.fullmatch(r'(?:please )?(?:say that again|repeat (?:that|your last (?:reply|answer)))(?: please)?',body,re.I)
         stop = control_intent(body) == 'stop' or body.lower()=='stop zero'
-        if not (style or replay or stop or poses or selected or effect):
+        if not (style or replay or stop or poses or cue or selected or effect):
             return False
-        running = self.stop_event is not None or self.voice.responding or bool(self.stage.hand_steps)
+        running = self.stop_event is not None or self.voice.responding or bool(self.stage.hand_steps) or self.stage.priority
         if self.voice.responding:
             self.voice.interrupt(keep_mic=True)
         elif self.stop_event:
             self.cancel_reply()
         self.live_caption = ''
-        if stop or self.stage.hand_steps:
+        if stop or self.stage.hand_steps or self.stage.priority:
             self.stage.interrupt()
         if selected:
             self.set_agent(selected)
@@ -1033,6 +1038,14 @@ class PersonPage(QWidget):
         elif effect:
             self.effects.setChecked(effect[1].lower()=='on')
             answer='Effects on.' if self.effects.isChecked() else 'Effects off.'
+        elif cue:
+            self.last_hands=None
+            if not self.stage.motion:
+                answer='Turn on Motion to see recorded gestures.'
+            else:
+                accepted=self.stage.perform(cue)
+                answer=('Playing · '+' → '.join(GESTURES[k] for k in accepted)
+                        if accepted else 'The video player is not ready. Try enabling Motion again.')
         elif poses:
             if poses == (Hands(),):
                 self.last_hands = None
@@ -1058,7 +1071,7 @@ class PersonPage(QWidget):
         self.save()
         self.draw_transcript()
         if self.voice.active:
-            if stop or poses:
+            if stop or poses or cue:
                 self.voice.set_phase('ready','Stopped' if stop else 'Ready')
                 QTimer.singleShot(0,self.voice.listen)
             else:
@@ -1075,7 +1088,7 @@ class PersonPage(QWidget):
         if self.call_control(text):
             return
         self.last_hands = None
-        if self.stage.hand_steps:
+        if self.stage.hand_steps or self.stage.priority:
             self.stage.interrupt()
         self.turn_repo = ''
         match=_CODE_BRIEF.fullmatch(text.strip()) if self.code_draft else None

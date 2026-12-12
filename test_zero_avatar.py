@@ -1,6 +1,13 @@
 import tempfile
 import unittest
 from pathlib import Path
+import time
+from unittest.mock import patch
+
+
+from gesture_performance import FIRST, LAST, _decode, render, sample, Sample
+from hand_actions import Hands, BEAT, LIFT
+from person_video import local_performance
 
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -866,6 +873,89 @@ class LivePersonTests(unittest.TestCase):
             self.assertEqual(track.pose(.1),('rest',0))
             self.assertGreater(track.pose(.28)[1],.5)
             self.assertEqual(track.pose(.55),('rest',0))
+
+
+class PerformanceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_take_is_complete_and_wrist_stays_with_moving_arm(self):
+        positions = []
+        for k in range(FIRST,LAST+1):
+            image,(x,y,angle,scale) = _decode(k)
+            self.assertFalse(image.isNull())
+            self.assertTrue(0 < x < 300 and 300 < y < 850)
+            if positions:
+                px,py=positions[-1]
+                self.assertLess(abs(x-px),60)
+                self.assertLess(abs(y-py),110)
+            positions.append((x,y))
+        self.assertGreater(positions[0][1]-min(y for x,y in positions),180)
+        self.assertGreater(positions[-1][1]-min(y for x,y in positions),290)
+
+    def test_mirror_entire_take_and_keep_face_and_sleeves_intact(self):
+        for k in (56,71,102,121):
+            filmed,_=_decode(k)
+            left=render(Sample(k,4,None,1),'zero')
+            right=render(Sample(k,None,4,1),'zero')
+            self.assertEqual(left,right.mirrored(True,False))
+            two=render(Sample(k,2,4,1),'zero')
+            self.assertNotEqual(two,right)
+            # The leading sleeve must be the recorded one even with both hands.
+            self.assertEqual(filmed.copy(0,620,270,180),two.copy(0,620,270,180))
+            self.assertEqual(filmed.copy(420,20,240,355),two.copy(420,20,240,355))
+            self.assertNotEqual(two,render(Sample(k,4,2,1),'zero'))
+
+    def test_gesture_track_uses_elapsed_time_through_switches_and_counts(self):
+        steps=[Hands(None,1),Hands(None,2),Hands(5),Hands(),Hands(2,4)]
+        self.assertEqual(sample(steps,0).opacity,0)
+        self.assertGreater(sample(steps,BEAT+.1).frame,sample(steps,BEAT-.1).frame)
+        self.assertAlmostEqual(sample(steps,BEAT+.23).right,1.5)
+        self.assertIsNone(sample(steps,BEAT*2+.1).right)
+        self.assertIsNone(sample(steps,BEAT*3+.1))
+        self.assertEqual(sample(steps,BEAT*4+1).left,2)
+        self.assertIsNone(sample(steps,BEAT*len(steps)+LIFT))
+        sequence=[Hands(None,n) for n in range(1,6)]
+        for i in range(280):
+            take=sample(sequence,i/25)
+            if take:
+                self.assertIn(take.frame,range(FIRST,LAST+1))
+
+    def test_shortcuts_require_an_entire_direction(self):
+        self.assertEqual(local_performance('Could you wave, then hold up one finger and dance?'),('wave','one','dance'))
+        self.assertEqual(local_performance('Show me a dance.'),('dance',))
+        for text in ('Why dance?', 'Wave and explain my code','Nod if you agree',
+                     'Show one finger and tell me why', 'Do nothing', 'wave, '*7+'nod'):
+            self.assertFalse(local_performance(text))
+
+    def test_local_body_gestures_yield_to_stop_and_new_requests(self):
+        from ai_person import PersonPage
+        with tempfile.TemporaryDirectory() as folder, patch('ai_person.reply') as model:
+            page=PersonPage(folder,motion=True)
+            try:
+                page.show()
+                self.app.processEvents()
+                page.submit('Wave then hold up one finger and dance')
+                self.assertEqual(page.stage.deck.performance.key,'wave')
+                self.assertEqual(list(page.stage.deck.upcoming),['one','dance'])
+                page.submit('Stop Zero')
+                self.assertFalse(page.stage.priority)
+                self.assertFalse(page.stage.deck.upcoming)
+                page.submit('Show 2 fingers on your right hand and 4 on your left')
+                page.stage.hand_started=time.monotonic()-1
+                page.stage.grab()
+                self.assertFalse(page.stage.gestures.image.isNull())
+                page.submit('Hands down')
+                self.assertFalse(page.stage.hand_steps)
+                page.stage.status('listening','Listening')
+                page.stage.input_level(.04)
+                self.assertTrue(any(page.stage.input_levels))
+                page.stage.status('muted','Muted')
+                self.assertFalse(any(page.stage.input_levels))
+                model.assert_not_called()
+            finally:
+                page.close()
 
 
 if __name__ == '__main__':
