@@ -267,6 +267,11 @@ class ComputerTools:
                     observed=ObservedControl(control,name,info.control_type,_runtime_id(info),bounds)
                     entry = {'id': key, 'name': name, 'type': observed.role,
                              'enabled': bool(control.is_enabled()), 'bounds': list(bounds)}
+                    try:
+                        if info.element.CurrentHasKeyboardFocus is True:
+                            entry['focused'] = True
+                    except Exception:
+                        pass
                     if observed.role == 'CheckBox':
                         try:
                             state = control.get_toggle_state()
@@ -422,17 +427,31 @@ class ComputerTools:
 
 
 def _observed_action(engine, action, target, value):
+    # Match the same UI Automation element across snapshots, never a similar name.
+    identity = engine._control_for_target(target).runtime_id if action == 'fill' else None
     result = engine.execute(action, target, value)
     if action not in ('click', 'click_point', 'fill', 'select', 'set_checked', 'focus', 'activate', 'key', 'scroll'):
         return result
     report = {'input_delivered': True}
+    if action == 'fill':
+        report['text_verified'] = None
     if action == 'set_checked':
         report.update(json.loads(result))
     try:
         report['window_after'] = json.loads(engine.execute('inspect'))
+        if action == 'fill' and identity:
+            ids = [key for key,item in engine.controls.items() if item.runtime_id == identity]
+            if len(ids) == 1:
+                try:
+                    check = json.loads(engine.execute('verify_text', ids[0], value))
+                    report['text_verified'] = check['observed']
+                except (ValueError, RuntimeError, OSError):
+                    pass
     except (ValueError, RuntimeError, OSError) as exc:
         report['observation_error'] = str(exc)[:240]
         report['next'] = 'List windows and inspect the active window. Input was already delivered.'
+    if action == 'fill' and report['text_verified'] is not True:
+        report['next'] = 'Inspect the field before any further action. Do not blindly repeat input.'
     return json.dumps(report)
 
 

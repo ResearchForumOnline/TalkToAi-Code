@@ -34,7 +34,7 @@ CHROMIUM_PROGRAMS = {
     'chromium': (('chromium', 'chromium-browser'), '', 'Chromium'),
 }
 _INPUT_ACTIONS = {'click', 'fill', 'select', 'set_checked', 'press', 'upload_package'}
-_ACTIONS = {'search','open','tabs','switch','new_tab','inspect','wait_for','back','reload','screenshot'} | _INPUT_ACTIONS
+_ACTIONS = {'search','open','tabs','switch','new_tab','inspect','wait_for','back','forward','scroll','reload','screenshot'} | _INPUT_ACTIONS
 _REF = re.compile(r'(?:f[0-9]+)?e[0-9]+\Z')
 _ACCESSIBLE_NODE = re.compile(r'^(?P<indent>\s*)- (?P<role>[a-z][a-z0-9-]*)(?: (?P<name>"(?:[^"\\]|\\.)*"))?(?P<rest>.*)$')
 _NODE_PROPERTY = re.compile(r'^\s*\[([^\]\r\n]+)\]')
@@ -343,7 +343,7 @@ class BrowserTools:
             tabs.append({'id':self.tab_ids[page],'url':page.url,'current':page is self.page})
         return tabs
 
-    def local_preview(self):
+    def local_preview(self, *, full_size=False):
         """A transient view of the last observed tab for the desktop UI."""
         if self.cancel.is_set() or self.page is None or self.observed_page is not self.page:
             return None
@@ -354,10 +354,12 @@ class BrowserTools:
             from PIL import Image
             masks = [frame.locator('input, textarea, select, [contenteditable=true], [role=textbox]')
                      for frame in self.page.frames]
-            data = self.page.screenshot(type='jpeg', quality=48, mask=masks, timeout=1200,
+            data = self.page.screenshot(type='jpeg', quality=85 if full_size else 48, mask=masks, timeout=2200 if full_size else 1200,
                                         scale='css', full_page=False)
-            if self.cancel.is_set() or self.page.url != self.observed_url:
+            if self.cancel.is_set() or self.page.url != self.observed_url or self.page is not self.observed_page:
                 return None
+            if full_size:
+                return data
             with Image.open(io.BytesIO(data)) as frame:
                 frame.thumbnail((480, 270))
                 out = io.BytesIO()
@@ -460,7 +462,7 @@ class BrowserTools:
             self.last_capture = None
             self.unchanged_captures = 0
         if action not in _ACTIONS:
-            raise ValueError('Use search, open, tabs, switch, new_tab, inspect, click, fill, select, set_checked, press, upload_package, wait_for, back, reload or screenshot.')
+            raise ValueError('Use search, open, tabs, switch, new_tab, inspect, click, fill, select, set_checked, press, upload_package, wait_for, back, forward, scroll, reload or screenshot.')
         if (action=='open' or (action=='new_tab' and target)) and not web_url(target):
             raise ValueError('Enter an http(s) page URL without credentials.')
         preferred=str(value or self.search_engine).strip().lower() if action=='search' else ''
@@ -502,7 +504,7 @@ class BrowserTools:
             self.observed_page=None
         if self.page.url!='about:blank' and not web_url(self.page.url):
             raise ValueError('Select an HTTP or HTTPS tab before using browser tools.')
-        if action in ('search','open','back','reload'):
+        if action in ('search','open','back','forward','reload'):
             self.observed_page=None
         if action=='search':
             query=str(target).strip()[:1000]
@@ -527,6 +529,20 @@ class BrowserTools:
         elif action in _INPUT_ACTIONS:receipt=self._input(action,target,value)
         elif action=='wait_for':return self._wait_for(target, value)
         elif action=='back':self.page.go_back(wait_until='domcontentloaded',timeout=15000)
+        elif action=='forward':self.page.go_forward(wait_until='domcontentloaded',timeout=15000)
+        elif action=='scroll':
+            self._require_observation()
+            direction = str(target or value).strip().lower()
+            if direction not in ('up','down','top','bottom'):
+                raise ValueError('Use up, down, top or bottom for page scrolling.')
+            receipt = self.page.evaluate("""direction => {
+                const before = window.scrollY, distance = Math.round(innerHeight * .8);
+                const top = direction === 'top' ? 0 : direction === 'bottom' ? document.documentElement.scrollHeight
+                    : before + (direction === 'down' ? distance : -distance);
+                window.scrollTo({top,behavior:'instant'});
+                return {scrolled: before !== window.scrollY, offset: Math.round(window.scrollY),
+                    at_end: window.scrollY + innerHeight >= document.documentElement.scrollHeight - 1};
+            }""", direction)
         elif action=='reload':self.page.reload(wait_until='domcontentloaded',timeout=15000)
         elif action=='screenshot':
             from playwright.sync_api import Error as PlaywrightError

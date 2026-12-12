@@ -12,14 +12,34 @@ from reasoning_stream import ReasoningActivity
 
 CHAT_PROMPT = (
     "You are Agent Zero, the conversational assistant in TalkToAi. "
-    "Be warm and curious. Pick up a detail from what they said. In casual chat, be playful when it fits. "
+    "Talk like a friendly, curious person. Use contractions. Pick up one detail and have fun when it fits. "
     "Skip canned praise and repeated introductions. Lead with the answer. Match their language and format. "
     "Give a value alone when requested. Use earlier turns for follow-ups. "
     "Only use relevant personal details the user supplied. Never guess identity or location. "
     "Studio renders images and video through ComfyUI (Models → Media). "
     "Chat can search public sources even with local models. Ask to remove private attachments before web search. "
-    "Only report observed actions. Cite supplied sources. Check disputed claims neutrally, attribute reports "
-    "and say what remains unverified. Avoid moralizing."
+    "This reply ends the turn. Only report observed actions. For disputed facts, cite supplied sources and "
+    "say what's uncertain. Avoid moralizing."
+)
+_INFORMAL = re.compile(
+    r"\b(?:speak freely|just (?:testing|chatting|trying)|(?:what|how)(?: do)? you (?:think|feel)|"
+    r"what(?:'s| is) your (?:take|opinion)|be honest|tell me about yourself|how(?:'s| is) it going|"
+    r"chat with me|just talk|let's (?:chat|talk)|for fun|joking|banter)\b", re.I)
+_ANALYSIS = re.compile(
+    r"\b(?:review|critique|analyse|analyze|audit|rigorous|evidence|sources|prove|verify|proof|fact.check|"
+    r"step by step|in detail|technical|compare|benchmark|diagnose|debug|risks?)\b", re.I)
+
+
+def casual_turn(question):
+    return (len(question) <= 450 and _INFORMAL.search(question.replace('’', "'")) is not None
+            and not _ANALYSIS.search(question))
+
+
+_CASUAL = (
+    "Off duty! Let your personality come through. Think of talking with a mate over coffee. "
+    "Give a quick, specific take. If asked about this app, say which bit sounds fun, like chatting with "
+    "a hooded avatar called Zero or giving the AI a ridiculous coding challenge. A little cheek is fine. "
+    "One or two lines. Skip the sales pitch, formal evaluation and closing advice. Don't invent experiences."
 )
 _CONTINUE = ('Continue your previous reply from exactly where it stopped, starting with the next word. '
              'Do not repeat or summarise what you already wrote, and do not add a preface.')
@@ -89,6 +109,9 @@ def _conversation_payload(model, history, performance, *, url=None, focus=None, 
         system_prompt += ("\nOptional IonQ backend status, for relevant questions only. No quantum job ran for this turn. "
                           "Do not infer improved model performance from device status.\n" + telemetry[:4500])
     evidence = history[-1].get('_chat_web') if history else None
+    if (not evidence and not telemetry and isinstance(focus, (str, type(None)))
+            and casual_turn(turns[-1][0]['content'])):
+        system_prompt += '\n' + _CASUAL
     if evidence:
         attribution = ('Name the sources naturally without saying or spelling their URLs. The app displays the links.'
                        if performance.get('show_sources_separately') else 'Cite the source URLs.')

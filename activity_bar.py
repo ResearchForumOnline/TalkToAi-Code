@@ -47,7 +47,7 @@ _SURFACE_ACTIONS = {
     'select': 'Choosing an option', 'fill': 'Filling a field', 'press': 'Pressing a key', 'key': 'Pressing a key',
     'activate': 'Activating a window', 'focus': 'Focusing a control', 'set_checked': 'Setting a checkbox',
     'wait_for': 'Checking the expected result', 'wait': 'Waiting for the window', 'scroll': 'Scrolling',
-    'back': 'Going back', 'reload': 'Reloading the page', 'screenshot': 'Capturing a screenshot',
+    'back': 'Going back', 'forward': 'Going forward', 'reload': 'Reloading the page', 'screenshot': 'Capturing a screenshot',
     'upload_package': 'Uploading the selected package',
 }
 
@@ -92,6 +92,12 @@ def surface_observation(tool, action, result, project, *, failed=False):
                             'Input delivered · inspect the active window to verify')
     if 'observed' in data:
         report['detail'] = 'Expected state observed' if data['observed'] else 'Expected state not observed'
+    if 'text_verified' in data:
+        check = {True:'Text verified', False:'Text did not match', None:'Could not verify text'}.get(data['text_verified'])
+        report['detail'] = check + ' · ' + report['detail']
+    if 'scrolled' in data:
+        report['detail'] = ('Page moved' if data['scrolled'] else 'Page stayed in place') + (
+            ' · bottom of page' if data.get('at_end') else '')
     if data.get('type') == 'image' and isinstance(data.get('artifact'), str):
         try:
             path = Path(data['artifact']).resolve(strict=True)

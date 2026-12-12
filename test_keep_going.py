@@ -15,6 +15,33 @@ def response(name=None,args=None,text=''):
 
 
 class KeepGoingTests(unittest.TestCase):
+    def test_until_done_stops_on_identical_command_and_pairs_batch_ids(self):
+        item = response('run_command', {'command':'echo hello'})
+        item['message']['tool_calls'] = [dict(item['message']['tool_calls'][0],id=f'c{i}') for i in range(4)]
+        with patch.object(core.ProjectTools,'execute',return_value='Exit 0\nhello') as execute:
+            payloads,events=self.fixture([item],rounds=4,performance={'work_session_minutes':-1})
+        self.assertEqual(execute.call_count,2)
+        self.assertEqual(len(payloads),1)
+        results=[v for k,v in events if k=='message' and v.get('role')=='tool']
+        self.assertEqual([m['tool_call_id'] for m in results],['c0','c1','c2','c3'])
+        self.assertTrue(results[-1]['skipped'])
+        self.assertEqual([v['state'] for k,v in events if k=='goal_checkpoint'][-1],'paused')
+
+    def test_until_done_does_not_pass_off_a_promise_as_work(self):
+        first='The earlier experiment was interrupted. I’ll resume the current objective from the observed state, avoid repeating completed actions, and report the result directly.'
+        second='I’m not stopping here. I’ll continue the current task, use the next available tool when it adds evidence, and report the result directly.'
+        payloads,events=self.fixture([response(text=first),response(text=second)],rounds=4,performance={'work_session_minutes':-1})
+        self.assertEqual(len(payloads),2)
+        self.assertEqual([v['state'] for k,v in events if k=='goal_checkpoint'][-1],'paused')
+        self.assertEqual(sum(k=='discard_partial' for k,v in events),2)
+        replies=[v['content'] for k,v in events if k=='message']
+        self.assertEqual(len(replies),1)
+        self.assertIn('No task tools ran',replies[0])
+        payloads,events=self.fixture([response(text=first),response('read_file',{'path':'1.txt'}),
+                                      response(text='I found the note in 1.txt.')],rounds=4)
+        self.assertEqual([v['state'] for k,v in events if k=='goal_checkpoint'][-1],'completed')
+        self.assertEqual(sum(k=='tool' for k,v in events),1)
+
     def fixture(self,sequence,rounds=2,keep=True,cancel_at=None,worker=False,improvement=False,check_results=None,running_jobs=None,performance=None,request='Inspect the requested source files'):
         events=[];payloads=[];cancel=threading.Event()
         jobs=Mock() if running_jobs is not None else None

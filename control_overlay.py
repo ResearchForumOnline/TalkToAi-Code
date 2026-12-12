@@ -16,7 +16,7 @@ def safe_action_label(name,args):
                 'click':'Clicking a page control','fill':'Entering text in a page','press':'Using a browser key',
                 'tabs':'Finding browser tabs','switch':'Selecting a tab','new_tab':'Opening a tab',
                 'select':'Choosing a page option','set_checked':'Checking a page setting','wait_for':'Waiting for a page result',
-                'back':'Returning to the previous page','reload':'Reloading the page',
+                'back':'Returning to the previous page','forward':'Going forward','scroll':'Scrolling the page','reload':'Reloading the page',
                 'screenshot':'Capturing a page screenshot'}.get(action,'Using the browser')
     return {'list':'Finding application windows','windows':'Finding application windows',
             'find_window':'Finding the requested window','verify_text':'Verifying text in a control',

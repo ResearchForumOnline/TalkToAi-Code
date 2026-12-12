@@ -1,5 +1,6 @@
 """Exercise the native composer and real Ollama HTTP client with an isolated loopback server."""
 import json
+import os
 import tempfile
 import threading
 import time
@@ -84,6 +85,119 @@ class ChatUITests(unittest.TestCase):
         self.assertTrue(Path(self.w.task['project']).is_dir())
         self.assertTrue(Path(self.w.task['project']).is_relative_to(self.root))
         self.agent.assert_not_called()
+
+    def test_stopping_reports_real_results_without_scheduling_a_model_turn(self):
+        self.w.workspace='code'
+        self.w.new_task()
+        self.w.begin_local_run('Check my PC')
+        self.w.handle_event('message',{'role':'tool','tool_name':'run_command','content':'Exit 0\nprivate-output'})
+        self.w.pending_prompt='draft to keep'
+        self.w.prompt.setPlainText('ok sir you have been testing for a while you can stop now and tell me how it went so good sir? what are you making lol')
+        self.w.send()
+        self.assertTrue(self.w.cancel.is_set())
+        self.assertTrue(self.w.busy)
+        self.assertFalse(self.w.pending_prompt)
+        self.w.handle_event('finished',None)
+        self.assertFalse(self.w.busy)
+        self.assertEqual(self.w.prompt.toPlainText(),'draft to keep')
+        result=self.w.task['messages'][-1]['content']
+        self.assertIn('stopped the run',result)
+        self.assertNotIn('private-output',result)
+        self.assertIn('1 tool result',result)
+        self.agent.assert_not_called()
+
+    def test_pc_check_and_followups_work_locally_in_all_workspaces(self):
+        for workspace in ('chat','quantum','code'):
+            self.w.workspace=workspace
+            self.w.new_task()
+            for text,expected in [
+                    ('check tool use etc the envorment check my pc have a look around sir','read-only'),
+                    ('ok resume sir','on PATH'),
+                    ('you keep stopping whats going on','Nothing is running'),
+                    ('it does not say stop or steer your not running and i see your running no commands actions etc try again','on PATH'),
+                    ("ok stop if your running which i don't think you are",'Nothing is running')]:
+                self.w.prompt.setPlainText(text)
+                self.w.send()
+                self.assertFalse(self.w.busy)
+                self.assertIn(expected,self.w.task['messages'][-1]['content'])
+        self.agent.assert_not_called()
+        self.local.assert_not_called()
+
+    def test_stop_during_streamed_chat_is_available_by_keyboard_and_button(self):
+        self.w.begin_local_run('Tell me a story',kind='conversation')
+        self.w.chat_response_received=False
+        self.w.partial='Once upon a time'
+        self.w.prompt.setPlainText('please stop')
+        self.assertTrue(self.w.send_button.isEnabled())
+        self.w.send_button.click()
+        self.assertTrue(self.w.cancel.is_set())
+        self.w.handle_event('finished',None)
+        self.assertFalse(self.w.busy)
+        self.assertIn('stopped the run',self.w.task['messages'][-1]['content'])
+        self.assertFalse(self.w.pending_prompt)
+        self.agent.assert_not_called()
+
+    def test_mini_browser_draft_and_late_results_are_isolated(self):
+        from mini_browser import page_address
+        for bad in ('file:///passwords', 'javascript:alert(1)', 'https://user:secret@host/', 'text about my PC'):
+            self.assertFalse(page_address(bad))
+        self.assertEqual(page_address('talktoai.org'),'https://talktoai.org')
+        self.w.prompt.setPlainText('Open the mini browser')
+        self.w.send()
+        browser=self.w.mini_browser
+        self.w.prompt.setPlainText('Check this page')
+        self.w.open_mini_browser()
+        self.assertIs(browser,self.w.mini_browser)
+        token=browser.token=threading.Event()
+        import queue
+        browser.commands=queue.Queue()
+        data={'url':'https://example.org/docs?token=secret#frag','title':'Docs',
+              'links':[{'title':'Home','url':'https://example.org/'},{'title':'Unsafe','url':'file:///bad'}]}
+        browser.receive(token,data)
+        self.assertEqual(browser.links.count(),1)
+        browser.share()
+        self.assertTrue(token.is_set())
+        self.assertEqual(self.w.prompt.toPlainText(),'Check this page\nhttps://example.org/docs')
+        browser.receive(token,data)
+        self.assertFalse(browser.url)
+        self.agent.assert_not_called()
+
+    @unittest.skipUnless(os.environ.get('TALKTOAI_BROWSER_ACCEPTANCE')=='1','Isolated browser fixture')
+    def test_mini_browser_reads_a_real_page_and_follows_links(self):
+        from test_browser_workflows import Fixture
+        server=ThreadingHTTPServer(('127.0.0.1',0),Fixture)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url=f'http://127.0.0.1:{server.server_port}/'
+        self.w.open_mini_browser(url=url)
+        browser=self.w.mini_browser
+        self.wait_for(lambda:not browser.busy,timeout=30)
+        self.assertEqual(browser.url,url,browser.status.text())
+        self.assertFalse(browser.image.isNull())
+        self.assertIn('Original fixture',browser.reader.toPlainText())
+        browser.links.itemActivated.emit(browser.links.item(0))
+        self.wait_for(lambda:not browser.busy,timeout=15)
+        self.assertIn('Report ready',browser.reader.toPlainText())
+        browser.navigate('back')
+        self.wait_for(lambda:not browser.busy,timeout=15)
+        self.assertEqual(browser.url,url)
+        browser.close()
+        browser.worker.join(5)
+        self.assertFalse(browser.worker.is_alive())
+
+    def test_controls_do_not_swallow_project_instructions(self):
+        from run_control import control_intent, pc_check_request, empty_promise
+        for text in ('stop the server', 'stop if the tests fail', "don't stop", 'stop editing and write docs',
+                     'check my PC and install Python', 'explain how to stop', 'check the environment variables',
+                     'open a file with the text stop', 'check my PC for viruses'):
+            self.assertFalse(control_intent(text),text)
+            self.assertFalse(pc_check_request(text),text)
+        self.assertFalse(empty_promise('I’ll check later. The tests passed.'))
+        self.assertFalse(empty_promise('I’ll run it if you tell me which branch?'))
+        from conversation import casual_turn
+        self.assertTrue(casual_turn('just testing you sir what you think of this system etc speak freely'))
+        self.assertFalse(casual_turn('what do you think of this audit? review it in detail'))
 
     def test_code_reads_page_facts_and_keeps_them_in_history_without_a_model(self):
         import json

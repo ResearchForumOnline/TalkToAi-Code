@@ -4,11 +4,17 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.13.0.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.13.1.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+
+**Try a quick PC check.** Type “Check my PC and tools” in Chat, Code or Quantum Zero, or ask Zero on a call. The app reads local system information and looks for common programs on PATH. It doesn’t install packages or launch a benchmark.
+
+**Keep control of a run.** Type “Stop and tell me what you found” to cancel and see recorded results. Ask “Are you still running?” for status without interrupting. Code detects repeated shell commands with unchanged output and pauses if the model tries again without progress.
+
+**Browse without leaving Studio.** Choose **Browse** beside **Search web** and enter a website. Use **Reader** for text or **Links** to follow a link. **Add link to draft** leaves the message for you to check before sending. This separate, temporary browser uses a supported installed browser. Use the regular browser connection for signed-in, interactive tasks.
 
 **Talk to your current Chat or Code project.** Select **Voice mode**, speak and pause. The reply plays aloud and the microphone opens for your next turn. **Interrupt** gives you the floor. With headphones, enable **Interrupt by speaking** in Call options.
 
-**Try AI Person in 9.4.0.** Open **Call tools → Warm up model before calling** to load your choice before switching on the microphone. **Focus video** keeps the captions and call controls visible. On a busy computer, **Video options → Low power** limits animation to about 15 frames per second and pauses live GPU lip sync.
+**Try AI Person in 9.4.1.** Open **Call tools → Warm up model before calling** to load your choice before switching on the microphone. **Focus video** keeps the captions and call controls visible. On a busy computer, **Video options → Low power** limits animation to about 15 frames per second and pauses live GPU lip sync.
 
 **Take a build from a call into Code.** Say “Zero, check the latest build for TalkToAi Code” or paste a GitHub Actions run link. Zero checks the job results and shows the source links. Say “Ask Code to investigate this build” to open a draft with the run link. Check the project folder and press **Send**. For private builds, connect GitHub with read access to Actions.
 
@@ -44,9 +50,9 @@ Use **New session in folder…** to work on a different drive. **Memory** shows 
 
 | System | Download | Install and open |
 | --- | --- | --- |
-| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.4.0/TalkToAi-Code-9.4.0-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. |
-| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.4.0/TalkToAi-Code-9.4.0-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
-| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.4.0/TalkToAi-Code-9.4.0-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.4.0/TalkToAi-Code-9.4.0-Linux-x86_64.tar.gz) | Make the AppImage executable and open it, or extract the archive and run `./install.sh` for an applications-menu entry. The binaries require glibc 2.35 or newer. |
+| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.4.1/TalkToAi-Code-9.4.1-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. |
+| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.4.1/TalkToAi-Code-9.4.1-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
+| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.4.1/TalkToAi-Code-9.4.1-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.4.1/TalkToAi-Code-9.4.1-Linux-x86_64.tar.gz) | Make the AppImage executable and open it, or extract the archive and run `./install.sh` for an applications-menu entry. The binaries require glibc 2.35 or newer. |
 
 For local answers, install [Ollama](https://ollama.com/download) if you do not have it. TalkToAi reuses installed models and can set up Ollama on Windows. Choose **Models → Recommended → Install OpenZero 1.7B** to get started with about 1.1 GB of weights. If Qwen3.6 35B A3B already appears under **Installed Ollama**, select it without downloading again.
 

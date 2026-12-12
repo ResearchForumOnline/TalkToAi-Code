@@ -17,6 +17,46 @@ def source_excerpt(source, number):
     return '\n'.join(excerpt)
 
 
+class CommandProgressGuard:
+    """Keep successful shell results across model passes and context checkpoints."""
+    WATCHED = frozenset({'run_command', 'desktop_run_command', 'remote_run_command', 'run_script'})
+
+    def __init__(self, request=''):
+        self.results = OrderedDict()
+        # Allow explicit, bounded repeatability checks, never an unbounded replay.
+        repeat = re.search(r'\b(?:repeat|run|test|execute)\b[^.\n]{0,65}?\b(\d{1,2}) (?:times|runs)\b', request, re.I)
+        self.limit = min(25, max(2, int(repeat[1]))) if repeat else 2
+
+    def key(self, name, args):
+        if name not in self.WATCHED:
+            return ''
+        # A different timeout cannot turn the same successful command into progress.
+        relevant = {k: v for k, v in args.items() if k not in ('timeout', 'timeout_seconds')}
+        if isinstance(relevant.get('command'), str):
+            relevant['command'] = relevant['command'].strip()
+        return hashlib.sha256(json.dumps([name, relevant], sort_keys=True).encode()).digest()
+
+    def blocked(self, name, args):
+        return self.results.get(self.key(name, args), (None, 0))[1] >= self.limit
+
+    def observe(self, name, args, output, *, changed=False, failed=False):
+        if changed:
+            self.results.clear()
+            return False
+        key = self.key(name, args)
+        if not key:
+            return False
+        previous, count = self.results.pop(key, (None, 0))
+        if failed:
+            return False
+        digest = hashlib.sha256(output.strip().encode('utf-8', 'replace')).digest()
+        count = count + 1 if previous == digest else 1
+        self.results[key] = (digest, count)
+        if len(self.results) > 64:
+            self.results.popitem(last=False)
+        return count >= self.limit
+
+
 class DiscoveryProgressGuard:
     WATCHED=frozenset({'list_files','project_info','desktop_list','project_map','search_code'})
 

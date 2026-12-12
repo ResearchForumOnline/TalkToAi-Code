@@ -4,10 +4,34 @@ import unittest
 from unittest.mock import patch
 
 import agent_core as core
-from progress_guard import DiscoveryProgressGuard
+from progress_guard import CommandProgressGuard, DiscoveryProgressGuard
 
 
 class ProgressGuardTests(unittest.TestCase):
+    def test_successful_shell_loop_stops_before_a_third_execution(self):
+        cmd=('run_command',{'command':'python -c "print(42)"'})
+        payloads,events,executed=self.run_fixture([cmd],command_result='Exit 0\n42\r\n')
+        self.assertEqual(len(payloads),3)
+        self.assertEqual(executed,['run_command']*2)
+        self.assertEqual(sum(k=='tool' for k,v in events),2)
+        self.assertEqual(sum(k=='message' and v.get('skipped',False) for k,v in events),1)
+        self.assertIn('result was 42',next(v['content'] for k,v in events if k=='message' and v.get('source')=='local'))
+        self.assertFalse(any(k=='status' and v=='Ready' for k,v in events))
+
+    def test_command_guard_remembers_alternating_tools_and_resets_on_change(self):
+        guard=CommandProgressGuard()
+        for n in (1,2):
+            for name in ('run_command','remote_run_command','desktop_run_command'):
+                args={'command':'check','timeout':n}
+                self.assertFalse(guard.blocked(name,args))
+                self.assertEqual(guard.observe(name,args,'Exit 0\n7'),n==2)
+        self.assertTrue(guard.blocked('remote_run_command',{'command':'check'}))
+        guard.observe('edit_file',{},'edited',changed=True)
+        for n in range(4):
+            self.assertFalse(guard.blocked('run_command',args))
+            guard.observe('run_command',args,str(n))
+        self.assertEqual(CommandProgressGuard('Run the benchmark 4 times').limit,4)
+
     def test_identical_discovery_warns_then_bounds_repetition(self):
         guard=DiscoveryProgressGuard('selected/NIGHTFALL')
         for i in range(3):

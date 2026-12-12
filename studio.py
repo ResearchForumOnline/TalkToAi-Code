@@ -247,6 +247,7 @@ class Studio(QMainWindow):
         self.reasoning_excerpt=''
         self.tool_events=[]
         self.pending_prompt=''
+        self.stop_report_request=''
         self.attachments=[]
         self.attachment_read = None
         self.send_after_read = False
@@ -456,6 +457,7 @@ class Studio(QMainWindow):
         more_menu.addAction('Local media settings…', self.choose_media_runtime)
         more_menu.addAction('Media models…', lambda:self.models_dialog(media=True))
         more_menu.addAction('GitHub connection…', self.github_connection)
+        more_menu.addAction('Mini browser…', self.open_mini_browser)
         more_menu.addAction('Project workbench · playbooks & experiments',self.project_workbench)
         performance_menu=more_menu.addMenu('Local model performance')
         performance_menu.addAction('Tune local model',lambda:self.start_local_tuning(preserve_draft=True))
@@ -589,6 +591,8 @@ class Studio(QMainWindow):
         self.attach_button=self.button('＋ Attach files',self.choose_attachments,attachment_row)
         self.attach_button.setToolTip('Attach up to five documents, 32 MB each. Text is indexed on this device. The selected model receives cited passages, or every batch when you ask for a full review.')
         self.search_web_button=self.button('Search web',self.prepare_web_search,attachment_row)
+        self.mini_browser_button=self.button('Browse',self.open_mini_browser,attachment_row)
+        self.mini_browser_button.setToolTip('Open the mini browser to read a page and add its link to your draft.')
         self.search_web_button.setToolTip('Search public web sources before the Chat model replies. Works with Local models and needs no TalkToAi account or API key. Attached files stay local; remove them before searching.')
         self.voice_record_button=self.button('Record',self.toggle_voice_recording,attachment_row)
         self.voice_record_button.setToolTip('Dictate up to 90 seconds into your message draft using the default microphone.')
@@ -858,10 +862,13 @@ class Studio(QMainWindow):
     def save_draft(self):
         if self.task:self.task['draft']=safe_ssh_draft(clean_run_links(self.prompt.toPlainText()))
         if self.busy and hasattr(self, 'send_button'):
+            from run_control import control_intent
+            control = control_intent(self.prompt.toPlainText()) if not self.attachments else ''
             checklist = not self.attachments and bool(task_checklist.command(self.prompt.toPlainText()))
             steer = self.execution_kind != 'conversation'
-            self.send_button.setEnabled(checklist or steer)
-            self.send_button.setText('To-do list' if checklist else '✦  Steer' if steer else '↑  Send')
+            self.send_button.setEnabled(checklist or steer or control in ('stop', 'status'))
+            self.send_button.setText('Stop' if control=='stop' else 'Status' if control=='status' else
+                                     'To-do list' if checklist else '✦  Steer' if steer else '↑  Send')
         if hasattr(self,'draft_timer'):self.draft_timer.start(750)
 
     def save_agent_focus(self):
@@ -1424,6 +1431,24 @@ class Studio(QMainWindow):
         if not self.prompt.toPlainText().strip():
             self.prompt.setPlainText(text);self.prompt.moveCursor(QTextCursor.End)
         self.prompt.setFocus()
+
+    def open_mini_browser(self, checked=False, *, url=''):
+        from mini_browser import MiniBrowser
+        if not getattr(self, 'mini_browser', None):
+            self.mini_browser = MiniBrowser(self, STATE, self.config.get('web_browser', 'auto'))
+            def add_to_draft(address):
+                draft = self.prompt.toPlainText()
+                self.prompt.setPlainText((draft + '\n' if draft.strip() else 'Open and summarise ') + address)
+                self.prompt.moveCursor(QTextCursor.End)
+                self.status.setText('Page link added · review your draft before sending')
+            self.mini_browser.add_url.connect(add_to_draft)
+        self.mini_browser.show()
+        self.mini_browser.raise_()
+        self.mini_browser.activateWindow()
+        if url:
+            self.mini_browser.open_url(url)
+        else:
+            self.mini_browser.address.setFocus()
 
     def prepare_web_search(self):
         draft=self.prompt.toPlainText().strip()
@@ -2232,6 +2257,11 @@ class Studio(QMainWindow):
         from store_update import update_request
         normalized=text.strip().lower().rstrip('.!')
         body = request_body(text)
+        mini = re.fullmatch(r'(?:open|launch|show|use) (?:the |your )?mini browser(?: (?:for |at |to )?(https?://\S+))?', body, re.I)
+        if mini:
+            self.prompt.clear()
+            self.open_mini_browser(url=mini.group(1) or '')
+            return True
         if self.task.get('store_review') and body.lower().rstrip('.!') == 'continue in partner center':
             self.continue_store_update()
             return True
@@ -2583,6 +2613,43 @@ class Studio(QMainWindow):
                 self.bus.event.emit('finished', None)
         threading.Thread(target=work, daemon=True).start()
 
+    def handle_run_control(self, text):
+        from run_control import control_intent, last_objective, pc_check_request, pc_report, work_report
+        text = text.strip()
+        intent = control_intent(text)
+        messages = self.task['messages']
+        if intent == 'stop' and self.busy:
+            # A typed stop has the same priority as Esc, never a queued model turn.
+            self.prompt.clear()
+            self.stop_report_request = text
+            self.stop_task()
+            return True
+        if intent == 'status' and self.busy:
+            self.prompt.clear()
+            phase = 'Stopping' if self.cancel.is_set() else self.run_phase
+            self.status.setText(f'{phase} · {sum(self.run_tool_counts.values())} tool calls · '
+                                f'{int(time.monotonic()-self.started_at)}s elapsed')
+            return True
+        if self.busy:
+            return False
+        if intent == 'stop' or (intent == 'status' and (task_workspace(self.task) == 'code' or
+                any(m.get('pc_report') or m.get('role') == 'tool' for m in messages))):
+            answer = work_report(messages)
+            self.begin_local_run(text)
+            messages[-1]['source'] = 'app'
+            self.handle_event('app_reply', answer)
+            self.handle_event('finished', None)
+            self.status.setText('Idle · no work queued')
+            return True
+        if pc_check_request(text) or (intent == 'resume' and pc_check_request(last_objective(messages))):
+            self.begin_local_run(text)
+            self.handle_event('message', {'role':'assistant', 'source':'local', 'pc_report':True,
+                                          'content':pc_report(STATE)})
+            self.handle_event('finished', None)
+            self.status.setText('PC check finished · read-only')
+            return True
+        return False
+
     def send(self,checked=False,*,retry=False):
         if not retry:
             draft = self.prompt.toPlainText()
@@ -2598,6 +2665,8 @@ class Studio(QMainWindow):
                     return
                 self.server_login({'secret_omitted': True})
                 return
+        if not retry and not self.attachments and not self.attachment_read and self.handle_run_control(self.prompt.toPlainText()):
+            return
         if not retry and not self.attachments and not self.attachment_read and self.handle_checklist(self.prompt.toPlainText()):
             return
         if self.attachment_read:
@@ -3180,6 +3249,7 @@ class Studio(QMainWindow):
         elif call and self.busy and not busy:
             self._voice_run_finished()
         if busy and not self.busy:
+            self.run_message_start = max(0,len(self.task['messages'])-1)
             self.logged_wait = None
             self.logged_output = self.run_failed = False
             self.logged_draft_at = float('-inf')
@@ -3405,6 +3475,8 @@ class Studio(QMainWindow):
             self.execution_kind = 'local'
             self.route_description = 'Built-in generator · selected model unavailable · no model request'
             self.status.setText(data)
+        elif kind=='discard_partial':
+            self.partial='';self.render()
         elif kind=='delta':self.partial+=data;self.stream_dirty=True;self.observe_progress('Model responding')
         elif kind=='model_wait':
             if isinstance(data,dict):
@@ -3692,6 +3764,18 @@ class Studio(QMainWindow):
             self.task.setdefault('activity',[]).append('Task error: '+str(data))
             self.task['messages'].append({'role':'assistant','source':'app','content':'Task error: '+str(data)});self.persist();self.render()
         elif kind=='finished':
+            if self.stop_report_request:
+                from run_control import work_report
+                messages = self.task['messages']
+                report = work_report(messages[self.run_message_start:], stopped=True)
+                self.partial = ''
+                messages.extend(({'role':'user', 'source':'app', 'content':self.stop_report_request},
+                                 {'role':'assistant', 'source':'app', 'content':report}))
+                self.stop_report_request = ''
+                if self.execution_kind == 'conversation':
+                    self.chat_response_received = True
+                    self.chat_recovery = ''
+                    self.task.pop('chat_retry_index', None)
             if self.route.currentIndex() == MODEL_ROUTES.index('inkling'):
                 self.refresh_route_labels()
             if self.execution_kind in ('tuning','media'):
@@ -3712,6 +3796,7 @@ class Studio(QMainWindow):
                     self.task['chat_retry_index']=next(i for i in range(len(self.task['messages'])-1,-1,-1) if self.task['messages'][i].get('role')=='user')
                 elif last.get('finish_reason')=='length':
                     self.status.setText('The reply reached the model’s length limit. Send “Continue” to keep going.')
+                elif self.cancel.is_set():self.status.setText('Stopped · nothing queued')
                 elif self.chat_recovery:self.status.setText('Replied with '+self.chat_model+' after the first model ran out of memory.')
                 else:self.status.clear()
                 self.set_busy(False);self.task['draft']=safe_ssh_draft(clean_run_links(self.prompt.toPlainText()));self.persist();self.render()
@@ -5147,6 +5232,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
     def error(self,exc):QMessageBox.warning(self,'TalkToAi Code',str(exc))
 
     def closeEvent(self,event):
+        if getattr(self,'mini_browser',None):self.mini_browser.close()
         self.end_live_call()
         if self.person is not None:
             self.person.leave()

@@ -310,6 +310,11 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
             history = [*history[:-1], dict(history[-1], content=question)]
     local_result = neutral_greeting(question) or quantum_reply(question) or evidence_reply(question)
     if not local_result:
+        from run_control import pc_check_request, pc_report
+        if pc_check_request(body):
+            emit('status', 'Checking local hardware and tool availability…')
+            local_result = pc_report(state)
+    if not local_result:
         local_result = _call_tools(body, history, stop, emit, github_context)
         if stop.is_set():
             return

@@ -13,6 +13,14 @@ import routing
 
 
 class AgentZeroTests(unittest.TestCase):
+    def test_zero_runs_pc_check_without_starting_a_model_or_installing_anything(self):
+        events=[]
+        with tempfile.TemporaryDirectory() as root, patch('subprocess.run') as run:
+            reply(root,[{'role':'user','content':'Zero, check my PC and tools please'}],None,
+                  threading.Event(),lambda k,v:events.append((k,v)))
+            run.assert_not_called()
+        self.assertIn('read-only check',events[-1][1]['content'])
+
     def test_workflow_queries_and_email_links(self):
         base='https://github.com/example/demo'
         url=base+'/actions/runs/103/job/8?email_token=private&source=mail'

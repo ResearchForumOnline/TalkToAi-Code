@@ -23,6 +23,8 @@ class Fixture(BaseHTTPRequestHandler):
             html='<title>Report</title><h1>Report ready</h1><button onclick="window.close()">Close report</button>'
         elif self.path == '/title-only':
             html='<title>A document title</title><p>A page with no heading.</p>'
+        elif self.path == '/long-page':
+            html='<title>Scroll demo</title><h1>Start</h1><div style="height:3200px"></div><p>End</p>'
         elif self.path.startswith('/panel'):
             html='''<label>Nested player <input></label><p id="inside">Nested panel ready</p>
 <button aria-label="Nested save" onclick="document.querySelector('#inside').textContent='Nested action confirmed'">Save</button>'''
@@ -70,6 +72,19 @@ class BrowserWorkflowTests(unittest.TestCase):
             self.assertLessEqual(preview.height, 270)
         self.tools.page.goto(self.url + 'report')
         self.assertIsNone(self.tools.local_preview())
+
+    def test_page_moves_and_reports_when_already_at_the_end(self):
+        self.tools.execute('open',self.url+'long-page')
+        down=json.loads(self.tools.execute('scroll','down'))
+        self.assertTrue(down['scrolled'])
+        self.assertGreater(down['offset'],0)
+        self.assertTrue(json.loads(self.tools.execute('scroll','bottom'))['at_end'])
+        self.assertFalse(json.loads(self.tools.execute('scroll','down'))['scrolled'])
+        self.assertEqual(json.loads(self.tools.execute('scroll','top'))['offset'],0)
+        self.assertEqual(json.loads(self.tools.execute('back'))['title'],'Fixture')
+        self.assertEqual(json.loads(self.tools.execute('forward'))['title'],'Scroll demo')
+        with self.assertRaises(ValueError):
+            self.tools.execute('scroll','execute')
 
     def test_accessible_name_click(self):
         result=json.loads(self.tools.execute('click','Save project'))

@@ -79,6 +79,24 @@ class ComputerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.engine.execute('click', old)
 
+    def test_fill_compares_the_same_control_and_returns_only_a_verdict(self):
+        self.control.element_info.runtime_id=[1,2,3]
+        self.control.element_info.element.CurrentHasKeyboardFocus=True
+        self.control.iface_text.DocumentRange.GetText.return_value='New draft'
+        self.inspect()
+        report=json.loads(_observed_action(self.engine,'fill',self.control_id,'New draft'))
+        self.assertTrue(report['text_verified'])
+        self.assertTrue(report['window_after']['controls'][0]['focused'])
+        self.assertNotIn('New draft',str(report))
+        self.inspect()
+        report=json.loads(_observed_action(self.engine,'fill',self.control_id,'Different draft'))
+        self.assertFalse(report['text_verified'])
+        self.assertNotIn('New draft',str(report))
+        self.inspect()
+        def replace(_):self.control.element_info.runtime_id=[4,5]
+        self.control.set_edit_text.side_effect=replace
+        self.assertIsNone(json.loads(_observed_action(self.engine,'fill',self.control_id,'New draft'))['text_verified'])
+
     def test_inspect_then_fill_requires_reobservation(self):
         result=json.loads(self.inspect())
         self.assertEqual(result['controls'][0]['name'],'Player name')
