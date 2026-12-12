@@ -15,7 +15,7 @@ class Hands(NamedTuple):
 
 
 _NUMBERS = dict(zip('zero one two three four five'.split(), range(6)))
-_VERB = re.compile(r'^(?:show(?: me| us)?|hold(?: up)?|lift(?: up)?|raise|put up|put|bring up|stick up|give me|count)\s+')
+_VERB = re.compile(r'^(?:show(?: me| us)?|hold(?: up)?|lift(?: up)?|raise|put up|put|bring up|stick up|give me|make|count)\s+')
 _DOWN = re.compile(r'(?:(?:lower|drop|put down) (?:your )?(?:hands?|arms?)|(?:put )?(?:your )?(?:arms?|hands?) down)')
 
 
@@ -39,7 +39,8 @@ def _one(part, previous, followup):
     if limbs:
         parts.remove(limbs[0])
     digits = ' '.join(parts)
-    if not action and not followup and not (side and limbs):
+    if not action and not followup and not (side and limbs) and not re.fullmatch(
+            r'(?:a|[0-5]|one|two|three|four|five) fingers?', digits):
         return None
     if not side and limbs and limbs[0].endswith('s'):
         side = 'both'
@@ -73,6 +74,12 @@ def hand_sequence(text, previous=None):
     body = re.sub(r'[, ]+(?:please|sir|zero)$', '', body)
     if _DOWN.fullmatch(body):
         return (Hands(),)
+    if previous and body in ('switch hands','swap hands','other side','now switch hands'):
+        return (Hands(previous.right,previous.left),)
+    if previous and body in ('same again','do that gesture again','repeat that gesture'):
+        return (previous,)
+    if re.fullmatch(r'count (?:from (?:1|one) )?to (?:10|ten) (?:on|with) (?:your )?(?:fingers|hands)', body):
+        return tuple(Hands(i-5 if i>5 else None,min(i,5)) for i in range(1,11))
     total = re.fullmatch(r'(?:show(?: me)?|hold up|raise) (6|7|8|9|10|six|seven|eight|nine|ten) fingers(?: on both hands)?', body)
     if total:
         value = int(total[1]) if total[1].isdigit() else 6 + 'six seven eight nine ten'.split().index(total[1])
@@ -85,6 +92,8 @@ def hand_sequence(text, previous=None):
         if not previous or not body.startswith(('now ', 'then ', 'the other ', 'other ')):
             return ()
     body = re.sub(r'^(?:then |now,? )', 'now ', body)
+    body = re.sub(r'\b(?:first|next)\b(?=,? (?:and )?then )', '', body)
+    body = re.sub(r'\s+,', ',', body)
     body = re.sub(r'\b(?:left(?: arm| hand)? and (?:your )?right|right(?: arm| hand)? and (?:your )?left) (arms?|hands?)\b', r'both \1', body)
     steps = []
     for phrase in re.split(r'(?:[,.;]?\s+(?:and )?then\s+|[,.;]\s*)', body):

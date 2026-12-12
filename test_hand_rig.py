@@ -27,6 +27,18 @@ def _silhouette(img, y):
 
 
 class HandRigTests(unittest.TestCase):
+    def test_padded_fingers_keep_their_width_and_the_cuff_flares(self):
+        img = _render(5)
+        tips = _silhouette(img, 180)
+        changes = [x for x in range(1,len(tips)) if tips[x] != tips[x-1]]
+        self.assertEqual(len(changes),8)
+        widths = [end-start for start,end in zip(changes[::2],changes[1::2])]
+        self.assertGreaterEqual(min(widths),22)
+        self.assertGreaterEqual(sum(widths),100)
+        cuff = _silhouette(img, 350)
+        self.assertGreaterEqual(sum(cuff[565:]),96)
+        self.assertGreater(sum(cuff[565:]),sum(_silhouette(img, 323)[565:]))
+
     def test_black_leather_covers_open_and_folded_hands(self):
         for count in (0, 2, 5):
             img = _render(count, 1, 1)

@@ -274,6 +274,23 @@ def smoke(destination):
             result['zero_video_diagnostic'] = {'available':player.isAvailable(), 'status':player.mediaStatus().name,
                                                'error':player.errorString(), 'position_ms':player.position()}
         result['zero_native_audio']=native_analyser() is not None
+        # Check the actual packaged camera and rendered hands, including lazy
+        # imports that a standalone installer could otherwise leave behind.
+        from hand_actions import Hands, hand_sequence
+        from person_audio import SpeechTrack
+        frame = video_stage.deck.idle.image
+        video_stage.film.playback(SpeechTrack((('wide',.6),)*12,.04),0.)
+        spoken = video_stage.film.picture(.16)
+        result['zero_portrait'] = all((image.width(),image.height())==(1056,792)
+                                      for image in (frame,spoken))
+        video_stage.film.playback(None,.48)
+        poses = hand_sequence('Show four fingers on your left hand and two on your right')
+        video_stage.show_hands(poses)
+        video_stage.hand_started = time.monotonic()-1
+        raised = video_stage.grab().toImage()
+        video_stage.interrupt()
+        result['zero_gloves'] = (poses==(Hands(4,2),) and not raised.isNull() and
+                                 not video_stage.hand_steps and raised != video_stage.grab().toImage())
         video_stage.close()
         if os.name=='nt':
             import pywinauto
@@ -591,6 +608,7 @@ def smoke(destination):
             result['passed'] = result['passed'] and result['blender_scene_reopened']
         result['passed'] = result['passed'] and result.get('zero_live_avatar', False)
         result['passed'] = result['passed'] and result.get('zero_performance_video',False)
+        result['passed'] = result['passed'] and result.get('zero_portrait',False) and result.get('zero_gloves',False)
         if getattr(__import__('sys'),'frozen',False):
             result['passed'] = result['passed'] and result.get('zero_native_audio',False)
         if desktop_worker_check:result['passed']=result['passed'] and result.get('desktop_worker',False)

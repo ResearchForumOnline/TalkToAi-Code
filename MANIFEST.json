@@ -85,7 +85,7 @@
   },
   {
     "path": "ai_person.py",
-    "sha256": "c69a91573d552f507e36d285b19e62fab13d8ee0fa1b9955724276bfd0b8508c"
+    "sha256": "0545804cdcadf484ffd07ed22763e7ae8d89878d23f0f0c2dabfe221cca25b62"
   },
   {
     "path": "amd_runtime.py",
@@ -1025,11 +1025,11 @@
   },
   {
     "path": "hand_actions.py",
-    "sha256": "dab32a9df83bd6a39024c78426974e69472c04a229ec1dc5acd4527ed7801c6a"
+    "sha256": "94dc82e4dcdd35495ca3677b5eefbacc52acc961f9fa9c03409f4c3f53fc6133"
   },
   {
     "path": "hand_rig.py",
-    "sha256": "c3125e4e2f592e2b0d132aa3d3a58f36fc24bfb8066746312a284d309bef708d"
+    "sha256": "98d38824ed57efcc5f98a753ff73856c06548bb659f86b59a9c4502d5c5b4105"
   },
   {
     "path": "hardware_probe.py",
@@ -1261,7 +1261,7 @@
   },
   {
     "path": "release_checks.py",
-    "sha256": "3127f29e39f822d753455639f2deec390346c52ec993e447052d6c415aa27562"
+    "sha256": "824b8692ad953abdeff375cd248b8c453645a306dfd8cec2377ee31b91543fa6"
   },
   {
     "path": "remote_intent.py",
@@ -1721,7 +1721,7 @@
   },
   {
     "path": "test_hand_rig.py",
-    "sha256": "a5a0ec8a2923c67a283a678d0a99b03ed4dcae207c5c20e4ed40ce7dd586713b"
+    "sha256": "86ad93d0ebf56131b11a7e6bea9f1cae077d14ac831cc5de2a2dd57e0cad7bc8"
   },
   {
     "path": "test_inkling_cuda.py",
@@ -1977,7 +1977,7 @@
   },
   {
     "path": "test_zero_avatar.py",
-    "sha256": "3ad8938201bc9d13dfcb985e4523cf3ad5b40e3b0d3d291debdea0d08393a8b8"
+    "sha256": "1cb9da21dc862ba8512af86ac6ca8d1b7c63e162d8048fe87305386294c4d691"
   },
   {
     "path": "testdata/voice/zero-english-dictation.wav",

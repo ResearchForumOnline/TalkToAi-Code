@@ -93,6 +93,13 @@ class LivePersonTests(unittest.TestCase):
         self.assertEqual(hand_sequence('Show 2 fingers on your left hand and 4 on your right'),(Hands(2,4),))
         self.assertEqual(hand_sequence('Raise both arms'),(Hands(5,5),))
         self.assertEqual(hand_sequence('Hold up 7 fingers'),(Hands(2,5),))
+        self.assertEqual(hand_sequence('One finger please'),(Hands(None,1),))
+        self.assertEqual(hand_sequence('Make a fist with your left hand'),(Hands(0),))
+        self.assertEqual(hand_sequence('Switch hands',Hands(0,4)),(Hands(4,0),))
+        self.assertEqual(hand_sequence('Switch hands'),())
+        self.assertEqual(hand_sequence('Raise your left arm first, then your right'),(Hands(5),Hands(None,5)))
+        self.assertEqual([sum(i or 0 for i in pose) for pose in hand_sequence(
+            'Count to ten on your fingers')],list(range(1,11)))
         self.assertEqual(hand_sequence('Count down from five to one')[-1],Hands(None,1))
         counts=hand_sequence('Hold up 1 finger then 2 then 3 then 4 then 5')
         self.assertEqual(counts,tuple(Hands(None,i) for i in range(1,6)))

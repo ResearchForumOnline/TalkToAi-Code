@@ -677,8 +677,11 @@ class PersonPage(QWidget):
                 menu.addAction(label,lambda checked=False,p=prompt:self.submit(p))
         for title,prompt in [('Left arm, then right','Raise your left arm then your right arm'),
                              ('Count to five','Count to five on your fingers'),
+                             ('Count to ten','Count to ten on your fingers'),
                              ('Count down','Count down from five to one'),('Lower hands','Hands down')]:
             hands.addAction(title,lambda checked=False,p=prompt:self.submit(p))
+        swap = hands.addAction('Switch hands',lambda:self.submit('Switch hands'))
+        swap.setEnabled(bool(self.last_hands))
         self.tools_menu.addSeparator()
         prepare=self.tools_menu.addAction('Warm up model before calling',self.warm_model)
         prepare.setEnabled(not self.voice.active and not self.stop_event and
@@ -984,6 +987,7 @@ class PersonPage(QWidget):
             answer = {'natural':'Back to normal.', 'quick':'Short and sweet. Got it.',
                       'playful':'Deal. I’ll loosen up a bit.', 'deep':'Sure, I’ll go into more detail.'}[style]
         elif stop:
+            self.last_hands = None
             answer = 'Stopped.' if running else 'I’m here. Nothing is running in this call.'
         else:
             answer = next((item['content'] for item in reversed(self.history) if item.get('role')=='assistant'
@@ -1067,6 +1071,9 @@ class PersonPage(QWidget):
             performance_note += ' Microphone is muted.' if self.voice.muted else ' Microphone input is enabled.'
         if self.stage.motion:
             performance_note += ' Available silent cues: '+', '.join(dict.fromkeys([*moods,*gestures]))+'.'
+            performance_note += (' The app animates black-gloved hands locally for direct instructions like '
+                                 '“Raise your left arm”, “Show four fingers” and “Count to ten on your fingers”. '
+                                 'Left and right are yours as you face the caller. You cannot see their hands.')
         else:
             performance_note += ' Motion is off. Respond in words only.'
         if self.stage.procedural and set(actions)-{'hello','goodbye'}:

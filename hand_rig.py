@@ -130,10 +130,10 @@ def _leather(top, bottom, side, cuff):
 # Radial to ulnar. Each ray has a knuckle, spread angle, width and three
 # phalange lengths. The little finger starts below the transverse arch.
 _RAYS = (
-    (-28, 87, -.178, 10.0, (39, 23, 17)),
-    (-8, 91, -.018, 10.6, (43, 26, 18)),
-    (12, 88, .127, 9.9, (40, 24, 17)),
-    (30, 80, .31, 8.6, (31, 18, 14)),
+    (-34, 87, -.211, 12.6, (39, 23, 17)),
+    (-10, 91, -.016, 13.0, (43, 26, 18)),
+    (14, 88, .163, 12.5, (40, 24, 17)),
+    (36, 80, .38, 11.1, (31, 18, 14)),
 )
 
 
@@ -156,9 +156,9 @@ def _ray(index, opening, t):
     return joints, radius
 
 
-_GLOVE = ((0., '#49748a'), (.055, '#233540'), (.16, '#10151d'), (.32, '#07090d'),
-          (.48, '#101218'), (.67, '#292b31'), (.76, '#424349'), (.85, '#242327'),
-          (.94, '#161418'), (1., '#574c45'))
+_GLOVE = ((0., '#46a2c4'), (.055, '#244661'), (.16, '#10151d'), (.32, '#07090d'),
+          (.48, '#101218'), (.67, '#292b31'), (.76, '#55555b'), (.85, '#242327'),
+          (.94, '#161418'), (1., '#88654b'))
 
 
 def _seam(p, a, b, c, d):
@@ -174,10 +174,24 @@ def _seam(p, a, b, c, d):
     p.strokePath(path, thread)
 
 
+def _pad(p, path, top, bottom, *, stitched=False):
+    """A raised, bevelled leather panel with a recessed welt."""
+    light = QLinearGradient(top, bottom)
+    for at, col in ((0., '#828387'),(.14, '#42454a'),(.36, '#24282e'),
+                    (.67, '#17191f'),(.90, '#0c0d11'),(1., '#37383b')):
+        light.setColorAt(at, QColor(col))
+    p.strokePath(path, QPen(QColor('#060709'), 2.6))
+    p.fillPath(path, light)
+    if stitched:
+        thread = QPen(QColor('#b2999b9e'), .75)
+        thread.setDashPattern([2.2,2.1])
+        p.strokePath(path, thread)
+
+
 def _digit(p, project, joints, radius, side, curl, thumb=False):
     """Fit the leather shells to the phalanges as the fingers flex."""
     points = [project(*q) for q in joints]
-    factors = (1.36, 1.05, .88, .79) if thumb else (1., .94, .81, .73)
+    factors = (1.32, 1.12, .99, .91) if thumb else (1., .99, .94, .86)
     for i, (base, tip) in enumerate(zip(points, points[1:])):
         delta = tip-base
         h = hypot(delta.x(), delta.y())
@@ -189,9 +203,9 @@ def _digit(p, project, joints, radius, side, curl, thumb=False):
         light = 1 if side*cos(angle) > 0 else -1
         leather = _ramp(-r*light, 0, r*light, 0, _GLOVE)
         path = QPainterPath(QPointF(-r, 0))
-        path.cubicTo(-r*.9, -h*.41, -s*1.09, -h*.75, -s, -h)
+        path.cubicTo(-r*1.08, -h*.41, -s*1.10, -h*.75, -s, -h)
         path.cubicTo(-s, -h-s*1.32, s*.97, -h-s*1.35, s, -h)
-        path.cubicTo(s*1.13, -h*.65, r*.92, -h*.4, r, 0)
+        path.cubicTo(s*1.12, -h*.65, r*1.06, -h*.4, r, 0)
         path.cubicTo(r, r, -r, r, -r, 0)
         p.fillPath(path, leather)
         p.setClipPath(path, Qt.IntersectClip)
@@ -210,6 +224,13 @@ def _digit(p, project, joints, radius, side, curl, thumb=False):
         _glow(p, QPointF(.08*s, -h-s*.28), s*1.12, s, '#93040609')
         _glow(p, QPointF(.3*s*light, -h-s*.54), .87*s, .61*s,
               '#8f90929c' if curl > .64 else '#748b929b')
+        if h > 8.:
+            cap = QPainterPath()
+            pad_y = -h - (.59*s if i == 2 else -.75*s)
+            pad_h = -pad_y - (4 if i else 1)
+            if pad_h > 4:
+                cap.addRoundedRect(QRectF(-.69*s,pad_y,1.38*s,pad_h),s*.42,s*.42)
+                _pad(p,cap,QPointF(.41*s*light,pad_y),QPointF(-.29*s*light,pad_y+pad_h))
         if i == 2:
             _stroke(p, '#9b07090d', .89, QPointF(-s*.85, -h-.29*s), QPointF(-s*.52, -h-s),
                     QPointF(s*.7, -h-s*.86), QPointF(s*.92, -h-.31*s))
@@ -218,13 +239,13 @@ def _digit(p, project, joints, radius, side, curl, thumb=False):
 
 
 def _palm(p, project, side):
-    path = QPainterPath(project(-24, -17))
+    path = QPainterPath(project(-33, -17))
     for a, b, c in (
-            ((-24, 8),(-43, 21),(-45, 54)), ((-44, 71),(-38, 84),(-36, 89)),
-            ((-24, 94),(4, 95),(29, 87)), ((43, 84),(40, 63),(39, 48)),
-            ((38, 24),(24, 9),(23, -17)), ((5, -21),(-15, -21),(-24, -17))):
+            ((-33, 8),(-51, 21),(-52, 54)), ((-51, 71),(-46, 84),(-44, 91)),
+            ((-26, 99),(9, 99),(38, 90)), ((53, 87),(50, 63),(48, 48)),
+            ((48, 24),(35, 9),(34, -17)), ((5, -21),(-15, -21),(-33, -17))):
         path.cubicTo(project(*a),project(*b),project(*c))
-    base = QLinearGradient(project(-44*side, 45), project(41*side, 45))
+    base = QLinearGradient(project(-51*side, 45), project(51*side, 45))
     for pos, value in _GLOVE:
         base.setColorAt(pos, QColor(value))
     p.fillPath(path, base)
@@ -234,13 +255,16 @@ def _palm(p, project, side):
     _glow(p, project(27, 47), 14, 36, '#52293340')
     _glow(p, project(0, 85), 41, 17, '#79363e49')
     patch = QPainterPath(project(-21,62))
-    patch.cubicTo(project(-5,58),project(24,47),project(34,62))
-    patch.cubicTo(project(33,34),project(22,24),project(18,16))
-    patch.cubicTo(project(4,12),project(0,16),project(-5,17))
+    patch.cubicTo(project(-5,59),project(23,49),project(31,56))
+    patch.cubicTo(project(30,35),project(18,21),project(15,18))
+    patch.cubicTo(project(4,14),project(0,16),project(-5,17))
     patch.cubicTo(project(-5,38),project(-11,52),project(-21,62))
-    p.fillPath(patch, _ramp(-31*side,-25,28*side,-69,
-                           [(0,'#101115'),(.26,'#2c2d32'),(.5,'#1b1e22'),(.85,'#090a0e'),(1,'#303338')]))
-    p.strokePath(patch, QPen(QColor('#08090c'),1.4))
+    _pad(p, patch, project(-6,62),project(11,16),stitched=True)
+    guard = QPainterPath(project(35,59))
+    guard.cubicTo(project(43,65),project(47,58),project(43,40))
+    guard.cubicTo(project(38,27),project(32,19),project(23,18))
+    guard.cubicTo(project(15,18),project(32,30),project(35,59))
+    _pad(p,guard,project(31,56),project(42,26),stitched=True)
     for pts in (((-37, 69),(-8, 71),(-6, 25),(-14, 13)),
                 ((-20, 62),(-5,58),(24,47),(34,62)),
                 ((-27, 7),(-9, 9),(8, 6),(26, 10))):
@@ -277,7 +301,10 @@ def _hand(p, side, amount, count, t):
         if openings[i] > .58:
             x,y,z = joints[0]
             _glow(p, project(x,y,z), radius*1.14, 12, '#ee101317')
-            _glow(p, project(x + 2*side,y-6,z), radius*.84, 7, '#b04c5057')
+            pad = QPainterPath()
+            centre = project(x,y-10,z)
+            pad.addRoundedRect(QRectF(centre.x()-radius*.8,centre.y()-8,radius*1.6,16),6,6)
+            _pad(p,pad,project(x,y-2,z),project(x,y-18,z))
             _stroke(p, '#ea020305', 1.2, project(x-radius*.72,y+1), project(x-3,y-1.2),
                     project(x+2,y-1), project(x+radius*.54,y+.6))
             _stroke(p, '#cd06080b', 1., project(x-radius*.82,y-3), project(x-6,y-15),
@@ -290,12 +317,68 @@ def _hand(p, side, amount, count, t):
     # Saddle opposition rolls the thumb across the palm in a closed fist.
     spread = openings[4]
     bend = min(openings[:4])
-    folded = [(-24,30,6),(-39,46,34),(-25,57,59),(-5+13*bend,65,65)]
-    extended = [(-24,30,6),(-46,51,8),(-63,70,14),(-76,89,20)]
+    folded = [(-22,30,6),(-41,46,34),(-25,57,59),(-5+13*bend,65,65)]
+    extended = [(-22,30,6),(-49,49,8),(-68,68,14),(-83,90,20)]
     thumb = [tuple(a+spread*(b-a) for a,b in zip(l,r)) for l,r in zip(folded,extended)]
-    _digit(p, project, thumb, 12., side, 1-spread, True)
+    _digit(p, project, thumb, 14.3, side, 1-spread, True)
     _glow(p, project(-23,32), 17, 21, '#ee191b22')
     _glow(p, project(-29,37), 12, 19, '#8b4b525c')
+
+
+@lru_cache(maxsize=2)
+def _gauntlet(side):
+    """Flared protective cuff with rolled piping, a buckle and a leather pull tab."""
+    image = QImage(216, 150, QImage.Format_ARGB32_Premultiplied)
+    image.fill(Qt.transparent)
+    p = QPainter(image)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    p.scale(2,2)
+    p.translate(54,18)
+    body = QPainterPath(QPointF(-36,-7))
+    body.cubicTo(-17,-13,15,-8,34,-10)
+    body.cubicTo(43,-8,42,13,43,18)
+    body.lineTo(48,43)
+    body.cubicTo(43,54,-40,55,-46,45)
+    body.lineTo(-41,12)
+    body.quadTo(-46,-4,-36,-7)
+    p.fillPath(body,_ramp(-46*side,0,46*side,0,_GLOVE))
+    p.strokePath(body,QPen(QColor('#08090d'),2.3))
+    p.save()
+    p.setClipPath(body)
+    for y in (-2,30,37,45):
+        _seam(p,QPointF(-46,y-2),QPointF(-18,y+6),QPointF(21,y+6),QPointF(48,y-3))
+    p.fillPath(body,_grain())
+    p.restore()
+    # The broad tension strap passes over the sleeve, held in a brushed metal loop.
+    belt = QPainterPath(QPointF(-42,4))
+    belt.cubicTo(-13,11,12,6,42,2)
+    belt.lineTo(45,23)
+    belt.cubicTo(23,27,-14,30,-43,24)
+    belt.closeSubpath()
+    p.strokePath(belt,QPen(QColor('#050607'),4))
+    p.fillPath(belt,_ramp(-43*side,0,43*side,0,_GLOVE))
+    p.fillPath(belt,_grain())
+    _seam(p,QPointF(-41,22),QPointF(-19,26),QPointF(21,24),QPointF(43,20))
+    p.rotate(-5)
+    rim = _ramp(0,3,1,32,[(0,'#a6a3a0'),(.14,'#525256'),(.56,'#151821'),
+                             (.87,'#87878d'),(1,'#29292c')])
+    p.setBrush(rim)
+    p.drawRoundedRect(QRectF(-29,2,14,27),3,3)
+    p.setBrush(QColor('#060709'))
+    p.drawRoundedRect(QRectF(-25,5,7,21),1.5,1.5)
+    tab = QPainterPath()
+    tab.addRoundedRect(QRectF(-21,7,50,18),4,4)
+    _pad(p,tab,QPointF(-2,7),QPointF(-2,25),stitched=True)
+    for x in (11,16,21):
+        p.setBrush(QColor('#070709'))
+        p.drawRoundedRect(QRectF(x,11,2.2,10),1.,1.)
+    p.setBrush(rim)
+    p.drawEllipse(QPointF(-10,16),4.,4.)
+    p.setBrush(QColor('#14161c'))
+    p.drawEllipse(QPointF(-10,16),2.5,2.5)
+    p.end()
+    return image
 
 
 @lru_cache(maxsize=12)
@@ -355,9 +438,6 @@ def paint_hands(painter, target: QRectF, *, left: float, right: float,
             painter.drawImage(QRectF(-106, -210, 192, 234), _held(side, int(count)))
         else:
             _hand(painter, side, amount, count, t*(1.-amount)+.75*amount)
-        _stroke(painter, '#110e12', 4.8, QPointF(-24, 14), QPointF(-16, 19),
-                QPointF(15, 19), QPointF(24, 14))
-        _stroke(painter, '#71615d60', .96, QPointF(-24, 12), QPointF(-16, 17),
-                QPointF(15, 17), QPointF(24, 12))
+        painter.drawImage(QRectF(-54,-18,108,75), _gauntlet(side))
         painter.restore()
     painter.restore()
