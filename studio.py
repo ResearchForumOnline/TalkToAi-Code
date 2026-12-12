@@ -50,6 +50,7 @@ import task_checklist
 from amd_runtime import ensure_amd_tunnel
 from mail_connectors import gmail_connect, gmail_status
 from skynet_mode import run_improvement
+import self_improvement
 from app_preferences import AppPreferenceManager
 from platform_paths import desktop_home, state_dir
 from project_context import resolve_project_target, requested_runtime, explicit_project_directory
@@ -458,6 +459,7 @@ class Studio(QMainWindow):
         more_menu.addAction('Media models…', lambda:self.models_dialog(media=True))
         more_menu.addAction('GitHub connection…', self.github_connection)
         more_menu.addAction('Mini browser…', self.open_mini_browser)
+        more_menu.addAction('Improve TalkToAi Code…', lambda: self_improvement.handle(self, ''))
         more_menu.addAction('Project workbench · playbooks & experiments',self.project_workbench)
         performance_menu=more_menu.addMenu('Local model performance')
         performance_menu.addAction('Tune local model',lambda:self.start_local_tuning(preserve_draft=True))
@@ -2287,6 +2289,8 @@ class Studio(QMainWindow):
             if not (login.get('followup') and not login.get('host') and self.active_remote() and self.config.get('remote_enabled')):
                 self.server_login(login)
                 return True
+        if not self.task.get('pending_question') and not self.attachments and self_improvement.handle(self, text):
+            return True
         if not self.task.get('pending_question') and update_request(body):
             self.start_store_review(text)
             return True
@@ -3416,6 +3420,8 @@ class Studio(QMainWindow):
                 self.new_task(project=directory)
                 self.task['github_url'] = github_url
                 self.persist()
+                if self_improvement.after_checkout(self, action, request):
+                    return
                 if readme is not None:
                     self.task['github_readme'] = readme
                     self.persist()

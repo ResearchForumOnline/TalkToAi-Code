@@ -16,6 +16,10 @@
 
 **Try AI Person in 9.4.1.** Open **Call tools → Warm up model before calling** to load your choice before switching on the microphone. **Focus video** keeps the captions and call controls visible. On a busy computer, **Video options → Low power** limits animation to about 15 frames per second and pauses live GPU lip sync.
 
+**Give Zero directions.** Say “Raise your left arm then your right arm”, “Count to five on your fingers” or “Show two fingers on your right hand and four on your left”. Try “Now the other hand” after a single-hand pose. Choose **Call tools → Hands and counting** to try it without a mic. Zero faces you, so his left is on your right. The 1056 × 792 portrait camera uses recorded performances paced to speech. The hands are animated locally. Try **Playful** or **Quick chat** for a different conversation style.
+
+**Improve the app from inside Studio.** Ask “Improve yourself” or choose **Improve TalkToAi Code** under More. Edit the proposed goal, import the official source if needed and run checks in a disposable copy. Review the diff before applying any changes to your checkout. You can restore the last applied candidate. The installed program stays unchanged. Full checks require Git and a Python environment on PATH with [the runtime dependencies](requirements-runtime.txt).
+
 **Take a build from a call into Code.** Say “Zero, check the latest build for TalkToAi Code” or paste a GitHub Actions run link. Zero checks the job results and shows the source links. Say “Ask Code to investigate this build” to open a draft with the run link. Check the project folder and press **Send**. For private builds, connect GitHub with read access to Actions.
 
 **During a call.** AI Person warms the selected model as the call opens, sends clear speech straight to the conversation, and checks for repeated replies before speaking. The model label shows the time to first text. Try “show me a tool” for a local clock and hardware report. Auto can choose an installed 9B model on an 8 GB GPU. Your Studio model is selected separately.

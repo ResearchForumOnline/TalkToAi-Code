@@ -83,6 +83,88 @@ class ZeroAvatarTests(unittest.TestCase):
 
 
 class LivePersonTests(unittest.TestCase):
+    def test_arm_orders_and_finger_counts_are_local_and_interruptible(self):
+        from ai_person import PersonPage
+        from hand_actions import Hands, hand_sequence, hand_pose, BEAT
+        from unittest.mock import patch
+        import time
+        app=QApplication.instance() or QApplication([])
+        self.assertEqual(hand_sequence('Hold up left then right arm'),(Hands(5),Hands(None,5)))
+        self.assertEqual(hand_sequence('Show 2 fingers on your left hand and 4 on your right'),(Hands(2,4),))
+        self.assertEqual(hand_sequence('Raise both arms'),(Hands(5,5),))
+        self.assertEqual(hand_sequence('Hold up 7 fingers'),(Hands(2,5),))
+        self.assertEqual(hand_sequence('Count down from five to one')[-1],Hands(None,1))
+        counts=hand_sequence('Hold up 1 finger then 2 then 3 then 4 then 5')
+        self.assertEqual(counts,tuple(Hands(None,i) for i in range(1,6)))
+        self.assertEqual(hand_pose(counts,1.)[1]['right_count'],1)
+        self.assertAlmostEqual(hand_pose(counts,BEAT+.23)[1]['right_count'],1.5)
+        self.assertIsNone(hand_pose(counts,6*BEAT))
+        for question in ('How many fingers am I holding up?', 'Explain left hand rules', 'show me 2',
+                         'Show one finger and dance', 'Raise funding', 'Show 4 fingers then delete this'):
+            self.assertFalse(hand_sequence(question),question)
+        with tempfile.TemporaryDirectory() as directory, patch('ai_person.reply') as model:
+            page=PersonPage(directory,motion=False)
+            self.addCleanup(page.close)
+            page.submit('Hold up one finger')
+            self.assertIn('Motion',page.history[-1]['content'])
+            page.motion.setChecked(True)
+            page.stage.set_procedural(True)
+            page.show()
+            app.processEvents()
+            page.submit('Zero, can you lift your left arm then your right arm?')
+            self.assertEqual(page.stage.hand_steps,(Hands(5),Hands(None,5)))
+            page.submit('Now four')
+            self.assertEqual(page.stage.hand_steps,(Hands(None,4),))
+            page.submit('Now the other hand')
+            self.assertEqual(page.stage.hand_steps,(Hands(4),))
+            page.stage.hand_started=time.monotonic()-1
+            self.assertFalse(page.stage.grab().isNull())
+            page.submit('Hands down')
+            self.assertFalse(page.stage.hand_steps)
+            page._tools_menu()
+            page._tools_menu()
+            page.hand_menus[0].actions()[3].trigger()
+            self.assertEqual(page.stage.hand_steps,(Hands(5),Hands(None,5)))
+            page.submit('Stop Zero')
+            self.assertFalse(page.stage.hand_steps)
+            model.assert_not_called()
+            page.close()
+
+    def test_call_style_replay_and_live_captions_stay_local(self):
+        from ai_person import PersonPage, requested_style
+        from unittest.mock import patch
+        app=QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as directory, patch('ai_person.reply') as model:
+            page=PersonPage(directory,motion=False)
+            self.addCleanup(page.close)
+            page.show()
+            app.processEvents()
+            page.history=[{'role':'assistant','content':'A tiny robot with a very big umbrella.'}]
+            page.submit('Zero, be more playful please')
+            self.assertEqual(page.style_choice.currentData(),'playful')
+            page.submit('Say that again')
+            self.assertEqual(page.history[-1]['content'],page.history[0]['content'])
+            page.submit('Keep it short.')
+            self.assertEqual(page.style_choice.currentData(),'quick')
+            self.assertIsNone(requested_style('Explain what quick chat means'))
+            page._live_words('listening','You · transient words')
+            self.assertEqual(page.caption.text(),'You · transient words')
+            page.voice.output.current=(3,'The words currently playing.')
+            page._live_words('speaking','Speaking')
+            page.part='An answer that has not been spoken yet.'
+            page.draw_transcript()
+            self.assertEqual(page.caption.text(),'Zero · The words currently playing.')
+            page.part=''
+            page.voice.output.current=None
+            page._live_words('ready','Ready')
+            self.assertNotIn('transient words',page.file.read_text(encoding='utf8'))
+            page.submit('Stop Zero')
+            model.assert_not_called()
+            restored=PersonPage(directory,motion=False)
+            self.addCleanup(restored.close)
+            self.assertEqual(restored.style_choice.currentData(),'quick')
+            self.assertEqual(restored.choice.currentData(),page.choice.currentData())
+
     def test_zero_does_not_assume_a_callers_location(self):
         from ai_person import person_prompt
         prompt = person_prompt()
@@ -375,21 +457,23 @@ class LivePersonTests(unittest.TestCase):
         self.assertFalse(stage.timer.isActive())
         stage.set_motion(True)
         self.assertTrue(stage.timer.isActive())
-        def wait_for(predicate):
-            deadline=time.monotonic()+8
+        def wait_for(predicate,timeout=8):
+            deadline=time.monotonic()+timeout
             while not predicate() and time.monotonic()<deadline:
                 QTest.qWait(20)
             self.assertTrue(predicate())
         wait_for(lambda: stage.deck.idle.msec>140)
         initial=stage.deck.idle.image
+        self.assertEqual((initial.width(),initial.height()),(1056,792))
         QTest.qWait(280)
         self.assertNotEqual(initial,stage.deck.idle.image)
         self.assertEqual(stage.perform(['wave','one']),['wave','one'])
         player = stage.deck.performance.player
         wait_for(lambda: stage.deck.current.key=='wave' and stage.deck.performance.fresh
                  and player.isSeekable() and player.duration() > 0)
-        player.setPosition(max(0, player.duration() - 180))
-        wait_for(lambda: stage.deck.current.key=='one')
+        # Verify the entire ten-second clip, including the actual end-of-media
+        # event. Seeking to the last few frames can race decoder startup.
+        wait_for(lambda: stage.deck.current.key=='one',timeout=15)
         wait_for(lambda: stage.deck.performance.fresh and stage.deck.performance.msec<4000)
         self.assertFalse(stage.deck.current.image.isNull())
         changes = []
@@ -411,6 +495,12 @@ class LivePersonTests(unittest.TestCase):
         from person_audio import SpeechTrack
         stage.playback(SpeechTrack((('wide', .6),) * 20, .04))
         self.assertTrue(stage.film.path)
+        self.assertEqual(stage.film.picture(time.monotonic()).width(),1056)
+        stage.set_low_power(True)
+        self.assertEqual(stage.film.picture(time.monotonic()).width(),960)
+        self.assertFalse(stage.deck.portrait)
+        stage.set_low_power(False)
+        self.assertTrue(stage.deck.portrait)
         self.assertFalse(stage.deck.performance.key)
         stage.status('waiting_audio','Preparing speech…')
         stage.playback(None)

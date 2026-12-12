@@ -91,6 +91,11 @@ class RecordedSpeech:
         self.image = QImage()
         self.frame = self.cursor = None
         self.stopped = -1.
+        self.portrait=False
+        self.close_offsets=()
+        self.close_path=None
+        self.close_image=QImage()
+        self.close_frame=None
         try:
             folder = Path(folder)
             meta = json.loads((folder/'speaking-frames.json').read_text(encoding='utf-8'))
@@ -102,6 +107,11 @@ class RecordedSpeech:
                     or not all(0 <= value <= 1 for value in openness)):
                 return
             self.data, self.offsets, self.openness, self.fps = data, offsets, openness, fps
+            camera = folder/'portrait.frames'
+            close = json.loads((folder/'portrait-index.json').read_bytes())['offsets']
+            if (len(close) == len(offsets) and close[0] == 0 and close[-1] == camera.stat().st_size
+                    and all(type(a) is int and 0 < b-a < 1024*1024 for a,b in zip(close,close[1:]))):
+                self.close_path, self.close_offsets = camera, close
         except (OSError, TypeError, KeyError, ValueError):
             pass
 
@@ -112,7 +122,7 @@ class RecordedSpeech:
             self.path = ()
         elif self.openness:
             plan = track.film_plan or plan_frames(track, self.openness, self.fps)
-            start = self.cursor if now - self.stopped < .45 else None
+            start = self.cursor if self.path or now - self.stopped < .45 else None
             self.path = plan.sequence(start) if plan else ()
             self.started = now
 
@@ -123,6 +133,20 @@ class RecordedSpeech:
         self.cursor = self.path[tick]
         n = len(self.openness)
         frame = self.cursor if self.cursor < n else 2 * n - 2 - self.cursor
+        if self.portrait and self.close_path:
+            if self.close_frame != frame:
+                # Read just one frame. Keep the additional HD footage off the heap.
+                try:
+                    start,end = self.close_offsets[frame:frame+2]
+                    with self.close_path.open('rb') as handle:
+                        handle.seek(start)
+                        self.close_image = QImage.fromData(handle.read(end-start),'JPEG')
+                    self.close_frame = frame
+                except OSError:
+                    self.close_path=None
+                    self.close_image=QImage()
+            if not self.close_image.isNull():
+                return self.close_image
         if frame != self.frame:
             self.image = QImage.fromData(self.data[self.offsets[frame]:self.offsets[frame + 1]], 'JPEG')
             self.frame = frame

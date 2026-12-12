@@ -151,6 +151,7 @@ class VideoDeck(QObject):
         self.state=Path(state)
         self.idle,self.performance=_Stream(self),_Stream(self)
         self.current=self.idle
+        self.portrait=False
         self.low_power=False
         self.upcoming=deque()
         self.enabled=False
@@ -173,10 +174,28 @@ class VideoDeck(QObject):
     def available(self,key):
         return key in GESTURES and self.path(key).is_file()
 
-    def _load(self,stream,key):
+    def camera_path(self,key):
         path=self.path(key)
+        if self.portrait and path.parent == LIBRARY:
+            close = LIBRARY/'portrait'/path.name
+            if close.is_file():
+                return close
+        return path
+
+    def set_portrait(self, enabled):
+        if self.portrait == enabled:
+            return
+        self.portrait=enabled
+        if self.enabled:
+            self.interrupt()
+            self.start()
+
+    def _load(self,stream,key):
+        path=self.camera_path(key)
         stream.key=key
         stream.meta={}
+        if path.parent == LIBRARY/'portrait':
+            stream.meta={'portrait':True,'size':[1056,792]}
         if path.parent==LIBRARY:
             try:
                 stream.meta=json.loads(path.with_suffix('.json').read_text())
@@ -189,7 +208,7 @@ class VideoDeck(QObject):
     def start(self):
         self.enabled=True
         if self.available('idle'):
-            if self.idle.player.source()!=QUrl.fromLocalFile(str(self.path('idle'))):
+            if self.idle.player.source()!=QUrl.fromLocalFile(str(self.camera_path('idle'))):
                 self._load(self.idle,'idle')
             else:
                 self.idle.player.play()

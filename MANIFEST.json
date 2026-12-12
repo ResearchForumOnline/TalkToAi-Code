@@ -49,7 +49,7 @@
   },
   {
     "path": "README.md",
-    "sha256": "c413e841bdcf1c3418da4d11a10ae90c4f48d8144c2b998718cb15e40165493b"
+    "sha256": "d7c9d4c205dfe0aa6d5fbf1573c7a209e5905e3254ea8b1b57eada6ad31dea5b"
   },
   {
     "path": "RELEASE-NOTES.md",
@@ -85,7 +85,7 @@
   },
   {
     "path": "ai_person.py",
-    "sha256": "1192bbf8ec77728a0d8fbf102659cebb0b74e9f1e22626cace6fbb0b9a24f128"
+    "sha256": "c69a91573d552f507e36d285b19e62fab13d8ee0fa1b9955724276bfd0b8508c"
   },
   {
     "path": "amd_runtime.py",
@@ -266,6 +266,14 @@
   {
     "path": "assets/zero-avatar/making.jpg",
     "sha256": "528353d2bdde327f4f68a6d64f8141266ffa0a58164a5ed25e97fee4c878d241"
+  },
+  {
+    "path": "assets/zero-avatar/portrait-index.json",
+    "sha256": "518907e692fa17c331c5f38fe0363c40987a4e0db9acb47b66ba657b9e2c85ce"
+  },
+  {
+    "path": "assets/zero-avatar/portrait.frames",
+    "sha256": "e39d421b8ca3518f4aed258f7fecaabd60a4bb467fb570c92af436d015de2679"
   },
   {
     "path": "assets/zero-avatar/speaking-frames.json",
@@ -490,6 +498,22 @@
   {
     "path": "assets/zero-video/one.mp4",
     "sha256": "4c007d032f5cfe28c4c0ffca1d97431ee2dc5630546ece2275630f78f2b821a3"
+  },
+  {
+    "path": "assets/zero-video/portrait/hello.mp4",
+    "sha256": "ecfa4a451d7d61fef904a341c674e4e41fd99c6a744c04fad148ca7459c87fdd"
+  },
+  {
+    "path": "assets/zero-video/portrait/idle.mp4",
+    "sha256": "ffe82da613b17d5f5696801aad7799d45c3c709fcd2271ff15a1aadbdcaac35e"
+  },
+  {
+    "path": "assets/zero-video/portrait/speaking.mp4",
+    "sha256": "b74b9f4c9f9596937c4921dccf936d1862e9a06bfcfbb14045f113f31718e64d"
+  },
+  {
+    "path": "assets/zero-video/portrait/thinking.mp4",
+    "sha256": "065c1223b7080e135f0dfa7d9661d195d7fc7f28fb0e01167828f23f582f8299"
   },
   {
     "path": "assets/zero-video/sad-faces.jpg",
@@ -1000,6 +1024,14 @@
     "sha256": "cfb1d0e73ef7eab4b15c832fbb8c18387469c3b1447800de45321c243984f7d6"
   },
   {
+    "path": "hand_actions.py",
+    "sha256": "dab32a9df83bd6a39024c78426974e69472c04a229ec1dc5acd4527ed7801c6a"
+  },
+  {
+    "path": "hand_rig.py",
+    "sha256": "c3125e4e2f592e2b0d132aa3d3a58f36fc24bfb8066746312a284d309bef708d"
+  },
+  {
     "path": "hardware_probe.py",
     "sha256": "1803804fbc4ab14ed6c85acdac44dcc0df825efd3e19a2760eb1b419d9ef99e9"
   },
@@ -1045,7 +1077,7 @@
   },
   {
     "path": "live_voice.py",
-    "sha256": "0af33691d4a1335a3c4e6460f8fa5f62adc811d03bfbb360a733ea15b56f1d62"
+    "sha256": "1eee07118d5ded0d983224ff5aeff159e35a45df3e1d967bffc1ef36097bc899"
   },
   {
     "path": "local_tuning.py",
@@ -1137,11 +1169,11 @@
   },
   {
     "path": "person_stage.py",
-    "sha256": "e58e0650faea51c4f49bb0116991b52bfed44263e2f8efa8cc0028b36d4747fe"
+    "sha256": "c1acd10b7c6f071e687000080753944964deefacfe6270079897095f633e75a6"
   },
   {
     "path": "person_video.py",
-    "sha256": "912ec4318b65a49e3f2f98fc0a43dbb309571b9b1849f5d2e542ff5ade725d42"
+    "sha256": "d721f9c03e0e12ff61a9f936931b18af1906b43c454fa305797cec73758b45dc"
   },
   {
     "path": "person_video_models.py",
@@ -1225,7 +1257,7 @@
   },
   {
     "path": "recorded_speech.py",
-    "sha256": "b022e605987ee17b64afad530f336262b7961993652a9028569926cd1aadec4e"
+    "sha256": "2171ba6f0ff832c840a7ab14c02f00901bf2667414113cac60df0946ff26311b"
   },
   {
     "path": "release_checks.py",
@@ -1368,6 +1400,10 @@
     "sha256": "fe57ef8b8d357adbbc405c14678d9249e038b9cf098dc3240753cbbf72d6b540"
   },
   {
+    "path": "scripts/prepare-portrait.py",
+    "sha256": "58a479204505414a06cc317fdb17048808a627d70d70a03ef0b47758296e80a7"
+  },
+  {
     "path": "scripts/prepare-speaking-frames.py",
     "sha256": "785ba905cbfe5f2afbea474612e773cc5df5431f2101e10dfeb7526f1e749533"
   },
@@ -1380,6 +1416,10 @@
     "sha256": "ed16f6453882f8ecaf53f02c78d91c2d426e6559f1a2873b035209ebe190284a"
   },
   {
+    "path": "self_improvement.py",
+    "sha256": "d213713a9d5d8fee66735ff3afc1065a839f08741731363d9015b8c25f94074f"
+  },
+  {
     "path": "session_recall.py",
     "sha256": "2d250f543436e12e1903e86bd6d729eb149c899ba457eb6eee155ebab5ac1ceb"
   },
@@ -1389,7 +1429,7 @@
   },
   {
     "path": "skynet_mode.py",
-    "sha256": "065a15d03400417f4bc9c986f9696b876400ee033198c362192277b72bed0c8c"
+    "sha256": "e4aa982313c07943d229c6ed7375c1c58e8a66a8d52a9187f37ccd3f12d0218c"
   },
   {
     "path": "ssh_login.py",
@@ -1505,7 +1545,7 @@
   },
   {
     "path": "store/RELEASE_NOTES_1.13.1.0.md",
-    "sha256": "804d2c0bcf05e47e3562ce3ca8c125927864df8af1c86fd2b69d6e6d0af34621"
+    "sha256": "a5d621c9d5dc65f54d6ad3af961e3e46302412c90fc2ad2c9d96fef39bef503f"
   },
   {
     "path": "store/TalkToAiCode.manifest",
@@ -1529,7 +1569,7 @@
   },
   {
     "path": "studio.py",
-    "sha256": "27d51c6ccfa812601cffe753c3400b40e3097ca7c9c0acd316fee348b7e6fa5a"
+    "sha256": "0a89a887c332ef2782969d809fbcb9b0721ebb45589bceb9e130fd9d0dbb85a7"
   },
   {
     "path": "task_checklist.py",
@@ -1680,6 +1720,10 @@
     "sha256": "d491f663817126172125e126b5bd2dc75a757bb9b6297f07fad14006a5a0a358"
   },
   {
+    "path": "test_hand_rig.py",
+    "sha256": "a5a0ec8a2923c67a283a678d0a99b03ed4dcae207c5c20e4ed40ce7dd586713b"
+  },
+  {
     "path": "test_inkling_cuda.py",
     "sha256": "e844c1453eb4ed1eb97bdab2073a1222f52f76f1e06694048ae6ba67a1e77176"
   },
@@ -1785,7 +1829,7 @@
   },
   {
     "path": "test_project_templates.py",
-    "sha256": "99dd0917d4b8e4ea7483d9c1d792964f83ebffe8d4f2f49943d44ffb2d4d4421"
+    "sha256": "22038256b365e3cf739eb85a5c64bc77242664c6cd4ac3671b725b3bc764bc10"
   },
   {
     "path": "test_project_workbench.py",
@@ -1846,6 +1890,10 @@
   {
     "path": "test_scene_pipeline.py",
     "sha256": "65de8b99f6aec9df637f257ac9b765a76796dd9adfa4c32b4c7b29e4331a3a7c"
+  },
+  {
+    "path": "test_self_improvement.py",
+    "sha256": "c778e6e5d0a9af36e0acd15c4d22a4fc1dadc8731e6015ea83dd31b608382e05"
   },
   {
     "path": "test_session_store.py",
@@ -1909,7 +1957,7 @@
   },
   {
     "path": "test_voice_ui.py",
-    "sha256": "e1490f2d5ec71da91fcde621fd945c30a9355907b3976b1aee33fcf131d66340"
+    "sha256": "bd3bc5e19e6b9c45289851ae3c401cb13e3366fa4edf254d70e9138e14170355"
   },
   {
     "path": "test_work_packet.py",
@@ -1929,7 +1977,7 @@
   },
   {
     "path": "test_zero_avatar.py",
-    "sha256": "cb2317cab8c989b93f3c99f9444a656b2ed877c75741e95f9216c216d43e6c30"
+    "sha256": "3ad8938201bc9d13dfcb985e4523cf3ad5b40e3b0d3d291debdea0d08393a8b8"
   },
   {
     "path": "testdata/voice/zero-english-dictation.wav",
@@ -1977,7 +2025,7 @@
   },
   {
     "path": "website/index.html",
-    "sha256": "8c4af6f94f590442c3757f33821a0d8e1b2caf52c1c02180e1ced0e814e9db04"
+    "sha256": "7c0d195b0bf889f028c17154218788b27a19e0060613ec75094c48fb10501442"
   },
   {
     "path": "website/privacy/index.html",

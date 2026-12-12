@@ -177,6 +177,27 @@ class VoiceUITests(unittest.TestCase):
             w.person.back.emit()
             self.assertFalse(w.person.voice.active)
 
+    def test_video_waits_through_short_phrase_gaps_and_interrupt_is_immediate(self):
+        from live_voice import LiveVoice
+        live=LiveVoice(self.root,persona=True)
+        live.active=live.responding=True
+        playback=[]
+        live.playback.connect(playback.append)
+        with patch.object(live.capture,'record'):
+            live._started('first')
+            live._quiet()
+            self.assertTrue(live.phrase_gap.isActive())
+            self.assertEqual(live.phase,'speaking')
+            live._started('second')
+            self.assertFalse(live.phrase_gap.isActive())
+            self.assertEqual(playback,['first','second'])
+            live._quiet()
+            live.interrupt()
+            self.assertFalse(live.phrase_gap.isActive())
+            self.assertIsNone(playback[-1])
+            self.assertFalse(live.responding)
+            live.end()
+
     def test_speakers_gate_mic_and_headphones_interrupt_inflight_turn(self):
         from live_voice import LiveVoice
         live = LiveVoice(self.root)

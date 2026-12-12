@@ -424,9 +424,19 @@ class LiveVoice(QObject):
         self.speech_played = False
         self.quiet_at = 0.
         self.overlap = False
+        self.phrase_gap = QTimer(self)
+        self.phrase_gap.setSingleShot(True)
+        self.phrase_gap.timeout.connect(self._between_phrases)
 
     def _quiet(self):
         self.quiet_at = time.monotonic()
+        if self.output.persona and self.active and self.responding and self.phase == 'speaking':
+            # Don't cut from speaking to idle and back for every punctuation break.
+            self.phrase_gap.start(340)
+            return
+        self._between_phrases()
+
+    def _between_phrases(self):
         if self.active and self.responding and self.phase == 'speaking':
             self.set_phase('waiting_audio', 'Preparing speech…')
         self.playback.emit(None)
@@ -566,6 +576,7 @@ class LiveVoice(QObject):
             self.output.finish()
 
     def _started(self, track):
+        self.phrase_gap.stop()
         if self.active and self.responding:
             self.speech_played = True
             if self.headphones and self.capture.phase in ('recording', 'transcribing'):
@@ -579,6 +590,9 @@ class LiveVoice(QObject):
         if not self.active or not self.responding:
             return
         self.responding = False
+        if self.phrase_gap.isActive():
+            self.phrase_gap.stop()
+            self.playback.emit(None)
         if self.capture.stream:
             self.capture.stream.listen_for_stop(False)
         self.set_phase('muted' if self.muted else 'ready', 'Microphone muted' if self.muted else 'Ready')
@@ -602,6 +616,7 @@ class LiveVoice(QObject):
     def interrupt(self, *, keep_mic=False):
         if not self.active:
             return
+        self.phrase_gap.stop()
         self.serial += 1
         if self.capture.stream:
             self.capture.stream.listen_for_stop(False)
@@ -615,6 +630,7 @@ class LiveVoice(QObject):
             self.listen()
 
     def end(self):
+        self.phrase_gap.stop()
         self.serial += 1
         self.active = self.responding = False
         self.capture.stop('')

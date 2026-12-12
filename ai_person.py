@@ -35,6 +35,27 @@ _PERSON_CAPABILITIES = re.compile(
 _PERSON_INTRO = ('I’m Zero, the AI person in TalkToAi Code. We can bounce ideas around or work through a problem together. '
                  'Ask me to check a GitHub build or search the web and I’ll show the sources here.')
 
+CALL_STYLES = {
+    'natural': ('Natural', 'Talk like a friend on a call. React to their last thought, then take it one step further.'),
+    'quick': ('Quick chat', 'Give one punchy spoken sentence, then leave space for the caller. No preamble.'),
+    'playful': ('Playful', 'Be warm and spontaneous. Riff on a detail they mentioned. Use light humour when appropriate.'),
+    'deep': ('Deep dive', 'Develop the idea with a specific example and a thoughtful next step. Keep it easy to follow aloud.'),
+}
+
+
+def requested_style(text):
+    body = _ZERO_ADDRESS.sub('', text).lower().strip(' ,.!?')
+    body = re.sub(r'^(?:please |can you |could you )+', '', body)
+    body = re.sub(r' (?:please|sir)$', '', body)
+    for style, pattern in (
+            ('quick',r'keep (?:it|answers|replies|your (?:answers|replies)) (?:short|brief|shorter)|shorter answers|quick chat'),
+            ('playful',r'be (?:a (?:little|bit) )?(?:more )?(?:playful|relaxed|funny)|lighten up|playful'),
+            ('deep',r'go (?:into )?more in depth|give (?:me )?(?:more )?detailed (?:answers|replies)|deep dive'),
+            ('natural',r'back to normal|talk naturally|natural')):
+        if re.fullmatch(r'(?:(?:switch|change|go) to )?(?:' + pattern + r')(?: mode)?',body):
+            return style
+    return None
+
 _CODE_BRIEF = re.compile(r'^(?:(?:hey|hi) )?(?:zero[,! ]+)?(?:(?:please|can you|could you)[, ]+)*'
                          r'(?:(?:ask|tell) (?:the )?code(?: agent)? to[ ,:]+|'
                          r'(?:start|open|create) a code task(?: to| for)?[ ,:]+)(.+)$',re.I|re.S)
@@ -295,7 +316,7 @@ def _device_demo(state):
     return f'I checked the local clock. It reads {local_time}.' + (f' The device report lists {details}.' if details else '')
 
 
-def reply(state, history, choice, stop, emit, *, native_profile=None, native_ready=False, performance_note='',
+def reply(state, history, choice, stop, emit, *, native_profile=None, native_ready=False, performance_note='', call_style='natural',
           browser_name='auto', search_engine='auto', native_default=QWEN4_MODEL, warm_done=None, github_context=('', '')):
     question=history[-1]['content']
     if stop.is_set():
@@ -389,7 +410,8 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
                 return
         if stop.is_set():
             return
-    detailed = bool(re.search(r'\b(?:detail(?:ed)?|in depth|step by step|think (?:deeply|hard)|at length)\b', body, re.I))
+    style = call_style if call_style in CALL_STYLES else 'natural'
+    detailed = style == 'deep' or bool(re.search(r'\b(?:detail(?:ed)?|in depth|step by step|think (?:deeply|hard)|at length)\b', body, re.I))
     url = f'http://127.0.0.1:{LOCAL_PORT}'
     if model in NATIVE_QWEN_MODELS:
         if not native_profile:
@@ -410,12 +432,12 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
     def stream(endpoint, payload, cancel):
         options = dict(payload['options'])
         if not detailed:
-            options.update(num_predict=min(options['num_predict'], 224), reasoning_effort='off')
+            options.update(num_predict=min(options['num_predict'], 128 if style=='quick' else 224), reasoning_effort='off')
         return send(endpoint, dict(payload, options=options), cancel)
 
     performance = {'num_ctx':8192 if detailed else 4096, 'resident_context':resident.get('context_length'),
                    'show_sources_separately':True, 'show_thinking':False, 'ollama_keep_alive':'5m'}
-    prompt = person_prompt() + '\n' + performance_note
+    prompt = person_prompt() + '\n' + performance_note + '\n' + CALL_STYLES['deep' if detailed else style][1]
     focus = 'quantum' if resolve_focus('auto', question) == 'quantum' else None
     previous_answers = [m['content'] for m in history[-20:-1] if m.get('role') == 'assistant']
     guard = _EchoGuard(question, emit, previous_answers)
@@ -468,6 +490,7 @@ class PersonPage(QWidget):
         self.preload_stop = self.preload_done = None
         self.part = ''
         self.first_text_seconds = None
+        self.live_caption = ''
         self.code_draft=code_draft
         self.turn_metrics = {}
         self.turn_model_label = None
@@ -502,6 +525,13 @@ class PersonPage(QWidget):
         self.focus_video.setCheckable(True)
         self.focus_video.setToolTip('Hide the conversation while keeping captions and call controls.')
         header.addWidget(self.focus_video)
+        self.style_choice = QComboBox()
+        self.last_hands = None
+        self.style_choice.setAccessibleName('Call style')
+        self.style_choice.setToolTip('Change how Zero answers. You can also say “Keep it short” or “Be more playful”.')
+        for key,(label,_) in CALL_STYLES.items():
+            self.style_choice.addItem(label,key)
+        header.addWidget(self.style_choice)
         self.choice = QComboBox()
         self.choice.setAccessibleName('Conversation model')
         self.choice.setToolTip('Auto chooses a local model for this computer. A selected model stays pinned for calls.')
@@ -612,6 +642,7 @@ class PersonPage(QWidget):
         self.controls.configure.connect(self.setup)
         outer.addWidget(self.controls)
         self.voice.changed.connect(self.stage.status)
+        self.voice.changed.connect(self._live_words)
         self.voice.capture.changed.connect(self._capture_status)
         self.voice.utterance.connect(self.submit)
         self.voice.playback.connect(self.stage.playback)
@@ -624,6 +655,7 @@ class PersonPage(QWidget):
         self.voice.warning.connect(self.warn)
         self.load()
         self.captions.toggled.connect(self.save)
+        self.style_choice.currentIndexChanged.connect(self.save)
         self.choice.currentIndexChanged.connect(self._model_changed)
         self.controls.headset.toggled.connect(self.save)
         self.controls.voices.triggered.connect(self.save)
@@ -632,6 +664,22 @@ class PersonPage(QWidget):
 
     def _tools_menu(self):
         self.tools_menu.clear()
+        hands=self.tools_menu.addMenu('Hands and counting')
+        self.hand_menus=[hands]
+        hands.setToolTip('Animated gestures use Zero’s left and right, facing you.')
+        for side in ('left','right','both'):
+            title = 'Both hands' if side == 'both' else f'Zero’s {side} hand'
+            menu = hands.addMenu(title)
+            self.hand_menus.append(menu)
+            for n in range(6):
+                label = 'Fist' if not n else f'{n} finger' + ('s' if n != 1 else '')
+                prompt = f'Show {n} fingers on {side} hand' + ('s' if side == 'both' else '')
+                menu.addAction(label,lambda checked=False,p=prompt:self.submit(p))
+        for title,prompt in [('Left arm, then right','Raise your left arm then your right arm'),
+                             ('Count to five','Count to five on your fingers'),
+                             ('Count down','Count down from five to one'),('Lower hands','Hands down')]:
+            hands.addAction(title,lambda checked=False,p=prompt:self.submit(p))
+        self.tools_menu.addSeparator()
         prepare=self.tools_menu.addAction('Warm up model before calling',self.warm_model)
         prepare.setEnabled(not self.voice.active and not self.stop_event and
                            (not self.preload_done or self.preload_done.is_set()))
@@ -654,7 +702,8 @@ class PersonPage(QWidget):
                 self.tools_menu.addAction('Investigate build in Code',lambda:self.submit('Ask Code to investigate this build '+run))
         self.tools_menu.addSeparator()
         self.tools_menu.addAction('Check TalkToAi Code builds',lambda:self.submit('Check the latest build for TalkToAi Code'))
-        self.tools_menu.addAction('Check this computer',lambda:self.submit('Try some tools'))
+        self.tools_menu.addAction('Check this computer',lambda:self.submit('Check my PC and tools'))
+        self.tools_menu.addAction('Repeat the last answer',lambda:self.submit('Say that again'))
         again=self.tools_menu.addAction('Show sources again',lambda:self.submit('Show me those sources again'))
         again.setEnabled(bool(_recent_sources([*self.history,{}])))
 
@@ -668,6 +717,12 @@ class PersonPage(QWidget):
         procedural.setChecked(self.stage.procedural)
         procedural.toggled.connect(self.stage.set_procedural)
         procedural.toggled.connect(self.save)
+        camera=self.video_menu.addAction('Portrait camera · closer HD framing')
+        camera.setCheckable(True)
+        camera.setChecked(self.stage.close_camera)
+        camera.setToolTip('Uses the original close-up performances. Low power and GPU lip sync use wide video.')
+        camera.toggled.connect(self.stage.set_close_camera)
+        camera.toggled.connect(self.save)
         economy=self.video_menu.addAction('Low power · 15 fps, pause GPU lip sync')
         economy.setCheckable(True)
         economy.setChecked(self.stage.low_power)
@@ -738,6 +793,7 @@ class PersonPage(QWidget):
                 raise ValueError('Invalid conversation')
             self.history = [m for m in data['messages'] if isinstance(m,dict) and m.get('role') in ('user','assistant') and isinstance(m.get('content'),str)]
             self.choice.setCurrentIndex(max(0,self.choice.findData(data.get('model','auto'))))
+            self.style_choice.setCurrentIndex(max(0,self.style_choice.findData(data.get('call_style','natural'))))
             self.controls.headset.setChecked(data.get('headphones') is True)
             self.captions.setChecked(data.get('captions', True) is not False)
             for action in self.controls.voices.actions():
@@ -747,6 +803,7 @@ class PersonPage(QWidget):
             if isinstance(data.get('motion'), bool):
                 self.motion.setChecked(data['motion'])
             self.stage.set_low_power(data.get('low_power') is True)
+            self.stage.set_close_camera(data.get('close_camera', True) is not False)
             self.stage.use_live_gpu(data.get('live_gpu',True) is not False)
             self.stage.set_original_speech(data.get('original_speech',True) is not False)
             self.stage.set_procedural(data.get('procedural') is True)
@@ -758,9 +815,11 @@ class PersonPage(QWidget):
                 self.file = self.file.with_name(f'conversation-recovered-{time.time_ns()}.json')
 
     def save(self, *_):
-        data = dict(messages=self.history,model=self.choice.currentData(),captions=self.captions.isChecked(),headphones=self.controls.headset.isChecked(),
+        data = dict(messages=self.history,model=self.choice.currentData(),call_style=self.style_choice.currentData(),
+                    captions=self.captions.isChecked(),headphones=self.controls.headset.isChecked(),
                     voice=self.voice.output.preference,motion=self.motion.isChecked(),live_gpu=self.stage.live_gpu,
-                    original_speech=self.stage.original_speech,procedural=self.stage.procedural,low_power=self.stage.low_power)
+                    original_speech=self.stage.original_speech,procedural=self.stage.procedural,low_power=self.stage.low_power,
+                    close_camera=self.stage.close_camera)
         try:
             atomic_write(self.file,json.dumps(data,ensure_ascii=False).encode('utf-8'))
         except OSError as exc:
@@ -774,6 +833,7 @@ class PersonPage(QWidget):
 
     def new_chat(self):
         self.leave()
+        self.last_hands = None
         if self.history:
             try:
                 self.file.rename(self.file.with_name(f'conversation-{time.time_ns()}.json'))
@@ -872,8 +932,86 @@ class PersonPage(QWidget):
         if self.voice.active and phase=='idle' and message.startswith('No speech was recognized'):
             self.controls.status.setToolTip('No words recognized. Watch the microphone level and try again.')
 
+    def _live_words(self, phase, label):
+        # Partial dictation is transient. Only the final utterance enters history.
+        if phase == 'listening' and label.startswith('You · '):
+            self.live_caption = label
+        elif phase == 'speaking' and self.voice.output.current:
+            self.live_caption = 'Zero · ' + self.voice.output.current[1]
+        elif phase != 'waiting_audio' or not self.voice.responding:
+            self.live_caption = ''
+        self._show_caption()
+
+    def _show_caption(self):
+        latest = self.history[-1] if self.history else {}
+        caption = self.part or latest.get('content', '')
+        prefix = 'Zero' if self.part or latest.get('role') == 'assistant' else 'You'
+        tail = caption[-190:].split(' ', 1)[-1] if len(caption) > 190 else caption
+        text = self.live_caption or (prefix + ' · ' + tail if tail else '')
+        self.caption.setText(text if len(text)<=210 else text[:6]+'… '+text[-194:])
+        self.caption.setVisible(bool(text and self.captions.isChecked()))
+
+    def call_control(self, text):
+        from run_control import control_intent
+        from hand_actions import Hands, hand_sequence
+        body = _ZERO_ADDRESS.sub('',text).strip(' ,.!?')
+        poses = hand_sequence(body, self.last_hands)
+        style = requested_style(text)
+        replay = re.fullmatch(r'(?:please )?(?:say that again|repeat (?:that|your last (?:reply|answer)))(?: please)?',body,re.I)
+        stop = control_intent(body) == 'stop' or body.lower()=='stop zero'
+        if not (style or replay or stop or poses):
+            return False
+        running = self.stop_event is not None or self.voice.responding or bool(self.stage.hand_steps)
+        if self.voice.responding:
+            self.voice.interrupt(keep_mic=True)
+        elif self.stop_event:
+            self.cancel_reply()
+        self.live_caption = ''
+        if stop or self.stage.hand_steps:
+            self.stage.interrupt()
+        if poses:
+            if poses == (Hands(),):
+                self.last_hands = None
+                answer = 'Hands down.'
+            elif not self.stage.motion:
+                answer = 'Turn on Motion to see hand gestures.'
+            else:
+                self.last_hands = poses[-1]
+                self.stage.show_hands(poses)
+                answer = 'Animated gesture · ' + ' → '.join(step.description() for step in poses)
+        elif style:
+            self.style_choice.setCurrentIndex(self.style_choice.findData(style))
+            answer = {'natural':'Back to normal.', 'quick':'Short and sweet. Got it.',
+                      'playful':'Deal. I’ll loosen up a bit.', 'deep':'Sure, I’ll go into more detail.'}[style]
+        elif stop:
+            answer = 'Stopped.' if running else 'I’m here. Nothing is running in this call.'
+        else:
+            answer = next((item['content'] for item in reversed(self.history) if item.get('role')=='assistant'
+                           and not item.get('interrupted') and item.get('source')!='app'), 'There’s no complete answer to repeat yet.')
+        self.history.extend([{'role':'user','content':text,'source':'app'},
+                             {'role':'assistant','content':answer,'source':'app'}])
+        self.save()
+        self.draw_transcript()
+        if self.voice.active:
+            if stop or poses:
+                self.voice.set_phase('ready','Stopped' if stop else 'Ready')
+                QTimer.singleShot(0,self.voice.listen)
+            else:
+                self.voice.begin_reply()
+                self.voice.feed(answer)
+                self.voice.finish()
+        else:
+            self.controls.show_state('ready','Ready to call')
+            self.stage.status('ready','Ready to call')
+        return True
+
     def submit(self, text):
         text = clean_run_links(text)
+        if self.call_control(text):
+            return
+        self.last_hands = None
+        if self.stage.hand_steps:
+            self.stage.interrupt()
         self.turn_repo = ''
         match=_CODE_BRIEF.fullmatch(text.strip()) if self.code_draft else None
         if match and match[1].strip():
@@ -963,7 +1101,8 @@ class PersonPage(QWidget):
         def publish(kind, data):
             if not stop.is_set() and kind in ('status','model','model_wait','delta','message','sources','github_url','metrics'):
                 events.event.emit(serial, kind, data)
-        history, selection = list(self.history), self.choice.currentData()
+        history, selection = [item for item in self.history if item.get('source')!='app'], self.choice.currentData()
+        call_style = self.style_choice.currentData()
         github_context = self.github_context()
         warm_done = self.preload_done
         web_settings = self.web_settings()
@@ -972,7 +1111,7 @@ class PersonPage(QWidget):
                 ready = self._native_available(self.native_default if selection == 'auto' else selection)
                 reply(self.state,history,selection,stop,publish,native_profile=self._acquire_native if self.native_profile else None,
                       native_ready=ready,native_default=self.native_default,warm_done=warm_done,performance_note=performance_note,
-                      github_context=github_context,**web_settings)
+                      github_context=github_context,call_style=call_style,**web_settings)
             except Exception as exc:
                 if not stop.is_set():
                     events.event.emit(serial,'error',str(exc) or type(exc).__name__)
@@ -1059,6 +1198,7 @@ class PersonPage(QWidget):
 
     def cancel_reply(self):
         self.serial += 1
+        self.live_caption = ''
         self.stage.interrupt()
         if self.stop_event:
             self.stop_event.set()
@@ -1090,11 +1230,7 @@ class PersonPage(QWidget):
 
     def draw_transcript(self):
         latest = self.history[-1] if self.history else {}
-        caption = self.part or latest.get('content', '')
-        prefix = 'Zero' if self.part or latest.get('role') == 'assistant' else 'You'
-        tail = caption[-190:].split(' ', 1)[-1] if len(caption) > 190 else caption
-        self.caption.setText(prefix + ' · ' + tail)
-        self.caption.setVisible(bool(tail and self.captions.isChecked()))
+        self._show_caption()
         bar = self.transcript.verticalScrollBar()
         bottom = bar.value() >= bar.maximum()-3
         pos = bar.value()

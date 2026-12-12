@@ -63,6 +63,9 @@ def _eligible(relative: Path) -> bool:
     if relative.is_absolute() or '..' in relative.parts or not relative.parts:
         return False
     parts = [p.lower() for p in relative.parts]
+    # The isolated copy has no Git ledger. Keep the same boundaries for both scans.
+    if any(p.startswith('.') for p in parts[:-1]):
+        return False
     name = parts[-1]
     if any(p in EXCLUDED_PARTS for p in parts) or name in EXCLUDED_NAMES or name.startswith('.env'):
         return False
@@ -360,7 +363,7 @@ def _run_metric_contract(evaluation: Path, contract: dict, cancel):
                 'direction': contract['direction'], 'value': value}
 
 
-def _evaluate(candidate: Path, cancel, contract=None):
+def _evaluate(candidate: Path, cancel, contract=None, *, media=None):
     """Run project checks in a disposable copy and detect check-time source edits."""
     if cancel.is_set():
         return {'status': 'unverified', 'summary': 'Stopped before checks.'}, '', None
@@ -369,7 +372,13 @@ def _evaluate(candidate: Path, cancel, contract=None):
         before = _copy_candidate(candidate, evaluation)
         before_modes = _source_modes(evaluation, set(before))
         try:
-            output = ProjectTools(evaluation, True, cancel).execute('run_checks', {})
+            tools = ProjectTools(evaluation, True, cancel)
+            if media is None:
+                output = tools.execute('run_checks', {})
+            else:
+                from self_improvement import source_checks, stage_media
+                stage_media(evaluation, media)
+                output = source_checks(tools)
             result = check_evidence(output)
         except ValueError as exc:
             output = ''
@@ -378,6 +387,10 @@ def _evaluate(candidate: Path, cancel, contract=None):
             output = str(exc)
             result = {'status': 'failed', 'summary': f'Check runner failed: {type(exc).__name__}: {exc}'}
         check_mutations = _changes(evaluation, before)
+        if media:
+            from self_improvement import media_unchanged
+            if not media_unchanged(evaluation, media):
+                check_mutations.append({'path':'test media'})
         check_modes = _source_modes(evaluation)
         mode_changes = sorted(name for name in set(before_modes) | set(check_modes)
                               if before_modes.get(name) != check_modes.get(name))
@@ -391,6 +404,8 @@ def _evaluate(candidate: Path, cancel, contract=None):
         if contract and result['status'] == 'passed':
             measurement = _run_metric_contract(evaluation, contract, cancel)
             metric_mutations = _changes(evaluation, before)
+            if media and not media_unchanged(evaluation, media):
+                metric_mutations.append({'path':'test media'})
             metric_modes = _source_modes(evaluation)
             metric_mode_changes = sorted(name for name in set(before_modes) | set(metric_modes)
                                          if before_modes.get(name) != metric_modes.get(name))
@@ -476,7 +491,9 @@ def run_improvement(url, model, project, goal, cancel, emit, performance=None, m
     baseline_modes = _source_modes(candidate, set(baseline))
     contract = _load_contract(candidate, baseline)
     emit('status', 'Skynet Mode: candidate copy ready; measuring baseline checks')
-    baseline_check, baseline_output, baseline_metric = _evaluate(candidate, cancel, contract)
+    from self_improvement import test_media
+    media = test_media(root)
+    baseline_check, baseline_output, baseline_metric = _evaluate(candidate, cancel, contract, media=media)
     results = []
     policy_rejections = []
     best_candidate = None
@@ -544,7 +561,7 @@ def run_improvement(url, model, project, goal, cancel, emit, performance=None, m
         check_output = ''
         measurement = None
         if changed and not cancel.is_set():
-            check, check_output, measurement = _evaluate(candidate, cancel, contract)
+            check, check_output, measurement = _evaluate(candidate, cancel, contract, media=media)
         results.append({'iteration': index + 1, 'candidate_dir':str(candidate), 'changed_files': len(changed),
                         'checks': check, 'check_output': check_output[-12000:], 'metric': measurement})
         if super_agents and changed and not cancel.is_set():
