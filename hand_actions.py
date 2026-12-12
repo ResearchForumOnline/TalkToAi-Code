@@ -137,4 +137,4 @@ def hand_pose(steps, seconds):
         pose[side+'_count'] = (a if b is None else b) or 0
         if a is not None and b is not None:
             pose[side+'_count'] = (1-f)*a + f*b
-    return end.description(), pose
+    return ('Lowering hands' if end==Hands() else end.description()), pose

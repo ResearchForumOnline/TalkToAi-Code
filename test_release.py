@@ -11,6 +11,27 @@ from providers import ProviderProfile
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_macos_retries_only_busy_images_and_stops_after_four_attempts(self):
+        import runpy, subprocess
+        from contextlib import redirect_stdout, redirect_stderr
+        from io import StringIO
+        disk_image=runpy.run_path(str(Path(__file__).parent/'scripts/build-desktop-app.py'))['disk_image']
+        busy=subprocess.CalledProcessError(1,'hdiutil',stderr='hdiutil: create failed - Resource busy')
+        failure=subprocess.CalledProcessError(1,'hdiutil',stderr='No space left on device')
+        with redirect_stdout(StringIO()),redirect_stderr(StringIO()),patch('time.sleep') as sleep:
+            with patch('subprocess.run',side_effect=[busy,None]) as run:
+                disk_image('create','dummy.dmg')
+                self.assertEqual(run.call_count,2)
+                sleep.assert_called_once_with(3)
+            with patch('subprocess.run',side_effect=failure) as run:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    disk_image('convert','dummy.dmg')
+                self.assertEqual(run.call_count,1)
+            with patch('subprocess.run',side_effect=busy) as run:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    disk_image('detach','dummy')
+                self.assertEqual(run.call_count,4)
+
     def test_malformed_tool_text_is_retried_not_executed(self):
         streams=[
             [{'message':{'content':'<function=write_file>not executed</function></tool_call>'},'done':True}],

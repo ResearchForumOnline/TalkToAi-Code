@@ -83,6 +83,66 @@ class ZeroAvatarTests(unittest.TestCase):
 
 
 class LivePersonTests(unittest.TestCase):
+    def test_choose_call_agent_by_voice_and_button_without_changing_model(self):
+        from ai_person import PersonPage,requested_agent,AGENTS
+        from unittest.mock import patch
+        app=QApplication.instance() or QApplication([])
+        self.assertIsNone(requested_agent('I was happy to talk to an angry agent'))
+        self.assertIsNone(requested_agent('Why is the agent sad?'))
+        self.assertEqual(requested_agent('Please switch to the extreme friendly agent'),'friendly')
+        with tempfile.TemporaryDirectory() as folder,patch('ai_person.reply') as model:
+            page=PersonPage(folder,motion=False)
+            self.addCleanup(page.close)
+            selected=page.choice.currentData()
+            for key in AGENTS:
+                page.agent_buttons[key].click()
+                self.assertEqual(page.stage.call_agent,key)
+                self.assertEqual(sum(button.isChecked() for button in page.agent_buttons.values()),1)
+            page.submit('Zero, switch to the angry agent.')
+            self.assertEqual(page.stage.call_agent,'angry')
+            self.assertIn('Zero · Angry',page.transcript.toPlainText())
+            page.submit('Effects off')
+            page.submit('Mardy agent')
+            self.assertFalse(page.stage.effects)
+            self.assertEqual(page.stage.call_agent,'mardy')
+            self.assertEqual(page.history[-1]['call_agent'],'mardy')
+            self.assertIn('Zero · Angry',page.transcript.toPlainText())
+            restored=PersonPage(folder,motion=False)
+            self.addCleanup(restored.close)
+            self.assertEqual(restored.choice.currentData(),selected)
+            self.assertEqual(restored.stage.call_agent,'mardy')
+            self.assertFalse(restored.stage.effects)
+            restored.submit('Go back to Zero')
+            self.assertEqual(restored.stage.call_agent,'zero')
+            model.assert_not_called()
+
+    def test_film_effects_respect_blinks_and_the_selected_camera(self):
+        from call_effects import _tracks,filmed_eyes
+        from PySide6.QtGui import QImage,QPainter
+        tracks=_tracks()
+        self.assertEqual(len(tracks),18)
+        self.assertGreater(sum(bool(x) for x in tracks['angry']),200)
+        self.assertTrue(all(len(v)==250 for v in tracks.values()))
+        rows=tracks['portrait/idle']
+        def effect(key,n):
+            frame=QImage(1056,792,QImage.Format_ARGB32_Premultiplied)
+            frame.fill(0)
+            painter=QPainter(frame)
+            try:
+                filmed_eyes(painter,'portrait/idle',n,key)
+            finally:
+                painter.end()
+            return frame
+        visible=next(i for i,v in enumerate(rows) if v)
+        blink=next(i for i,v in enumerate(rows) if not v)
+        image=effect('angry',visible)
+        for x,y,radius,height in rows[visible]:
+            colour=image.pixelColor(round(x+radius*.6),round(y))
+            self.assertGreater(colour.red(),colour.blue())
+        self.assertEqual(effect('angry',blink),effect('zero',visible))
+        self.assertNotEqual(image,effect('insane',visible))
+        self.assertNotEqual(image,effect('angry',-1))
+
     def test_arm_orders_and_finger_counts_are_local_and_interruptible(self):
         from ai_person import PersonPage
         from hand_actions import Hands, hand_sequence, hand_pose, BEAT

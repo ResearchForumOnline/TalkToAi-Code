@@ -277,6 +277,7 @@ def smoke(destination):
         # Check the actual packaged camera and rendered hands, including lazy
         # imports that a standalone installer could otherwise leave behind.
         from hand_actions import Hands, hand_sequence
+        from call_effects import _tracks
         from person_audio import SpeechTrack
         frame = video_stage.deck.idle.image
         video_stage.film.playback(SpeechTrack((('wide',.6),)*12,.04),0.)
@@ -285,6 +286,10 @@ def smoke(destination):
                                       for image in (frame,spoken))
         video_stage.film.playback(None,.48)
         poses = hand_sequence('Show four fingers on your left hand and two on your right')
+        video_stage.call_agent='angry'
+        result['zero_call_effects'] = (video_stage.effect_agent()=='angry' and
+                                       len(_tracks().get('portrait/idle',[]))==250 and
+                                       len(_tracks().get('portrait/speaking',[]))==250)
         video_stage.show_hands(poses)
         video_stage.hand_started = time.monotonic()-1
         raised = video_stage.grab().toImage()
@@ -609,6 +614,7 @@ def smoke(destination):
         result['passed'] = result['passed'] and result.get('zero_live_avatar', False)
         result['passed'] = result['passed'] and result.get('zero_performance_video',False)
         result['passed'] = result['passed'] and result.get('zero_portrait',False) and result.get('zero_gloves',False)
+        result['passed'] = result['passed'] and result.get('zero_call_effects',False)
         if getattr(__import__('sys'),'frozen',False):
             result['passed'] = result['passed'] and result.get('zero_native_audio',False)
         if desktop_worker_check:result['passed']=result['passed'] and result.get('desktop_worker',False)

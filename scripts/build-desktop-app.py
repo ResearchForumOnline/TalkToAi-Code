@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -101,6 +102,22 @@ def macos_icon(work):
     return icns
 
 
+def disk_image(*args):
+    """Retry transient volume locks on hosted runners without forcing unmounts."""
+    for wait in (3, 7, 14, None):
+        try:
+            run(['hdiutil', *args], stderr=subprocess.PIPE, text=True,
+                env=dict(os.environ, LC_ALL='C'))
+            return
+        except subprocess.CalledProcessError as error:
+            detail=(error.stderr or '').strip()
+            print(detail, file=sys.stderr, flush=True)
+            if wait is None or 'resource busy' not in detail.lower():
+                raise
+            print(f'Disk image is busy. Retrying {args[0]} in {wait}s.',flush=True)
+            time.sleep(wait)
+
+
 def build_macos(destination, work, release):
     if sys.platform != 'darwin':
         raise SystemExit('Build the macOS app on macOS.')
@@ -134,13 +151,14 @@ def build_macos(destination, work, release):
     writable = work / 'installer.dmg'
     mount = work / 'mounted'
     mount.mkdir()
-    run(['hdiutil', 'create', '-volname', TITLE, '-srcfolder', staging, '-ov', '-format', 'UDRW', writable])
-    run(['hdiutil', 'attach', '-nobrowse', '-mountpoint', mount, writable])
+    disk_image('create', '-volname', TITLE, '-srcfolder', staging, '-ov', '-format', 'UDRW', writable)
+    disk_image('attach', '-nobrowse', '-mountpoint', mount, writable)
     try:
         run(['xcrun', 'SetFile', '-a', 'C', mount])
     finally:
-        run(['hdiutil', 'detach', mount])
-    run(['hdiutil', 'convert', writable, '-format', 'UDZO', '-o', image])
+        disk_image('detach', mount)
+    disk_image('convert', writable, '-format', 'UDZO', '-ov', '-o', image)
+    disk_image('verify', image)
     return image
 
 

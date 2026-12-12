@@ -12,6 +12,8 @@ from neural_video import NeuralVideo, feather
 from person_video import LIBRARY, VideoDeck
 from procedural_person import PortraitMotion, lip_pose, paint_portrait
 from recorded_speech import RecordedSpeech
+from call_agents import AGENTS
+from call_effects import eye_colour, filmed_eyes, scene_light
 
 
 MOODS=('neutral','happy','sad','angry','mardy','curious','sympathetic','smile','smirk')
@@ -40,6 +42,8 @@ class PersonStage(QWidget):
         self.neural.changed.connect(self._frame_ready)
         self.neural.status.connect(self.engineStatus)
         self.motion=motion
+        self.call_agent='zero'
+        self.effects=True
         self.hand_steps=()
         self.hand_started=0.
         self.procedural=False
@@ -78,6 +82,17 @@ class PersonStage(QWidget):
         if self._frame_dirty or self.procedural or self.phase=='speaking' or self.hand_steps:
             self._frame_dirty=False
             self.update()
+
+    def set_effects(self,enabled):
+        self.effects=bool(enabled)
+        self.update()
+
+    def effect_agent(self):
+        if not self.effects:
+            return 'zero'
+        if self.call_agent=='zero' and self.mood in AGENTS and (self.priority or self.procedural):
+            return self.mood
+        return self.call_agent
 
     def set_low_power(self,enabled):
         self.low_power=self.deck.low_power=bool(enabled)
@@ -339,9 +354,14 @@ class PersonStage(QWidget):
             seconds=now-self.animation_start
             attitude=self.portrait_motion.sample(seconds,self.phase,self.mood,self.motion)
             paint_portrait(p, QRectF(self.rect()), seconds=seconds, attitude=attitude,
-                           lips=lip_pose(track,now-self.track_start), motion=self.motion)
+                           lips=lip_pose(track,now-self.track_start), motion=self.motion,
+                           eye_tint=eye_colour(self.effect_agent()))
         else:
             bounds=self._paint_video(p,now,w,h)
+        if self.effects and self.effect_agent()!='zero':
+            animated=self.motion and not self.low_power
+            level=self.track.pose(now-self.track_start)[1] if animated and self.track and self.phase=='speaking' else 0.
+            scene_light(p,QRectF(self.rect()),self.effect_agent(),now-self.animation_start if animated else 0.,level)
         label=self.label
         if self.hand_steps:
             from hand_actions import hand_pose
@@ -358,7 +378,9 @@ class PersonStage(QWidget):
         p.fillRect(0,max(0,h-94),w,94,gradient)
         p.setPen(QColor('#f4f4ee'))
         p.setFont(QFont('Segoe UI',21,QFont.DemiBold))
-        p.drawText(22,h-38,'Zero')
+        agent=AGENTS[self.call_agent]
+        p.setPen(QColor(agent.tint if self.call_agent!='zero' else '#f4f4ee'))
+        p.drawText(22,h-38,agent.name)
         p.setFont(QFont('Segoe UI',10))
         p.setPen(QColor('#d4e6dc'))
         p.drawText(23,h-16,p.fontMetrics().elidedText(label,Qt.ElideRight,max(w-46,1)))
@@ -395,5 +417,17 @@ class PersonStage(QWidget):
                 self._lips(p,now)
         else:
             p.drawImage(target,picture)
+        if eye_colour(self.effect_agent()):
+            stream=self.deck.current
+            if not picture.isNull():
+                key='speaking'
+                index=self.film.display_index
+            elif stream.fresh and (meta.get('portrait') or meta.get('frames')):
+                key=stream.key
+                index=round(stream.msec*.025)
+            else:
+                key,index='',None
+            if key:
+                filmed_eyes(p,('portrait/' if close else '')+key,index,self.effect_agent())
         p.restore()
         return QRectF((w-sw*scale)/2,(h-sh*scale)/2,sw*scale,sh*scale).intersected(QRectF(self.rect()))

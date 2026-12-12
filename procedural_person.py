@@ -57,7 +57,7 @@ class PortraitMotion:
         return self.values
 
 
-def paint_portrait(painter, target, *, seconds, attitude, lips, motion):
+def paint_portrait(painter, target, *, seconds, attitude, lips, motion, eye_tint=None):
     """Draw facial layers from the same depth coordinates so they track the head."""
     background = QRadialGradient(target.center(), max(target.width(), target.height()) * .63)
     background.setColorAt(0, QColor('#34464a'))
@@ -170,6 +170,9 @@ def paint_portrait(painter, target, *, seconds, attitude, lips, motion):
             painter.drawEllipse(pupil, radius, radius)
         painter.setBrush(QColor('#fff7e7'))
         painter.drawEllipse(pupil + QPointF(-1.8, -2.1), 1.1, 1.1)
+        if eye_tint and lid>1.8:
+            from call_effects import light_eye
+            light_eye(painter,pupil,6,min(6.,lid),eye_tint)
         painter.restore()
         curve(left, (center - 7, -31 - lid, 31), (center + 7, -31 - lid, 31), right, '#583f38', 1.5)
         curve((side * 14, -47 + brow * .55, 30), (side * 23, -53, 30),

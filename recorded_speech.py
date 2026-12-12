@@ -96,6 +96,7 @@ class RecordedSpeech:
         self.close_path=None
         self.close_image=QImage()
         self.close_frame=None
+        self.display_index=None
         try:
             folder = Path(folder)
             meta = json.loads((folder/'speaking-frames.json').read_text(encoding='utf-8'))
@@ -133,6 +134,7 @@ class RecordedSpeech:
         self.cursor = self.path[tick]
         n = len(self.openness)
         frame = self.cursor if self.cursor < n else 2 * n - 2 - self.cursor
+        self.display_index=frame
         if self.portrait and self.close_path:
             if self.close_frame != frame:
                 # Read just one frame. Keep the additional HD footage off the heap.

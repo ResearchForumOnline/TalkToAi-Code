@@ -9,9 +9,10 @@ import time
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QTextCursor
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QSplitter, QTextBrowser, QVBoxLayout, QWidget, QFileDialog, QInputDialog, QMenu, QToolButton)
 from live_voice import LiveVoice
+from call_agents import AGENTS, agent_key, requested_agent
 from chat_intent import chat_web_query, media_request, neutral_greeting, requests_new_blender_scene
 from chat_web import lookup_chat_web, public_source_url
 from github_connector import clean_run_links, workflow_report, workflow_request
@@ -316,7 +317,7 @@ def _device_demo(state):
     return f'I checked the local clock. It reads {local_time}.' + (f' The device report lists {details}.' if details else '')
 
 
-def reply(state, history, choice, stop, emit, *, native_profile=None, native_ready=False, performance_note='', call_style='natural',
+def reply(state, history, choice, stop, emit, *, native_profile=None, native_ready=False, performance_note='', call_style='natural', call_agent='zero',
           browser_name='auto', search_engine='auto', native_default=QWEN4_MODEL, warm_done=None, github_context=('', '')):
     question=history[-1]['content']
     if stop.is_set():
@@ -329,7 +330,11 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
             question = missed
             body = _ZERO_ADDRESS.sub('', question).strip()
             history = [*history[:-1], dict(history[-1], content=question)]
-    local_result = neutral_greeting(question) or quantum_reply(question) or evidence_reply(question)
+    agent = AGENTS[agent_key(call_agent)]
+    local_result = neutral_greeting(question)
+    if local_result and agent.prompt:
+        local_result = agent.greeting
+    local_result = local_result or quantum_reply(question) or evidence_reply(question)
     if not local_result:
         from run_control import pc_check_request, pc_report
         if pc_check_request(body):
@@ -355,6 +360,8 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
         elapsed = prior_turn.get('first_text_seconds')
         local_result = (f'The first words of my last reply took {elapsed:.1f} seconds. ' if isinstance(elapsed,(int,float)) else '')
         local_result += 'I can keep the next answer short. Auto in the call’s model menu can choose a smaller local model for faster replies.'
+    if local_result == _PERSON_INTRO and agent.prompt:
+        local_result += f' You’ve picked my {agent.name} personality.'
     if local_result is not None:
         emit('message', {'role': 'assistant', 'content': local_result})
         return
@@ -438,6 +445,9 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
     performance = {'num_ctx':8192 if detailed else 4096, 'resident_context':resident.get('context_length'),
                    'show_sources_separately':True, 'show_thinking':False, 'ollama_keep_alive':'5m'}
     prompt = person_prompt() + '\n' + performance_note + '\n' + CALL_STYLES['deep' if detailed else style][1]
+    if agent.prompt:
+        prompt += (f'\nThe caller chose your {agent.name} personality. ' + agent.prompt +
+                   ' Stay Zero. Preserve the actual model identity, available tools and observed results.')
     focus = 'quantum' if resolve_focus('auto', question) == 'quantum' else None
     previous_answers = [m['content'] for m in history[-20:-1] if m.get('role') == 'assistant']
     guard = _EchoGuard(question, emit, previous_answers)
@@ -491,6 +501,7 @@ class PersonPage(QWidget):
         self.part = ''
         self.first_text_seconds = None
         self.live_caption = ''
+        self.turn_agent = 'zero'
         self.code_draft=code_draft
         self.turn_metrics = {}
         self.turn_model_label = None
@@ -546,12 +557,37 @@ class PersonPage(QWidget):
         models.clicked.connect(self.models)
         header.addWidget(models)
         outer.addLayout(header)
+        strip=QHBoxLayout()
+        strip.setSpacing(5)
+        strip.addWidget(QLabel('Agent'))
+        self.agent_group=QButtonGroup(self)
+        self.agent_buttons={}
+        for key,agent in AGENTS.items():
+            button=QPushButton(agent.name)
+            button.setCheckable(True)
+            button.setToolTip(agent.description)
+            button.setAccessibleName(agent.name+' agent')
+            button.setStyleSheet('QPushButton{font-size:12px;font-weight:600;padding:4px 9px;'
+                                 'min-height:16px;border-radius:11px;background:#172735;color:'+agent.tint+';}'
+                                 'QPushButton:checked{color:#111a23;background:'+agent.tint+';}'
+                                 'QPushButton:hover,QPushButton:focus{border:1px solid '+agent.tint+';}')
+            self.agent_group.addButton(button)
+            self.agent_buttons[key]=button
+            strip.addWidget(button)
+            button.clicked.connect(lambda checked=False,k=key:self.set_agent(k))
+        strip.addStretch(1)
+        self.effects=QCheckBox('Effects')
+        self.effects.setToolTip('Match the agent with automatic video effects. Off keeps the original lighting.')
+        self.effects.setChecked(True)
+        strip.addWidget(self.effects)
+        outer.addLayout(strip)
         split = QSplitter(Qt.Horizontal)
         outer.addWidget(split, 1)
         left = QWidget()
         video = QVBoxLayout(left)
         video.setContentsMargins(0,0,9,0)
         self.stage = PersonStage(state,motion=motion)
+        self.agent_buttons['zero'].setChecked(True)
         video.addWidget(self.stage, 1)
         self.caption = QLabel()
         self.caption.setTextFormat(Qt.PlainText)
@@ -654,6 +690,8 @@ class PersonPage(QWidget):
         self.voice.interruptRequested.connect(self.cancel_reply)
         self.voice.warning.connect(self.warn)
         self.load()
+        self.effects.toggled.connect(self.stage.set_effects)
+        self.effects.toggled.connect(self.save)
         self.captions.toggled.connect(self.save)
         self.style_choice.currentIndexChanged.connect(self.save)
         self.choice.currentIndexChanged.connect(self._model_changed)
@@ -661,6 +699,18 @@ class PersonPage(QWidget):
         self.controls.voices.triggered.connect(self.save)
         self.motion.toggled.connect(self.save)
         self.draw_transcript()
+
+    def set_agent(self, key, *, restore=False):
+        key=agent_key(key)
+        self.agent_buttons[key].setChecked(True)
+        self.stage.call_agent=key
+        agent=AGENTS[key]
+        if not restore:
+            if (self.mood.currentData()=='auto' and self.stage.motion and not self.stage.hand_steps
+                    and not self.stop_event and not self.voice.responding):
+                self.stage.expression(agent.mood,brief=True)
+            self.save()
+        self.stage.update()
 
     def _tools_menu(self):
         self.tools_menu.clear()
@@ -797,6 +847,9 @@ class PersonPage(QWidget):
             self.history = [m for m in data['messages'] if isinstance(m,dict) and m.get('role') in ('user','assistant') and isinstance(m.get('content'),str)]
             self.choice.setCurrentIndex(max(0,self.choice.findData(data.get('model','auto'))))
             self.style_choice.setCurrentIndex(max(0,self.style_choice.findData(data.get('call_style','natural'))))
+            self.set_agent(data.get('call_agent'),restore=True)
+            self.effects.setChecked(data.get('effects', True) is not False)
+            self.stage.set_effects(self.effects.isChecked())
             self.controls.headset.setChecked(data.get('headphones') is True)
             self.captions.setChecked(data.get('captions', True) is not False)
             for action in self.controls.voices.actions():
@@ -822,7 +875,7 @@ class PersonPage(QWidget):
                     captions=self.captions.isChecked(),headphones=self.controls.headset.isChecked(),
                     voice=self.voice.output.preference,motion=self.motion.isChecked(),live_gpu=self.stage.live_gpu,
                     original_speech=self.stage.original_speech,procedural=self.stage.procedural,low_power=self.stage.low_power,
-                    close_camera=self.stage.close_camera)
+                    close_camera=self.stage.close_camera,call_agent=self.stage.call_agent,effects=self.effects.isChecked())
         try:
             atomic_write(self.file,json.dumps(data,ensure_ascii=False).encode('utf-8'))
         except OSError as exc:
@@ -959,10 +1012,12 @@ class PersonPage(QWidget):
         from hand_actions import Hands, hand_sequence
         body = _ZERO_ADDRESS.sub('',text).strip(' ,.!?')
         poses = hand_sequence(body, self.last_hands)
+        selected = requested_agent(body)
+        effect = re.fullmatch(r'(?:(?:turn|switch) )?(?:video )?effects (on|off)(?: please)?',body,re.I)
         style = requested_style(text)
         replay = re.fullmatch(r'(?:please )?(?:say that again|repeat (?:that|your last (?:reply|answer)))(?: please)?',body,re.I)
         stop = control_intent(body) == 'stop' or body.lower()=='stop zero'
-        if not (style or replay or stop or poses):
+        if not (style or replay or stop or poses or selected or effect):
             return False
         running = self.stop_event is not None or self.voice.responding or bool(self.stage.hand_steps)
         if self.voice.responding:
@@ -972,7 +1027,13 @@ class PersonPage(QWidget):
         self.live_caption = ''
         if stop or self.stage.hand_steps:
             self.stage.interrupt()
-        if poses:
+        if selected:
+            self.set_agent(selected)
+            answer=AGENTS[selected].greeting
+        elif effect:
+            self.effects.setChecked(effect[1].lower()=='on')
+            answer='Effects on.' if self.effects.isChecked() else 'Effects off.'
+        elif poses:
             if poses == (Hands(),):
                 self.last_hands = None
                 answer = 'Hands down.'
@@ -993,7 +1054,7 @@ class PersonPage(QWidget):
             answer = next((item['content'] for item in reversed(self.history) if item.get('role')=='assistant'
                            and not item.get('interrupted') and item.get('source')!='app'), 'There’s no complete answer to repeat yet.')
         self.history.extend([{'role':'user','content':text,'source':'app'},
-                             {'role':'assistant','content':answer,'source':'app'}])
+                             {'role':'assistant','content':answer,'source':'app','call_agent':self.stage.call_agent}])
         self.save()
         self.draw_transcript()
         if self.voice.active:
@@ -1090,6 +1151,7 @@ class PersonPage(QWidget):
         self.direction = Direction()
         self.part = ''
         self.sources = []
+        call_agent = self.turn_agent = self.stage.call_agent
         self.history.append({'role':'user','content':text})
         self.turn_started = time.monotonic()
         self.turn_metrics = {}
@@ -1118,7 +1180,7 @@ class PersonPage(QWidget):
                 ready = self._native_available(self.native_default if selection == 'auto' else selection)
                 reply(self.state,history,selection,stop,publish,native_profile=self._acquire_native if self.native_profile else None,
                       native_ready=ready,native_default=self.native_default,warm_done=warm_done,performance_note=performance_note,
-                      github_context=github_context,call_style=call_style,**web_settings)
+                      github_context=github_context,call_style=call_style,call_agent=call_agent,**web_settings)
             except Exception as exc:
                 if not stop.is_set():
                     events.event.emit(serial,'error',str(exc) or type(exc).__name__)
@@ -1175,6 +1237,8 @@ class PersonPage(QWidget):
             self.take(*self.direction.feed('',final=True))
             if self.part.strip():
                 entry = {'role':'assistant','content':self.part.strip()}
+                if self.turn_agent!='zero':
+                    entry['call_agent']=self.turn_agent
                 if self.first_text_seconds is not None:
                     entry['first_text_seconds'] = self.first_text_seconds
                     if self.turn_model_label:
@@ -1211,7 +1275,10 @@ class PersonPage(QWidget):
             self.stop_event.set()
         self.stop_event = None
         if self.part.strip():
-            self.history.append({'role':'assistant','content':self.part.strip(),'interrupted':True})
+            entry={'role':'assistant','content':self.part.strip(),'interrupted':True}
+            if self.turn_agent!='zero':
+                entry['call_agent']=self.turn_agent
+            self.history.append(entry)
             self.save()
         self.part = ''
         self.sources = []
@@ -1253,11 +1320,15 @@ class PersonPage(QWidget):
             bar.setValue(bar.maximum() if bottom else pos)
             return
         self._rendered_key, self._rendered_part = history_key, self.part
-        entries = self.history[-80:] + ([{'role':'assistant','content':self.part}] if self.part else [])
+        entries = self.history[-80:] + ([{'role':'assistant','content':self.part,'call_agent':self.turn_agent}] if self.part else [])
         html = []
         for entry in entries:
             mine = entry['role']=='user'
             title, color = ('You','#acdacf') if mine else ('Zero','#e4bb82')
+            key=agent_key(entry.get('call_agent'))
+            if not mine and key!='zero':
+                title += ' · '+AGENTS[key].name
+                color = AGENTS[key].tint
             text = escape(entry['content']).replace('\n','<br>')
             interrupted = ' · interrupted' if entry.get('interrupted') else ''
             html.append(f'<p style="margin-top:12px;color:{color}"><b>{title}</b>{interrupted}</p><p style="color:#edf0ed">{text}</p>')
