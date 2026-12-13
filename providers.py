@@ -13,6 +13,7 @@ from model_library import NATIVE_QWEN_MODELS, QWEN4_MODEL
 
 
 PROVIDER_KEY_HOSTS = {
+    'TALKTOAI_ASTRA_API_KEY': 'api.openai.com',
     'OPENAI_API_KEY': 'api.openai.com',
     'GROQ_API_KEY': 'api.groq.com',
     'OPENROUTER_API_KEY': 'openrouter.ai',
@@ -29,6 +30,13 @@ ANTHROPIC_URL = 'https://api.anthropic.com/v1'
 # The Messages API version the app speaks. Sampling parameters are not sent with it.
 ANTHROPIC_VERSION = '2026-10-21'
 EFFORT_URLS = RESPONSES_URLS | {ANTHROPIC_URL}
+ASTRA_MODEL = 'gpt-6.3-astra'
+OPENAI_MODELS = (ASTRA_MODEL, 'gpt-6.2-sol', 'gpt-6.2-astra')
+
+
+def supports_max(url, model):
+    return url == ANTHROPIC_URL or (url == 'https://api.openai.com/v1' and
+        re.fullmatch(r'gpt-6\.3-astra(?:-\d{4}-\d{2}-\d{2})?', model) is not None)
 API_MODES = ('auto', 'responses', 'chat_completions')
 REASONING_EFFORTS = ('', 'low', 'medium', 'high', 'xhigh', 'max')
 _EFFORT_ORDER = ('low', 'medium', 'high', 'xhigh', 'max')
@@ -77,8 +85,8 @@ class ProviderProfile:
             raise ValueError('Responses and configurable reasoning effort are available for direct OpenAI and xAI endpoints.')
         if self.base_url not in EFFORT_URLS and reasoning_effort:
             raise ValueError('Responses and configurable reasoning effort are available for direct OpenAI and xAI endpoints, and effort for the Claude API.')
-        if reasoning_effort == 'max' and self.base_url != ANTHROPIC_URL:
-            raise ValueError('Max effort is a Claude API setting. Choose Extra high or lower for this provider.')
+        if reasoning_effort == 'max' and not supports_max(self.base_url,self.model):
+            raise ValueError('Max effort is a Claude API setting and is also available on GPT-6.3 Astra. Choose Extra high or lower here.')
         self.api_mode = api_mode
         self.reasoning_effort = reasoning_effort
 
@@ -272,11 +280,11 @@ def validate_cost_policy(profile):
         raise ValueError('Free-only routing requires an OpenRouter free model or your self-hosted endpoint. Other account tiers cannot enforce zero API pricing.')
 
 
-def list_models(profile):
+def list_models(profile, *, check_key=None):
     """Metadata only. No inference, workspace content, or redirect with credentials."""
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self,*args,**kwargs):return None
-    key=api_key(profile)
+    key=api_key(profile) if check_key is None else check_key
     headers={'Authorization':'Bearer '+key} if key else {}
     base = profile.base_url.removesuffix('/chat/completions')
     if base == 'https://api.mistral.ai/openai/v1':
@@ -317,7 +325,7 @@ def request_effort(profile, options=None):
     effort = profile.reasoning_effort or (hint if hint in _EFFORT_ORDER else '')
     if ceiling in _EFFORT_ORDER and (not effort or _EFFORT_ORDER.index(effort) > _EFFORT_ORDER.index(ceiling)):
         effort = ceiling
-    if effort == 'max' and not profile.is_anthropic:
+    if effort == 'max' and not supports_max(profile.base_url,profile.model):
         effort = 'xhigh'
     return effort
 

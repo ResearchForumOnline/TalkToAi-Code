@@ -1,5 +1,6 @@
 """Explicit optional cloud providers; local inference stays the default."""
 import threading
+from providers import ASTRA_MODEL, OPENAI_MODELS, supports_max
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QListWidget,
     QListWidgetItem, QComboBox, QLineEdit, QSpinBox, QCheckBox, QPushButton, QWidget, QScrollArea)
@@ -31,7 +32,7 @@ class ProviderDialog(QDialog):
         for title, value in (('Automatic','auto'),('Responses','responses'),('Chat Completions','chat_completions')):
             self.protocol.addItem(title,value)
         self.effort=QComboBox()
-        for title, value in (('Model default',''),('Low','low'),('Medium','medium'),('High','high'),('Extra high','xhigh'),('Max (Claude API)','max')):
+        for title, value in (('Model default',''),('Low','low'),('Medium','medium'),('High','high'),('Extra high','xhigh'),('Max (Astra 6.3 or Claude)','max')):
             self.effort.addItem(title,value)
         for title,widget in [('Profile name',self.label),('Base URL',self.url),('Model (type a model ID or fetch the list)',self.model),('API key environment variable (optional)',self.env),('API key (never shown again)',self.key),('Output-token limit per model response',self.tokens)]:
             form.addWidget(QLabel(title));form.addWidget(widget)
@@ -45,6 +46,7 @@ class ProviderDialog(QDialog):
         effort_hint.setWordWrap(True);effort_hint.setObjectName('muted');form.addWidget(effort_hint)
         form.addWidget(QLabel('Reasoning effort (model-dependent)'));form.addWidget(self.effort)
         self.url.textChanged.connect(self.refresh_protocol_controls)
+        self.model.currentTextChanged.connect(self.refresh_protocol_controls)
         self.refresh_protocol_controls()
         self.priority=QSpinBox();self.priority.setRange(0,1000);self.priority.setValue(100);form.addWidget(QLabel('Fallback order (lower numbers first)'));form.addWidget(self.priority)
         self.default_api=QCheckBox('Use this API profile by default when I next open the app');form.addWidget(self.default_api)
@@ -72,16 +74,18 @@ class ProviderDialog(QDialog):
         url = self.url.text().strip().rstrip('/')
         self.protocol.setEnabled(not self.probing and url in RESPONSES_URLS)
         self.effort.setEnabled(not self.probing and url in EFFORT_URLS)
+        self.effort.model().item(self.effort.findData('max')).setEnabled(
+            supports_max(url, self.model.currentText().strip()))
 
     def apply_preset(self,index):
         if index==0 or self.probing:return
         self.new_profile()
         if index==1:
             self.label.setText('OpenAI');self.url.setText('https://api.openai.com/v1');self.env.setText('OPENAI_API_KEY')
-            self.model.addItems(['gpt-6.2-sol','gpt-6.2-astra'])
+            self.model.addItems(OPENAI_MODELS)
             self.model.setEditText('gpt-6.2-sol');self.tokens.setValue(16384);self.vision.setChecked(True)
             self.cost_tier.setCurrentText('paid')
-            self.status.setText('GPT-6.2 Sol is the default; GPT-6.2 Astra is in the list. Use your OpenAI API key and fetch models to check access. Automatic mode uses Responses for current GPT and reasoning models. Saving makes no generation request.')
+            self.status.setText('Choose GPT-6.3 Astra for coding, vision and research, or keep GPT-6.2 Sol. Fetch models checks access without generating a reply. Automatic uses the Responses API.')
         elif index==2:
             self.label.setText('Groq');self.url.setText('https://api.groq.com/openai/v1');self.env.setText('GROQ_API_KEY');self.model.setEditText('llama-3.3-70b-versatile')
             self.status.setText('Use your own Groq API key from console.groq.com/keys. The suggested model supports tools; Fetch models refreshes your account’s available IDs. Save, then Use selected API to run Chat and Code tasks here. Saving and fetching models make no generation request.')
@@ -124,7 +128,10 @@ class ProviderDialog(QDialog):
         self.fallback.setChecked(profile.fallback_enabled);self.cost_tier.setCurrentText(profile.cost_tier);self.priority.setValue(profile.priority);self.vision.setChecked(profile.supports_vision)
         self.free_only.setChecked(profile.free_only)
         self.protocol.setCurrentIndex(self.protocol.findData(profile.api_mode));self.effort.setCurrentIndex(self.effort.findData(profile.reasoning_effort))
-        newer=' GPT-6.2 Sol (gpt-6.2-sol) is the current default OpenAI model; change the model above to use it.' if profile.model.startswith('gpt-6.1') else ''
+        if profile.is_openai:
+            self.model.addItems(OPENAI_MODELS)
+            self.model.setEditText(profile.model)
+        newer=' GPT-6.3 Astra is available in the model menu.' if profile.is_openai and profile.model!=ASTRA_MODEL else ''
         self.status.setText('Saved profile. '+vault_status(profile)+'. Keys are not displayed.'+newer)
 
     def profile(self,listing=False):
@@ -201,4 +208,8 @@ class ProviderDialog(QDialog):
         self.probing=False;self.set_form_enabled(True)
         if 'error' in result:self.status.setText(result['error']);return
         previous=self.model.currentText();self.model.clear();self.model.addItems(result['models']);self.model.setEditText(previous)
-        self.status.setText(f"Found {len(result['models'])} models. Choose a model with function-tool support and save the profile.")
+        note = ''
+        if self.url.text().strip().rstrip('/')=='https://api.openai.com/v1':
+            note = (' GPT-6.3 Astra is listed for this key.' if ASTRA_MODEL in result['models']
+                    else ' GPT-6.3 Astra was not listed for this key. Check the OpenAI project or choose a listed model.')
+        self.status.setText(f"Found {len(result['models'])} models."+note+" Choose a model with function-tool support and save the profile.")

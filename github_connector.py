@@ -224,7 +224,9 @@ def _api(endpoint, token='', *, update=None):
         exc.close()
         if update is not None and code in (409, 422):
             raise ValueError('GitHub rejected the README update. Check the latest file revision and branch rules before retrying.') from None
-        if code in (401, 404):
+        if code==401:
+            raise ValueError('GitHub did not accept the sign-in. Open Connections → GitHub to reconnect or use another token.') from None
+        if code==404:
             raise ValueError('GitHub could not open that repository. Check the URL and the connected token’s repository access.') from None
         raise RuntimeError(f'GitHub returned HTTP {code}. Check token access or the API rate limit.') from None
     except (URLError, TimeoutError):
@@ -246,10 +248,13 @@ def _summary(repo):
     }
 
 
-def repositories(token):
+def repositories(token, *, page=None):
     if not token:
         raise ValueError('Open More → GitHub connection and enter a token to list your repositories.')
-    rows = _api('/user/repos?sort=updated&per_page=12&affiliation=owner,collaborator,organization_member', token)
+    if page is not None and (type(page) is not int or not 1<=page<=1000):
+        raise ValueError('Invalid repository page.')
+    paging='per_page=12' if page is None else f'per_page=50&page={page}'
+    rows = _api('/user/repos?sort=updated&'+paging+'&affiliation=owner,collaborator,organization_member', token)
     if not isinstance(rows, list):
         raise ValueError('GitHub did not return a repository list.')
     return [_summary(row) for row in rows if isinstance(row, dict)]

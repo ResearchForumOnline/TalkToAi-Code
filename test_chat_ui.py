@@ -67,6 +67,161 @@ class ChatUITests(unittest.TestCase):
         self.stack.callback(close)
         return window
 
+    def panel(self,tab='github'):
+        from connection_center import ConnectionCenter
+        panel=ConnectionCenter(self.w,studio.STATE,studio.PROVIDERS,tab)
+        self.stack.callback(panel.close)
+        panel.show()
+        self.app.processEvents()
+        return panel
+
+    def test_connections_in_chat_code_and_calls_route_without_inference(self):
+        with patch.object(self.w,'connection_center') as setup:
+            for space,phrase,target in [('chat','Set up Astra',('openai','')),
+                                       ('code','Browse my GitHub repos',('github','browse')),
+                                       ('quantum','Compare IonQ queues for 24 qubits',('ionq','compare:24'))]:
+                self.w.workspace=space
+                self.w.new_task()
+                self.assertFalse(self.w.connections_button.isHidden())
+                self.submit(phrase)
+                setup.assert_called_with(*target)
+                self.assertFalse(self.w.busy)
+            self.w.open_person()
+            page=self.w.person
+            before=list(page.history)
+            with patch.object(page.voice,'end') as end:
+                page.submit('Zero, connect my GitHub')
+                end.assert_called()
+            setup.assert_called_with('github','')
+            self.assertEqual(page.history,before)
+        self.agent.assert_not_called()
+
+    def test_connection_secret_never_enters_chat_draft_or_model(self):
+        value='ghp_'+'exampleNOTaRealToken'*2
+        with patch.object(self.w,'connection_center') as setup:
+            self.w.prompt.setPlainText('my token is '+value)
+            self.w.persist()
+            self.assertNotIn(value,studio.SESSION.read_text(encoding='utf-8'))
+            self.w.send()
+            setup.assert_called_once_with('github','token')
+            self.assertNotIn(value,str(self.w.task))
+            self.assertFalse(self.w.prompt.toPlainText())
+            self.w.open_person()
+            page=self.w.person
+            with patch.object(page,'warn'):
+                page.submit(value)
+            self.assertNotIn(value,str(page.history))
+            self.assertFalse(self.w.busy)
+        self.agent.assert_not_called()
+
+    def test_repository_picker_validates_filters_and_hands_off_only_on_request(self):
+        from PySide6.QtWidgets import QLineEdit
+        panel=self.panel()
+        token='github_pat_'+'a'*28
+        self.assertTrue(all(f.echoMode()==QLineEdit.Password for f in (panel.token,panel.ai_key,panel.ion_key)))
+        panel.token.setText(token)
+        with patch('github_signin.account_name',side_effect=ValueError('Access denied')):
+            panel.use_token()
+            self.wait_for(lambda:panel.pending is None)
+        self.assertFalse(getattr(self.w,'github_token',''))
+        self.assertNotIn(token,panel.status.text())
+        rows=[dict(name='example/demo',language='Python',private=True,url='https://github.com/example/demo')]
+        panel.token.setText(token)
+        with patch('github_signin.account_name',return_value='octocat'), \
+                patch('github_connector.repositories',return_value=rows) as lookup:
+            panel.use_token()
+            self.wait_for(lambda:panel.pending is None)
+            lookup.assert_called_once_with(token,page=1)
+        self.assertEqual(self.w.github_token,token)
+        self.assertEqual(panel.repos.count(),1)
+        self.assertFalse(panel.go.isEnabled())
+        panel.token.setText('different_invalid_test_token')
+        with patch('github_signin.account_name',side_effect=ValueError('Access denied')):
+            panel.use_token()
+            self.wait_for(lambda:panel.pending is None)
+        self.assertEqual(self.w.github_token,token)
+        self.assertEqual(self.w.github_login,'octocat')
+        panel.repos.setCurrentRow(0)
+        panel.search.setText('absent')
+        self.assertFalse(panel.go.isEnabled())
+        panel.search.setText('python')
+        panel.repos.setCurrentRow(0)
+        panel.repo_action.setCurrentIndex(panel.repo_action.findData('failed_workflow'))
+        self.assertIsNone(panel.launch)
+        panel.go.click()
+        self.assertEqual(panel.launch[:3],('repo','failed_workflow',rows[0]['url']))
+        self.assertNotIn(token,studio.SESSION.read_text(encoding='utf-8'))
+        self.agent.assert_not_called()
+
+    def test_stopped_connection_ignores_late_sign_in(self):
+        panel=self.panel()
+        started=threading.Event()
+        stop=threading.Event()
+        def stalled(*args):
+            started.set()
+            stop.wait(2)
+            return 'fake-token','someone'
+        with patch('github_signin.connect',side_effect=stalled):
+            panel.connect_github()
+            self.wait_for(started.is_set)
+            old=panel.pending
+            panel.stop()
+            stop.set()
+            panel._done(old,('late','someone'),None)
+        self.assertTrue(old.is_set())
+        self.assertFalse(getattr(self.w,'github_token',''))
+        self.assertTrue(panel.tabs.isEnabled())
+
+    def test_astra_access_check_is_separate_from_selecting_paid_api(self):
+        import providers
+        panel=self.panel('openai')
+        key='example-key-for-access-only'
+        panel.ai_key.setText(key)
+        panel.effort.setCurrentIndex(panel.effort.findData('max'))
+        before=self.w.route.currentIndex()
+        with patch.object(providers,'_SESSION_KEYS',{}), \
+             patch.object(providers,'list_models',side_effect=[[],[providers.ASTRA_MODEL],[providers.ASTRA_MODEL]]) as models:
+            panel.astra(True)
+            self.wait_for(lambda:panel.pending is None)
+            self.assertIn('did not list',panel.status.text())
+            self.assertFalse(providers._SESSION_KEYS)
+            panel.astra(False)
+            self.wait_for(lambda:panel.pending is None)
+            self.assertEqual(self.w.route.currentIndex(),before)
+            self.assertFalse(providers._SESSION_KEYS)
+            panel.astra(True)
+            self.wait_for(lambda:panel.pending is None)
+            self.assertEqual(models.call_args.kwargs,{'check_key':key})
+            self.assertEqual(self.w.route.currentIndex(),studio.MODEL_ROUTES.index('provider'))
+            chosen=next(p for p in self.w.provider_profiles if p.label==self.w.config['active_provider'])
+            self.assertEqual(chosen.reasoning_effort,'max')
+            self.assertEqual(providers.api_key(chosen),key)
+            self.assertNotIn(key,studio.PROVIDERS.read_text(encoding='utf-8'))
+            self.assertNotIn(key,self.w.config_path.read_text(encoding='utf-8'))
+            self.assertFalse(panel.ai_key.text())
+        self.agent.assert_not_called()
+
+    def test_ionq_project_is_session_only_and_separate_from_public_telemetry(self):
+        panel=self.panel('ionq')
+        key='example-ionq-session-key'
+        uid='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+        panel.ion_key.setText(key)
+        with patch('ionq_telemetry.recent_jobs',return_value=[(uid,'done','qpu.demo','today')]), \
+             patch('ionq_telemetry.job_report',return_value='Shots: 500') as report:
+            panel.jobs()
+            self.wait_for(lambda:panel.pending is None)
+            panel.refresh_job()
+            self.wait_for(lambda:panel.pending is None)
+            report.assert_called_once_with(uid,key)
+        self.assertIn('500',panel.readout.toPlainText())
+        panel.telemetry.setChecked(True)
+        self.assertTrue(self.w.ionq_toggle.isChecked())
+        self.assertNotIn(key,self.w.config_path.read_text(encoding='utf-8'))
+        self.assertNotIn(uid,str(self.w.task))
+        panel.clear_ionq()
+        self.assertFalse(self.w.ionq_key)
+        self.assertFalse(panel.job.count())
+
     def test_identity_in_chat_quantum_and_code_with_missing_folder(self):
         missing = self.root / 'deleted-project'
         for workspace in ('chat', 'quantum', 'code'):

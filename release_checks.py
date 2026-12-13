@@ -246,6 +246,28 @@ def smoke(destination):
         from PySide6.QtWidgets import QApplication
         from zero_avatar import CLIPS, ZeroAvatar
         qt_app = QApplication.instance() or QApplication([])
+        from connection_center import ConnectionCenter, astra_profile
+        from connection_requests import request as connection_request, private_draft
+        from PySide6.QtWidgets import QLineEdit,QWidget
+        from providers import request_effort
+        from ionq_telemetry import _format_backends
+        owner=QWidget()
+        owner.config={}
+        owner.set_ionq_telemetry=lambda checked:None
+        with tempfile.TemporaryDirectory() as sample:
+            panel=ConnectionCenter(owner,Path(sample),Path(sample)/'profiles.json')
+            result['guided_connections']=bool(
+                panel.tabs.count()==4 and panel.repo_action.count()>=9 and
+                all(f.echoMode()==QLineEdit.Password for f in (panel.token,panel.ai_key,panel.ion_key)) and
+                connection_request('connect my github')==('github','signin') and
+                not private_draft('ghp_'+'x'*24))
+            profile=astra_profile('max')
+            result['astra_api']=bool(profile.is_openai and profile.model=='gpt-6.3-astra'
+                and profile.api_mode=='responses' and request_effort(profile)=='max' and not profile.fallback_enabled)
+            sample_qpu=dict(backend='qpu.test',status='available',qubits=32,average_queue_time=60000)
+            result['ionq_compare']='qpu.test · 1.0 min' in _format_backends([sample_qpu],24).splitlines()[1]
+            panel.close()
+            owner.deleteLater()
         avatar = ZeroAvatar()
         avatar.show()
         qt_app.processEvents()
@@ -626,6 +648,8 @@ def smoke(destination):
         result['passed'] = result['passed'] and result.get('zero_portrait',False) and result.get('zero_gloves',False)
         result['passed'] = result['passed'] and result.get('zero_call_effects',False)
         result['passed'] = result['passed'] and result.get('zero_responsive_call',False)
+        result['passed'] = result['passed'] and all(result.get(key) for key in
+            ('guided_connections','astra_api','ionq_compare'))
         if getattr(__import__('sys'),'frozen',False):
             result['passed'] = result['passed'] and result.get('zero_native_audio',False)
         if desktop_worker_check:result['passed']=result['passed'] and result.get('desktop_worker',False)

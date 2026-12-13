@@ -36,7 +36,14 @@ from inkling_runtime import INKLING_CONTEXT, INKLING_MODEL, InklingRuntime, supp
 from qwen4_runtime import EDITIONS, NATIVE_QWEN_MODELS, QWEN4_RESEARCH_MODEL, edition, QWEN4_CONTEXT, QWEN4_LABEL, QWEN4_MODEL, Qwen4Runtime, installed_weights as qwen4_weights
 from ollama_retention import DEFAULT_KEEP_ALIVE, KEEP_ALIVE_CHOICES, local_port, normalize_keep_alive
 from ssh_tools import SSHProfile, SSHSession, load_profiles, save_profiles, validate_alias
-from ssh_login import login_request as ssh_login_request, safe_draft as safe_ssh_draft
+from ssh_login import login_request as ssh_login_request, safe_draft as _ssh_draft
+import connection_requests
+
+
+def safe_ssh_draft(text):
+    return _ssh_draft(connection_requests.private_draft(text))
+
+
 from github_connector import clean_run_links
 from providers import (ProviderProfile, forget_session_api_key, store_api_key,
                        load_profiles as load_provider_profiles, save_profiles as save_provider_profiles)
@@ -446,7 +453,7 @@ class Studio(QMainWindow):
         self.task_list.setContextMenuPolicy(Qt.CustomContextMenu);self.task_list.customContextMenuRequested.connect(self.task_context_menu)
         self.button('⚙  Settings', self.settings, side)
         self.button('About & updates', self.updates_dialog, side)
-        self.connections_button=self.button('⌁  Connections', self.connections_dialog, side)
+        self.connections_button=self.button('⌁  Connections', lambda:self.connection_center(), side)
         self.gmail_button = self.button('Connect Gmail', lambda:self.connect_mail('Gmail'), side)
         self.mail_status_label = QLabel('Mail: checking connections…');self.mail_status_label.setWordWrap(True);self.mail_status_label.setObjectName('muted');side.addWidget(self.mail_status_label)
         more=QPushButton('More  ·  tools && help');more_menu=QMenu(more)
@@ -508,10 +515,11 @@ class Studio(QMainWindow):
         advanced.addSection('IonQ Quantum Cloud')
         advanced.addAction('Show live backend status', lambda: self.start_ionq('/ionq status') if not self.busy else None)
         telemetry = advanced.addAction('Include backend telemetry in Quantum chats')
+        self.ionq_toggle=telemetry
         telemetry.setCheckable(True)
         telemetry.setChecked(self.config.get('ionq_chat_telemetry') is True)
         telemetry.toggled.connect(self.set_ionq_telemetry)
-        advanced.addAction('Connect IonQ job key…', self.ionq_connection)
+        advanced.addAction('Compare IonQ queues & view jobs…', self.ionq_connection)
         advanced.addSection('Circuit simulations')
         for label, draft in (
                 ('Bell check', '/quantum bell | expect 00=1/2 11=1/2'),
@@ -1396,7 +1404,7 @@ class Studio(QMainWindow):
         self.space_label.setText('QUANTUM CHATS' if is_quantum else 'CHATS' if is_chat else 'CODE CONVERSATIONS')
         self.chat_greeting.setText('Quantum Zero' if is_quantum else 'What’s on your mind?')
         self.task_search.setPlaceholderText('Search chats…' if is_chat else 'Search chats & projects…')
-        for widget in (self.access_label,self.connections_button,
+        for widget in (self.access_label,
                        self.gmail_button,self.mail_status_label,self.connection_label,self.health_label,self.reconnect_button,
                        self.workbench_button,self.local_tools_button,self.workspace_button,self.mode,self.step_budget,
                        self.mode_hint,self.performance_label,self.stop):
@@ -1474,7 +1482,7 @@ class Studio(QMainWindow):
                                      native_ready=lambda model=QWEN4_MODEL:bool(installed_weights(self._qwen4_folder(model), model)),
                                      native_default=self.config.get('local_large_model', QWEN4_RESEARCH_MODEL),
                                      native_release=self._release_person_qwen4, create_in_studio=self.create_from_person,
-                                     code_draft=self.code_from_person,
+                                     code_draft=self.code_from_person, connections=self.connection_center,
                                      github_context=lambda:((self.task or {}).get('github_url',''), getattr(self, 'github_token', '')),
                                      web_settings=lambda:dict(browser_name=self.config.get('web_browser', 'auto'),
                                                               search_engine=self.config.get('web_search', 'auto')))
@@ -2259,6 +2267,17 @@ class Studio(QMainWindow):
         from store_update import update_request
         normalized=text.strip().lower().rstrip('.!')
         body = request_body(text)
+        setup=connection_requests.request(text)
+        if setup:
+            if setup==('github','signin'):
+                self.start_github_request(text,'connect','')
+            elif setup==('ionq','status'):
+                self.start_ionq(text)
+            else:
+                self.prompt.clear()
+                self.task['draft']=''
+                self.connection_center(*setup)
+            return True
         mini = re.fullmatch(r'(?:open|launch|show|use) (?:the |your )?mini browser(?: (?:for |at |to )?(https?://\S+))?', body, re.I)
         if mini:
             self.prompt.clear()
@@ -2657,6 +2676,15 @@ class Studio(QMainWindow):
     def send(self,checked=False,*,retry=False):
         if not retry:
             draft = self.prompt.toPlainText()
+            if section:=connection_requests.pasted_secret(draft):
+                self.prompt.clear()
+                if self.task:
+                    self.task['draft']=''
+                    self.persist()
+                self.status.setText('Key removed before sending. Use the private field in Connections.')
+                if not self.busy:
+                    self.connection_center(section,'token' if section=='github' else '')
+                return
             cleaned = clean_run_links(draft)
             if cleaned != draft:
                 draft = cleaned
@@ -3387,9 +3415,10 @@ class Studio(QMainWindow):
             QDesktopServices.openUrl(QUrl(DEVICE_URL))
             return
         if kind == 'github_session':
-            cancel, token = data
+            cancel, token, login = data
             if self.cancel is cancel and not cancel.is_set():
                 self.github_token = token
+                self.github_login = login
             return
         if kind == 'finished' and getattr(self, 'github_signin_dialog', None):
             self.github_signin_dialog.accept()
@@ -4672,16 +4701,14 @@ Use an available local or server model, stop a task, or steer it into a smaller 
             self.refresh_route_labels();self.refresh_connection_label();self.refresh_access_label();self.status.setText('Settings saved')
 
     def set_ionq_telemetry(self, enabled):
+        previous=self.ionq_toggle.blockSignals(True)
+        self.ionq_toggle.setChecked(bool(enabled))
+        self.ionq_toggle.blockSignals(previous)
         self.config['ionq_chat_telemetry'] = bool(enabled)
         self.write_config()
 
     def ionq_connection(self):
-        value, ok = QInputDialog.getText(self, 'IonQ Quantum Cloud',
-            'Public backend status needs no key. For /ionq job <UUID>, enter your own key for this session.',
-            QLineEdit.EchoMode.Password)
-        if ok:
-            self.ionq_key = value.strip()
-            self.status.setText('IonQ job key connected for this session.' if self.ionq_key else 'Session key cleared.')
+        self.connection_center('ionq')
 
     def start_ionq(self, text):
         from ionq_telemetry import backend_report, job_report
@@ -4810,32 +4837,28 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         return True
 
     def github_connection(self):
-        from github_connector import TOKEN
+        self.connection_center('github')
+
+    def connection_center(self,section='github',action=''):
         if self.busy:
-            self.status.setText('Finish or stop the current task before changing the GitHub connection.')
+            self.status.setText('Finish or stop the current task before changing connections.')
             return
-        choice, ok = QInputDialog.getItem(self, 'GitHub connection', 'Connect to github.com',
-                ['Sign in with your browser', 'Enter a fine-grained token', 'Disconnect this session'], 0, False)
-        if not ok:
+        from connection_center import ConnectionCenter
+        dialog=ConnectionCenter(self,STATE,PROVIDERS,section,action)
+        dialog.exec()
+        result=dialog.launch
+        dialog.deleteLater()
+        if not result:
             return
-        if choice.startswith('Disconnect'):
-            self.github_token = ''
-            self.status.setText('GitHub disconnected for this session.')
+        if result[0]=='repo':
+            _,verb,url,title=result
+            self.pages.setCurrentIndex(0)
+            self.start_github_request(f'{title} {url}',verb,url,from_settings=True)
             return
-        if choice.startswith('Sign in'):
-            self.start_github_request('Connect my GitHub', 'connect', '', from_settings=True)
-            return
-        token, ok = QInputDialog.getText(
-            self, 'GitHub connection', 'Enter a GitHub token with access to your chosen repositories. Leave blank to disconnect. This connection lasts until the app closes.',
-            QLineEdit.EchoMode.Password)
-        if not ok:
-            return
-        token = token.strip()
-        if token and not TOKEN.fullmatch(token):
-            self.status.setText('Enter a valid GitHub personal access token.')
-            return
-        self.github_token = token
-        self.status.setText('GitHub token set for this session. Try “List my GitHub repositories”.' if token else 'GitHub token cleared.')
+        callbacks={'providers':self.providers_dialog,'server':lambda:self.server_login({}),
+                   'ssh':self.connections_dialog,'plugins':self.integrations_dialog,
+                   'gmail':lambda:self.connect_mail('Gmail')}
+        callbacks[result[0]]()
 
     def start_github_request(self, text, action, url, *, from_settings=False):
         from github_connector import checkout, project_activity, profile_repository, publish_readme, readme_target, repositories, repository, workflow_report
@@ -4865,10 +4888,10 @@ Use an available local or server model, stop a task, or steer it into a smaller 
                                                 lambda code: emit('github_device', (cancel, code)), credential)
                     if cancel.is_set():
                         return
-                    emit('github_session', (cancel, credential))
+                    emit('github_session', (cancel, credential, login))
                     if action == 'connect':
                         emit('status', 'GitHub connected')
-                        emit('app_reply', f'GitHub connected as **{login}**. Ask “List my GitHub repositories” or send a repository URL.')
+                        emit('app_reply', f'GitHub connected as **{login}**. Ask “Browse my GitHub repos” to choose a project and an action, or send a repository URL.')
                         return
                 if action == 'publish_readme':
                     result = publish_readme(target, project_root, credential, cancel)

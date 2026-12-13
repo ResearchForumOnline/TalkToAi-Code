@@ -4,7 +4,21 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.14.0.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.15.0.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+
+## Connect without editing files
+
+Open **Connections** in Chat, Code or Quantum Zero. Try one of these requests. In AI Person, asking for setup ends the call before opening the private fields.
+
+| Say or type | What happens |
+| --- | --- |
+| “Connect my GitHub” | Reuse an existing sign-in or approve GitHub in the browser. A fine-grained token is optional. |
+| “Browse my GitHub repos” | Filter by name or language, select a repository and choose an action. Use **Load more** to include older repositories. |
+| “Set up GPT-6.3 Astra” | Paste an OpenAI API project key and choose **Check access** to read the model list. **Check & use Astra** switches Studio to the paid Responses API. |
+| “Compare IonQ queues for 24 qubits” | Compare reported waits on available hardware. The app excludes simulators, degraded machines and undersized devices from the recommendation. |
+| “Show my recent IonQ jobs” | Use a session key to check up to eight jobs or enter a job UUID. The viewer keeps the results outside chat history. |
+
+Use private fields for keys. Astra supports Low through Max effort. API use is billed separately by OpenAI. Local models remain available, and setup never adds a paid fallback. Public IonQ telemetry is optional. The viewer sends no prompts or circuits to IonQ.
 
 **Try a quick PC check.** Type “Check my PC and tools” in Chat, Code or Quantum Zero, or ask Zero on a call. The app reads local system information and looks for common programs on PATH. It doesn’t install packages or launch a benchmark.
 
@@ -14,7 +28,7 @@
 
 **Talk to your current Chat or Code project.** Select **Voice mode**, speak and pause. The reply plays aloud and the microphone opens for your next turn. **Interrupt** gives you the floor. With headphones, enable **Interrupt by speaking** in Call options.
 
-**Try AI Person in 9.5.0.** Open **Call tools → Warm up model before calling** to load your choice before switching on the microphone. **Video options → Responsive portrait** adds short listening reactions and speech-timed mouth movements. **Low power** limits animation to about 15 frames per second and pauses live GPU lip sync.
+**Try AI Person.** Open **Call tools → Warm up model before calling** to load your choice before switching on the microphone. **Video options → Responsive portrait** adds short listening reactions and speech-timed mouth movements. **Low power** limits animation to about 15 frames per second and pauses live GPU lip sync.
 
 **Keep a list with Zero.** Say “Make a to-do list with inspect the app, run tests and write release notes.” You can tick a box, say “Mark item two done” or ask “What’s next on my to-do list?” Say “Ask Code to work on my to-do list” to draft the outstanding items. Checking off a step records progress without running commands.
 
@@ -62,9 +76,9 @@ Use **New session in folder…** to work on a different drive. **Memory** shows 
 
 | System | Download | Install and open |
 | --- | --- | --- |
-| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.5.0/TalkToAi-Code-9.5.0-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. |
-| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.5.0/TalkToAi-Code-9.5.0-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
-| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.5.0/TalkToAi-Code-9.5.0-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.5.0/TalkToAi-Code-9.5.0-Linux-x86_64.tar.gz) | Make the AppImage executable and open it, or extract the archive and run `./install.sh` for an applications-menu entry. The binaries require glibc 2.35 or newer. |
+| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.0/TalkToAi-Code-9.6.0-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. |
+| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.0/TalkToAi-Code-9.6.0-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
+| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.0/TalkToAi-Code-9.6.0-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.0/TalkToAi-Code-9.6.0-Linux-x86_64.tar.gz) | Make the AppImage executable and open it, or extract the archive and run `./install.sh` for an applications-menu entry. The binaries require glibc 2.35 or newer. |
 
 For local answers, install [Ollama](https://ollama.com/download) if you do not have it. TalkToAi reuses installed models and can set up Ollama on Windows. Choose **Models → Recommended → Install OpenZero 1.7B** to get started with about 1.1 GB of weights. If Qwen3.6 35B A3B already appears under **Installed Ollama**, select it without downloading again.
 

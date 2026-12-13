@@ -75,6 +75,27 @@ class ApiEffortTests(unittest.TestCase):
         self.assertNotIn('reasoning', high[0])
         self.assertEqual(saved[0]['reasoning'], {'effort': 'medium'})
 
+    def test_astra_max_uses_responses_and_finishes_a_tool_roundtrip(self):
+        from connection_center import astra_profile
+        profile=astra_profile('max')
+        providers.store_api_key(profile,'test-only-key')
+        tool={'type':'function_call','status':'completed','call_id':'call_astra',
+              'name':'list_files','arguments':'{}'}
+        requests,events=self.run_agent(profile,[(200,[completed([tool])]),(200,[completed([text('Done.')])])],
+                                        'Check the files and report back',{'effort':'high'})
+        self.assertEqual(len(requests),2,events)
+        for body in requests:
+            self.assertEqual(body['model'],'gpt-6.3-astra')
+            self.assertEqual(body['reasoning'],{'effort':'max'})
+            self.assertNotIn('temperature',body)
+        self.assertTrue(any(x.get('type')=='function_call_output' and x.get('call_id')=='call_astra'
+                            for x in requests[1]['input']))
+        self.assertEqual(providers.request_effort(profile,{'reasoning_ceiling':'medium'}),'medium')
+        self.assertFalse(profile.fallback_enabled)
+        self.assertTrue(profile.supports_vision)
+        self.assertFalse(providers.supports_max(profile.base_url,'gpt-6.2-astra'))
+        self.assertFalse(providers.supports_max('https://example.org/v1',profile.model))
+
     def test_a_file_write_cut_off_by_the_output_limit_is_finished_as_a_continuable_reply(self):
         page = '<!DOCTYPE html>\n<html>\n<body>\n' + ''.join(f'<p>Row {i}</p>\n' for i in range(30)) + '</body>\n</html>\n'
         whole = json.dumps({'path': 'index.html', 'content': page})

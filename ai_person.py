@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFrame, QHBox
 from PySide6.QtWidgets import QListWidget, QListWidgetItem
 from live_voice import LiveVoice
 import task_checklist
+import connection_requests
 from call_agents import AGENTS, agent_key, requested_agent
 from chat_intent import chat_web_query, media_request, neutral_greeting, requests_new_blender_scene
 from chat_web import lookup_chat_web, public_source_url
@@ -498,7 +499,7 @@ class PersonPage(QWidget):
     setupVideo = Signal()
 
     def __init__(self, state, parent=None, *, motion=True, native_profile=None, native_ready=None, native_release=None,
-                 create_in_studio=None, web_settings=None, native_default=QWEN4_MODEL, github_context=None, code_draft=None):
+                 create_in_studio=None, web_settings=None, native_default=QWEN4_MODEL, github_context=None, code_draft=None, connections=None):
         super().__init__(parent)
         self.state = Path(state)
         self.native_default = native_default if native_default in NATIVE_QWEN_MODELS else QWEN4_RESEARCH_MODEL
@@ -507,6 +508,7 @@ class PersonPage(QWidget):
         self.native_release = native_release
         self.create_in_studio = create_in_studio
         self.web_settings = web_settings or dict
+        self.connections=connections
         self.github_context = github_context or (lambda: ('', ''))
         self.turn_repo = ''
         self.file = self.state/'ai-person'/'conversation.json'
@@ -845,6 +847,8 @@ class PersonPage(QWidget):
         swap = hands.addAction('Switch hands',lambda:self.submit('Switch hands'))
         swap.setEnabled(bool(self.last_hands))
         self.tools_menu.addSeparator()
+        if self.connections:
+            self.tools_menu.addAction('Connections…',lambda:self.submit('Open connections'))
         prepare=self.tools_menu.addAction('Warm up model before calling',self.warm_model)
         prepare.setEnabled(not self.voice.active and not self.stop_event and
                            (not self.preload_done or self.preload_done.is_set()))
@@ -1226,6 +1230,19 @@ class PersonPage(QWidget):
         return True
 
     def submit(self, text):
+        section=connection_requests.pasted_secret(text)
+        setup=(section,'token' if section=='github' else '') if section else connection_requests.request(
+            _ZERO_ADDRESS.sub('',text),call=True)
+        if section or (setup and self.connections):
+            self.leave()
+            self.input.clear()
+            self.retry_text=''
+            self.retry_button.hide()
+            if section:
+                self.warn('Key removed before sending. Use a private field in Connections.')
+            if self.connections:
+                self.connections(*setup)
+            return
         text = clean_run_links(text)
         if self.call_control(text):
             return

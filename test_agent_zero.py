@@ -13,6 +13,65 @@ import routing
 
 
 class AgentZeroTests(unittest.TestCase):
+    def test_setup_requires_clear_intent_and_never_sends_credentials(self):
+        import connection_requests as setup
+        for prompt,expected in [
+            ('Can you connect my GitHub?',('github','signin')),
+            ('Please connect to my GitHub account sir',('github','signin')),
+            ('Go to GitHub and get me a key and set it up',('github','token')),
+            ('How do I get a GitHub token?',('github','token')),
+            ('Browse my GitHub repos',('github','browse')),
+            ('Switch to OpenAI 6.3 Astra',('openai','')),
+            ('set up GPT-6.3 Astra',('openai','')),
+            ('connect IonQ API for Quantum Zero',('ionq','')),
+            ('show my recent IonQ jobs',('ionq','jobs')),
+            ('compare IonQ queues for 24 qubits',('ionq','compare:24')),
+            ('do not connect my GitHub',None),('explain IonQ telemetry',None),
+            ('Review https://github.com/example/demo',None),('Is Astra better than other models?',None)]:
+            self.assertEqual(setup.request(prompt),expected,prompt)
+        self.assertEqual(setup.request('Connect my GitHub',call=True),('github',''))
+        for prefix,kind in [('ghp_','github'),('github_pat_','github'),('sk-proj-','openai'),
+                            ('IONQ_API_KEY=','ionq'),('my IonQ key is ','ionq'),('GitHub token: ','github')]:
+            body=prefix+'ExampleOnly123456789012345'
+            self.assertEqual(setup.pasted_secret(body),kind)
+            self.assertEqual(setup.private_draft(body),'')
+        self.assertEqual(setup.private_draft('connect GitHub with a token'),'connect GitHub with a token')
+
+    def test_ionq_queue_filter_only_ranks_available_non_degraded_hardware(self):
+        base=dict(status='available',qubits=36,average_queue_time=100)
+        rows=[dict(base,backend='simulator'),dict(base,backend='qpu.small',qubits=8),
+              dict(base,backend='qpu.offline',status='unavailable'),
+              dict(base,backend='qpu.unknown',average_queue_time=None),
+              dict(base,backend='qpu.degraded',degraded=True),
+              dict(base,backend='qpu.one',average_queue_time=120000),
+              dict(base,backend='qpu.two',average_queue_time=60000)]
+        with patch.object(ionq,'_get',return_value=rows) as get:
+            result=ionq.backend_report(minimum=24)
+            get.assert_called_once_with('/backends')
+            self.assertIn('qpu.two · 1.0 min',result.splitlines()[1])
+            self.assertNotIn('simulator',result)
+            self.assertNotIn('qpu.small',result)
+            self.assertIn('No available',ionq.backend_report(minimum=100))
+            with self.assertRaises(ValueError):
+                ionq.backend_report(minimum=-1)
+            self.assertEqual(get.call_count,2)
+
+    def test_ionq_recent_jobs_omit_circuits_names_and_untrusted_fields(self):
+        uid='aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+        row=dict(id=uid,name='private job',backend='qpu.one',status='running',
+                 input='secret circuit',shots=500,predicted_wait_time_ms=120000)
+        with patch.object(ionq,'_get',side_effect=[{'jobs':[row,{'id':'../other'}]},row]) as get:
+            jobs=ionq.recent_jobs('privateKey')
+            self.assertEqual(jobs,[(uid,'running','qpu.one','unknown')])
+            get.assert_called_once_with('/jobs?limit=8','privateKey')
+            result=ionq.job_report(uid,'privateKey')
+            self.assertIn('2.0 min',result)
+            self.assertNotIn('private',result)
+            self.assertNotIn('secret',result)
+            with self.assertRaises(ValueError):
+                ionq.job_report('../jobs')
+            self.assertEqual(get.call_count,2)
+
     def test_zero_runs_pc_check_without_starting_a_model_or_installing_anything(self):
         events=[]
         with tempfile.TemporaryDirectory() as root, patch('subprocess.run') as run:
