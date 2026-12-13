@@ -6,7 +6,7 @@ import threading
 from urllib.parse import urlsplit
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QPixmap, QShortcut, QKeySequence, QTextCursor, QTextDocument
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QPlainTextEdit, QPushButton, QSizePolicy, QTabWidget, QVBoxLayout, QWidget)
 
@@ -107,7 +107,27 @@ class MiniBrowser(QDialog):
         self.tabs.addTab(self.view, 'Page')
         self.reader = QPlainTextEdit()
         self.reader.setReadOnly(True)
-        self.tabs.addTab(self.reader,'Reader')
+        reading = QWidget()
+        reader_box = QVBoxLayout(reading)
+        find_row = QHBoxLayout()
+        self.search_text = QLineEdit()
+        self.search_text.setAccessibleName('Find in reader')
+        self.search_text.setPlaceholderText('Find in this page · Ctrl+F')
+        self.search_text.setMaxLength(250)
+        self.search_text.setClearButtonEnabled(True)
+        find_row.addWidget(self.search_text,1)
+        self.match_count = QLabel()
+        find_row.addWidget(self.match_count)
+        button(find_row,'↑',lambda:self.find_text(True),'Previous match')
+        button(find_row,'↓',self.find_text,'Next match')
+        reader_box.addLayout(find_row)
+        reader_box.addWidget(self.reader,1)
+        self.tabs.addTab(reading,'Reader')
+        self.search_text.textChanged.connect(self._start_search)
+        self.search_text.returnPressed.connect(self.find_text)
+        QShortcut(QKeySequence.StandardKey.Find,self,activated=self._focus_reader)
+        QShortcut(QKeySequence('F3'),self,activated=self.find_text)
+        QShortcut(QKeySequence('Shift+F3'),self,activated=lambda:self.find_text(True))
         links_tab = QWidget()
         links_box = QVBoxLayout(links_tab)
         self.find = QLineEdit()
@@ -135,6 +155,7 @@ class MiniBrowser(QDialog):
         self.view.setText('Browse a site in an isolated session.\n\nUse Reader for text and Links to follow a link.\n'
                           'Only the address goes into your draft when you choose Add link.')
         self.reader.clear()
+        self.search_text.clear()
         self.links.clear()
         self.find.clear()
         self.tabs.setTabText(2,'Links')
@@ -195,6 +216,7 @@ class MiniBrowser(QDialog):
         self.show_image()
         text = data.get('page','')
         self.reader.setPlainText(text.split('\n\nVisible page text\n',1)[-1].strip())
+        self.search_text.clear()
         self.links.clear()
         self.find.clear()
         seen = set()
@@ -208,6 +230,33 @@ class MiniBrowser(QDialog):
                 seen.add(address)
         self.tabs.setTabText(2, f'Links ({len(seen)})')
         self.set_busy(False)
+
+    def _focus_reader(self):
+        self.tabs.setCurrentIndex(1)
+        self.search_text.setFocus()
+        self.search_text.selectAll()
+
+    def _start_search(self):
+        self.reader.moveCursor(QTextCursor.Start)
+        self.match_count.clear()
+        if self.search_text.text():
+            self.find_text()
+
+    def find_text(self, backwards=False):
+        self.tabs.setCurrentIndex(1)
+        query=self.search_text.text()
+        if not query:
+            self._focus_reader()
+            return
+        flags=QTextDocument.FindBackward if backwards else QTextDocument.FindFlags()
+        if not self.reader.find(query,flags):
+            self.reader.moveCursor(QTextCursor.End if backwards else QTextCursor.Start)
+            if not self.reader.find(query,flags):
+                self.match_count.setText('No matches')
+                return
+        cursor=self.reader.textCursor()
+        self.match_count.setText(f'Line {cursor.blockNumber()+1}')
+        self.reader.centerCursor()
 
     def filter_links(self, query):
         for i in range(self.links.count()):

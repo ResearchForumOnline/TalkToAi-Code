@@ -18,7 +18,9 @@ def kokoro_reader(model, voice, directory):
     voice = Path(voice)
     styles = np.fromfile(voice, dtype='<f4').reshape(-1, 1, 256)
     options = ort.SessionOptions()
-    options.intra_op_num_threads = max(1, min(2, (os.cpu_count() or 2) // 2))
+    cores = os.cpu_count() or 2
+    options.intra_op_num_threads = (max(1,min(3,cores-1)) if os.getenv('TALKTOAI_CALL_ACTOR')=='1'
+                                    else max(1,min(2,cores//2)))
     options.inter_op_num_threads = 1
     options.add_session_config_entry('session.intra_op.allow_spinning', '0')
     options.add_session_config_entry('session.inter_op.allow_spinning', '0')
@@ -33,7 +35,8 @@ def kokoro_reader(model, voice, directory):
 
 def render(reader, language, output, text):
     import numpy as np
-    samples, rate = reader.create(text, voice='selected', lang=language)
+    speed = 1.06 if os.getenv('TALKTOAI_CALL_ACTOR')=='1' else 1.
+    samples, rate = reader.create(text, voice='selected', lang=language, speed=speed)
     with wave.open(str(output), 'wb') as wav:
         wav.setparams((1, 2, rate, 0, 'NONE', 'not compressed'))
         wav.writeframes((np.clip(samples, -1, 1) * 32767).astype('<i2').tobytes())

@@ -47,6 +47,7 @@ _SURFACE_ACTIONS = {
     'select': 'Choosing an option', 'fill': 'Filling a field', 'press': 'Pressing a key', 'key': 'Pressing a key',
     'activate': 'Activating a window', 'focus': 'Focusing a control', 'set_checked': 'Setting a checkbox',
     'wait_for': 'Checking the expected result', 'wait': 'Waiting for the window', 'scroll': 'Scrolling',
+    'click_and_wait':'Clicking once and checking the result',
     'back': 'Going back', 'forward': 'Going forward', 'reload': 'Reloading the page', 'screenshot': 'Capturing a screenshot',
     'upload_package': 'Uploading the selected package',
 }

@@ -39,7 +39,8 @@ def source_checkout(folder):
         return False
 
 
-_MEDIA = re.compile(r'assets/zero-(?:avatar|video(?:/portrait)?)/[A-Za-z0-9][A-Za-z0-9._-]{0,90}\.(?:mp4|frames)')
+_MEDIA = re.compile(r'assets/zero-(?:avatar|video(?:/portrait)?)/[A-Za-z0-9][A-Za-z0-9._-]{0,90}\.(?:mp4|frames)'
+                    r'|assets/zero-video/reactions/[a-z]{1,32}\.mp4')
 _TEST_MEDIA_BYTES = 96 * 1024 * 1024
 
 

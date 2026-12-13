@@ -16,6 +16,9 @@ from session_store import atomic_write
 
 
 LIBRARY = Path(__file__).resolve().parent/'assets'/'zero-video'
+REACTIONS = LIBRARY/'reactions'
+SHOTS = ('focus', 'glance', 'attentive', 'acknowledge', 'bright', 'reflect',
+         'consider', 'curious', 'angry', 'sad', 'mardy')
 GESTURES = {'idle':'Listening','wave':'Wave','one':'One finger','two':'Two fingers','three':'Three fingers',
             'four':'Four fingers','five':'Five fingers','dance':'Dance','happy':'Happy','sad':'Sad','angry':'Angry',
             'mardy':'Mardy','nod':'Nod','thumbs':'Thumbs up','clap':'Clap','shrug':'Shrug',
@@ -212,12 +215,14 @@ class VideoDeck(QObject):
             self.interrupt()
             self.start()
 
-    def _load(self,stream,key):
-        path=self.camera_path(key)
+    def _load(self,stream,key,shot=None):
+        path=REACTIONS/(shot+'.mp4') if shot else self.camera_path(key)
         stream.key=key
         stream.meta={}
         if path.parent == LIBRARY/'portrait':
             stream.meta={'portrait':True,'size':[1056,792]}
+        if shot:
+            stream.meta={'portrait':True, 'shot':shot}
         if path.parent==LIBRARY:
             try:
                 stream.meta=json.loads(path.with_suffix('.json').read_text())
@@ -226,6 +231,14 @@ class VideoDeck(QObject):
         stream.fresh=False
         stream.player.setSource(QUrl.fromLocalFile(str(path)))
         stream.player.play()
+
+    def react(self,shot):
+        if (not self.enabled or not self.portrait or shot not in SHOTS
+                or self.custom.get('idle') or not (REACTIONS/(shot+'.mp4')).is_file()):
+            return False
+        self._stop_performance()
+        self._load(self.performance,'reaction-'+shot,shot)
+        return True
 
     def start(self):
         self.enabled=True

@@ -7,7 +7,9 @@ from chat_intent import request_body, requests_tool_continuation
 
 
 _NOUN = r'(?:to[\s-]?do(?:\s+list)?|check\s?list|list of (?:things (?:i |we )?(?:need )?)?to[\s-]?do)'
+_ORDINALS = 'one two three four five six seven eight nine ten'.split()
 _ACTION = r'(?:build|create|make|write|implement|update|fix|edit|design|draw|render|inspect|investigate|research|review|compare|test|verify|check|run|open|send|publish|deploy|save|export|download|install|add|remove|clean|document|plan|pack(?:age)?|collect|buy|book|call|email|pick|finish|prepare)'
+_SENTENCE = re.compile(r'[.!?]\s+(?:(?:then|also|after that)[, ]+\s*)?(?='+_ACTION+r'\b)',re.I)
 _SPLIT = re.compile(r'(?:[,;]\s*|\s+)(?:and\s+)?then\s+|;\s*|\n+|'
                     r',?\s+(?:and\s+)(?=' + _ACTION + r'\b)|,\s*(?=' + _ACTION + r'\b)', re.I)
 
@@ -17,7 +19,13 @@ def command(text):
         return None
     body = request_body(text).strip().rstrip(' .!?')
     body = re.sub(r'[ ,]+(?:please|sir)$', '', body, flags=re.I).strip()
+    body = re.sub(r'^(?:can you |could you |please )+', '', body, flags=re.I)
     prefix = r'(?:(?:a|an|the|my|our|current|task|new)\s+)*'
+    add = re.fullmatch(r'add\s+(.+?)\s+to\s+'+prefix+_NOUN,body,re.I)
+    if add:
+        return 'add',add[1].strip()
+    if re.fullmatch(r"(?:what(?:'s| is) next|next item)(?: on| in) "+prefix+_NOUN,body.replace('’',"'"),re.I):
+        return 'next',''
     match = re.fullmatch(r'(?:make|create|write|give|build|draft)(?:\s+me)?\s+' + prefix + _NOUN
                          + r'(?:\s+for\s+(?:this|the current) (?:task|project))?'
                          + r'(?:(?:\s*[:\n]\s*|\s+(?:with|for)\s+)(.+))?', body, re.I | re.S)
@@ -26,6 +34,9 @@ def command(text):
     if re.fullmatch(r'(?:(?:show|display|open|list|read)(?:\s+me)?\s+)?' + prefix + _NOUN
                     + r'(?:\s+(?:for\s+)?(?:this|the current) (?:task|project))?', body, re.I):
         return 'show', ''
+    if re.match(r'(?:mark|set|check off|tick off|uncheck|untick|unmark)\s',body,re.I):
+        body = re.sub(r'\b('+'|'.join(_ORDINALS)+r')\b',
+                      lambda m:str(1+_ORDINALS.index(m[1].lower())),body,flags=re.I)
     match = re.fullmatch(r'(?:mark|set)\s+(?:(?:to[\s-]?do|item|number|step|task)\s+)*#?(\d{1,2})'
                          r'\s+(?:as\s+)?(done|complete[d]?|pending|incomplete|undone|to[\s-]?do)', body, re.I)
     if match:
@@ -36,7 +47,29 @@ def command(text):
     return None
 
 
+def call_command(task, text):
+    """Short spoken references only mean checklist commands with a list in view."""
+    result = command(text)
+    if result or not saved(task):
+        return result
+    body = text.strip(' .?!').casefold().replace('’',"'")
+    if re.fullmatch(r"(?:what(?:'s| is) next|next item)(?: on (?:the|my|our) list)?",body):
+        return 'next',''
+    if re.fullmatch(r'(?:read|show)(?: me)? (?:the|my|our) list',body):
+        return 'show',''
+    words = 'first second third fourth fifth sixth seventh eighth ninth tenth'.split()
+    match = re.fullmatch(r'(mark|check off|tick off|uncheck|untick) (?:the )?('+'|'.join(words)
+                         +r') (?:one|item|task|step)(?: (?:as )?(done|complete|pending|incomplete))?',body)
+    if match and (match[1]!='mark' or match[3]):
+        undo = match[1].startswith('un') or match[3] in ('pending','incomplete')
+        return ('undo' if undo else 'done'), words.index(match[2])+1
+    if body.startswith('add ') and body.endswith(' list'):
+        return command(text.strip(' .?!')[:-4]+'to-do list')
+    return None
+
+
 def _items(text, explicit=False):
+    text = _SENTENCE.sub('; ',text)
     raw = re.split(r'[,\n;]+|\s+and\s+(?=' + _ACTION + r'\b)', text, flags=re.I) if explicit else _SPLIT.split(text)
     items = []
     for item in raw:
@@ -57,6 +90,54 @@ def _bucket(task):
 def saved(task):
     bucket = _bucket(task)
     return bucket.get('manual') or bucket.get('work')
+
+
+def restore_call(project, rows=None):
+    """Restore a list as data only, scoped to this conversation."""
+    task = {'project':str(project), 'messages':[]}
+    if not isinstance(rows,list) or not 1 <= len(rows) <= 10:
+        return task
+    steps = []
+    for row in rows:
+        if (not isinstance(row,dict) or not isinstance(row.get('step'),str)
+                or not 1 <= len(row['step'].strip()) <= 180):
+            return task
+        item = _step(row['step'].strip())
+        if row.get('status')=='completed':
+            item.update(status='completed',basis='user')
+        steps.append(item)
+    _save(task,'manual',{'objective':'My to-do list','steps':steps})
+    return task
+
+
+def call_plan(task, brief):
+    """Recognise a multi-part work request, leaving existing caller lists alone."""
+    if saved(task):
+        return
+    body = request_body(brief)
+    if not re.match(_ACTION+r'\b',body,re.I):
+        return
+    try:
+        entries=_steps(body)
+    except ValueError:
+        return
+    if len(entries)>1 and all(re.match(_ACTION+r'\b',s['step'],re.I) for s in entries):
+        return _save(task,'manual',{'objective':'My to-do list','steps':entries})
+
+
+def call_answer(task,request,history):
+    task['messages']=history
+    try:
+        plan=apply(task,request)
+    except ValueError as exc:
+        return str(exc)
+    rows=plan['steps']
+    if request[0]=='next':
+        return 'Next up, '+rows[0]['step'] if rows else plan['objective']
+    complete=sum(s['status']=='completed' for s in rows)
+    return (f'{complete} of {len(rows)} checked off. ' +
+            ' '.join(f"{n}. {s['step']}"+(' (done)' if s['status']=='completed' else '')+'.'
+                     for n,s in enumerate(rows,1)))
 
 
 def _save(task, slot, plan):
@@ -92,6 +173,8 @@ def _step(text, watch=''):
 
 
 def _steps(text, explicit=False):
+    if explicit:
+        text = re.sub(r'\s+(?:and\s+)?then\s+(?='+_ACTION+r'\b)', '; ', text, flags=re.I)
     titles = _items(text, explicit)
     if len(titles) > 10 or any(len(title) > 180 for title in titles):
         raise ValueError('Use up to ten items, each under 181 characters. Split longer tasks into a second checklist.')
@@ -146,6 +229,14 @@ def selected(task, goal=None):
 
 def apply(task, request, goal=None):
     operation, argument = request
+    if operation=='add':
+        plan = selected(task, goal)
+        entries = [dict(item) for item in plan['steps']] if plan else []
+        names = {item['step'].casefold() for item in entries}
+        entries.extend(step for step in _steps(argument,True) if step['step'].casefold() not in names)
+        if not entries or len(entries)>10:
+            raise ValueError('Keep each list to one to ten items.')
+        return _save(task,'manual',{'objective':'My to-do list','steps':entries})
     if operation == 'create' and argument:
         entries = _steps(argument, explicit=True)
         if not entries:
@@ -154,6 +245,10 @@ def apply(task, request, goal=None):
     plan = (_from_current(task, goal) or selected(task, goal)) if operation == 'create' else selected(task, goal)
     if not plan or not plan['steps']:
         raise ValueError('What would you like to get done? For example, “Make a to-do list: sketch the scene, add lighting, export the model”.')
+    if operation=='next':
+        pending = next((step for step in plan['steps'] if step['status']!='completed'),None)
+        return {'objective':'Next item' if pending else 'Everything on this list is checked off.',
+                'steps':[pending] if pending else []}
     if operation in ('done','undo'):
         if not 1 <= argument <= len(plan['steps']):
             raise ValueError(f'Choose an item from 1 to {len(plan["steps"])}.')

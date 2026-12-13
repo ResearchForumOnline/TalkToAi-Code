@@ -14,6 +14,7 @@ from procedural_person import PortraitMotion, lip_pose, paint_portrait
 from recorded_speech import RecordedSpeech
 from gesture_performance import GesturePlayer
 from call_agents import AGENTS
+from call_motion import Listener, portrait
 from call_effects import eye_colour, filmed_eyes, scene_light
 
 
@@ -44,6 +45,8 @@ class PersonStage(QWidget):
         self.neural.status.connect(self.engineStatus)
         self.motion=motion
         self.call_agent='zero'
+        self.responsive=True
+        self.listener=Listener()
         self.effects=True
         self.hand_steps=()
         self.gestures=GesturePlayer()
@@ -80,11 +83,30 @@ class PersonStage(QWidget):
         self._frame_dirty=True
 
     def _tick(self):
+        if self.phase=='listening' and self.listener.onset is not None:
+            shot=self.listener.sample(time.monotonic(),self.call_agent)
+            if shot and self._can_react() and not self.deck.performance.key:
+                self.deck.react(shot)
         # Video and lip sync share one presentation clock. Idle video only
         # repaints when a new decoded frame is ready.
         if self._frame_dirty or self.procedural or self.phase=='speaking' or self.hand_steps:
             self._frame_dirty=False
             self.update()
+
+    def _can_react(self):
+        return (self.responsive and self.isVisible() and self.motion and not self.procedural
+                and self.deck.portrait and not self.priority and not self.hand_steps)
+
+    def listen_cue(self):
+        if self.phase=='listening' and self._can_react():
+            self.listener.start(time.monotonic())
+
+    def set_responsive(self,enabled):
+        self.responsive=self.film.articulate=bool(enabled)
+        self.listener.reset()
+        if not enabled and self.deck.performance.meta.get('shot') and self.deck.performance.key:
+            self.interrupt()
+        self.update()
 
     def input_level(self, rms):
         # Only keep twelve display amplitudes. Capture and VAD keep their own clock.
@@ -131,6 +153,8 @@ class PersonStage(QWidget):
 
     def hideEvent(self,event):
         self.hand_steps=()
+        self.listener.reset()
+        self.film.clear_queue()
         self.timer.stop()
         self.thinking.stop()
         self.reaction.stop()
@@ -142,6 +166,8 @@ class PersonStage(QWidget):
         self.motion=enabled
         if not enabled:
             self.hand_steps=()
+            self.listener.reset()
+            self.film.clear_queue()
             self.neural.close()
         self._clock()
         if enabled:
@@ -231,13 +257,20 @@ class PersonStage(QWidget):
             self.deck.idle.player.pause()
         elif role=='idle':
             self.deck.interrupt()
+        elif (role=='thinking' and self._can_react() and 'thinking' not in self.deck.custom
+                and not self.deck.performance.key and self.deck.react('reflect')):
+            return
         elif self.deck.performance.key!=role and self.deck.available(role):
             self.deck.perform([role])
             self.deck.performance.player.setLoops(QMediaPlayer.Infinite)
 
     def _after_action(self):
         self.priority=False
-        self._automatic('speaking' if self.phase=='speaking' else 'thinking' if self.phase=='thinking' else 'idle')
+        self.reaction.stop()
+        if self.phase=='speaking':
+            self._automatic('speaking')
+        elif self.phase=='thinking' and not self._can_react():
+            self._automatic('thinking')
 
     def show_hands(self,steps):
         self.interrupt()
@@ -247,6 +280,7 @@ class PersonStage(QWidget):
 
     def interrupt(self):
         self.hand_steps=()
+        self.listener.reset()
         self.thinking.stop()
         self.priority=False
         self.reaction.stop()
@@ -265,6 +299,13 @@ class PersonStage(QWidget):
                 self.reaction.start(2400)
             self.update()
         elif name!='neutral':
+            shot={'smile':'bright','smirk':'consider','sympathetic':'attentive',
+                  'happy':'bright','curious':'curious'}.get(name,name)
+            if (brief and self._can_react() and MOOD_CLIPS.get(name,name) not in self.deck.custom
+                    and self.deck.react(shot)):
+                self.priority=True
+                self.reaction.start(2300)
+                return
             self.perform([MOOD_CLIPS.get(name,name)],brief=brief)
         else:
             self.interrupt()
@@ -273,13 +314,17 @@ class PersonStage(QWidget):
         old,self.phase,self.label=self.phase,phase,label
         if old!=phase:
             self.input_levels=[0.]*12
+            self.listener.reset()
         if phase=='thinking' and old!='thinking':
             self.thinking.start(1100)
         elif phase=='speaking':
             self.thinking.stop()
+            if self.reaction.isActive() and self.responsive:
+                self.priority=False
+                self.reaction.stop()
         elif phase in ('listening','ready','muted','typed','idle','waiting_audio','transcribing'):
             self.thinking.stop()
-            if not self.priority and (self.deck.performance.key or old=='speaking'):
+            if old!=phase and not self.priority and (self.deck.performance.key or old=='speaking'):
                 self._automatic('idle')
         self.update()
 
@@ -418,6 +463,15 @@ class PersonStage(QWidget):
                   and not self.priority and self.deck.path('speaking')==LIBRARY/'speaking.mp4')
         picture = self.film.picture(now) if filmed else QImage()
         meta=self.deck.current.meta
+        if (self.responsive and not self.deck.custom.get('idle') and
+                (not self.motion or (self.deck.current.image.isNull() and picture.isNull()))):
+            still=portrait(self.call_agent)
+            if not still.isNull():
+                factor=min(h/still.height(),w/(still.width()*.68))
+                sw,sh=still.width()*factor,still.height()*factor
+                where=QRectF((w-sw)/2,(h-sh)/2,sw,sh)
+                p.drawImage(where,still)
+                return where.intersected(QRectF(self.rect()))
         image=self.deck.current.image if picture.isNull() else picture
         close = (meta.get('portrait') if picture.isNull() else self.film.portrait and picture.width()==1056)
         sw,sh=(image.width(),image.height()) if not image.isNull() else (960,540)
@@ -448,6 +502,9 @@ class PersonStage(QWidget):
             elif stream.fresh and (meta.get('portrait') or meta.get('frames')):
                 key=stream.key
                 index=round(stream.msec*.025)
+                if meta.get('shot'):
+                    key='reaction/'+meta['shot']
+                    close=False
             else:
                 key,index='',None
             if key:

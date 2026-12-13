@@ -2,7 +2,19 @@ import tempfile
 import unittest
 from pathlib import Path
 import time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+import json
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from PySide6.QtCore import Qt
+import ai_person
+from call_motion import Listener, portrait, AGENTS, LIBRARY
+from computer_tools import _observed_action
+from live_voice import LiveVoice, Phrases
+from mini_browser import MiniBrowser
+from person_audio import SpeechTrack
+from recorded_speech import RecordedSpeech, articulation
+import task_checklist as todo
 
 
 from gesture_performance import FIRST, LAST, _decode, render, sample, Sample
@@ -956,6 +968,149 @@ class PerformanceTests(unittest.TestCase):
                 model.assert_not_called()
             finally:
                 page.close()
+
+
+class ResponsiveCallTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_reactions_are_single_and_debounced(self):
+        listener = Listener()
+        listener.start(0)
+        listener.start(.2)
+        self.assertIsNone(listener.sample(.25, 'zero'))
+        self.assertEqual(listener.sample(.43, 'zero'), 'focus')
+        self.assertIsNone(listener.sample(10, 'zero'))
+        listener.start(2)
+        self.assertIsNone(listener.sample(3,'zero'))
+        listener.start(6)
+        listener.reset()
+        self.assertIsNone(listener.sample(7,'zero'))
+
+    def test_performance_library_is_complete(self):
+        root = LIBRARY/'reactions'
+        shots = json.loads((root/'eyes.json').read_bytes())
+        self.assertEqual(set(shots), {p.stem for p in root.glob('*.mp4')})
+        for agent in AGENTS:
+            self.assertGreater(portrait(agent).width(), 100)
+            listener = Listener()
+            for t in (0,6,12):
+                listener.start(t)
+                self.assertTrue(shots[listener.sample(t+1,agent)])
+
+    def test_photographic_speech_is_forward_and_recovers_if_ticks_skip(self):
+        film = RecordedSpeech(LIBRARY.parent/'zero-avatar')
+        self.assertEqual(len(film.camera.positions),len(film.openness))
+        film.portrait = True
+        track = SpeechTrack((('wide',.9),('rest',0.),('round',.9),('teeth',.8))*18,.04)
+        self.assertEqual(articulation(track)[1:4], bytes([0,4,5]))
+        film.playback(track,0)
+        for tick in [0,1,2,3,12,24,37]:
+            self.assertLessEqual(len(film.ahead),3)
+            for future in film.ahead.values():
+                future.result(timeout=5)
+            image = film.picture(tick/25 + .0001)
+            self.assertEqual(image.width(),1056)
+            if tick:
+                self.assertGreater(film.display_index,previous)
+            previous = film.display_index
+        film.playback(None,2)
+        self.assertFalse(film.ahead)
+        self.assertTrue(film.picture(3).isNull())
+
+    def test_heard_noise_does_not_supersede_a_question(self):
+        voice = Mock(headphones=True,responding=True,overlap=False)
+        voice.output.persona = True
+        voice._playback_nearby.return_value = False
+        with patch('live_voice.QTimer') as timer:
+            LiveVoice._heard(voice,'Mm.')
+            timer.singleShot.assert_called_once()
+        voice.interrupt.assert_not_called()
+        history = [{'role':'user','content':'Good morning'},
+                   {'role':'user','content':'Mm.', 'superseded':True},
+                   {'role':'assistant','content':'Timed out', 'failed':True}]
+        self.assertEqual(ai_person._call_context(history),history[:1])
+
+    def test_first_audio_starts_before_end_of_long_sentence(self):
+        phrases = Phrases(quick_start=True)
+        text = 'The quickest way to get started is to test a short message with the microphone.'
+        chunks = phrases.feed(text)
+        self.assertTrue(chunks)
+        self.assertEqual(' '.join(chunks+phrases.feed('',final=True)),text)
+
+    def test_manual_edit_save_and_handoff_only_outstanding_work(self):
+        with TemporaryDirectory() as root:
+            draft = Mock(return_value='Draft ready')
+            page = ai_person.PersonPage(root,motion=False,code_draft=draft)
+            try:
+                page.submit('Make a to-do list: inspect the app, run tests and publish the update')
+                self.assertEqual(page.items.count(),3)
+                page.submit('Mark item two done')
+                self.assertEqual(page.items.item(1).checkState(),Qt.Checked)
+                page.items.item(0).setCheckState(Qt.Checked)
+                page.submit('Add write notes to my to-do list')
+                page.submit('What is next on my to-do list?')
+                self.assertIn('publish the update',page.history[-1]['content'])
+                self.assertEqual(page.items.count(),4)
+                page.load()
+                self.assertEqual(page.items.item(0).checkState(),Qt.Checked)
+                self.assertEqual(page.items.item(1).checkState(),Qt.Checked)
+                draft.assert_not_called()
+                page.submit('Ask Code to work on my to-do list')
+                draft.assert_called_once()
+                brief = draft.call_args.args[0]
+                self.assertNotIn('run tests',brief)
+                self.assertIn('write notes',brief)
+                page.new_chat()
+                self.assertFalse(page.items.count())
+            finally:
+                page.close()
+
+    def test_action_lists_do_not_overwrite_existing_work(self):
+        task = todo.restore_call('.')
+        self.assertIsNone(todo.call_command(task,"What's next?"))
+        self.assertFalse(todo.call_plan(task,'How are you?'))
+        plan = todo.call_plan(task,'Inspect the files. Then run tests. Also write notes.')
+        self.assertEqual(len(plan['steps']),3)
+        self.assertEqual(todo.call_command(task,'Mark the first one done'),('done',1))
+        self.assertEqual(todo.call_command(task,'Untick the second item'),('undo',2))
+        self.assertEqual(todo.call_command(task,"What's next?"),('next',''))
+        self.assertEqual(todo.call_command(task,'Add tea to my list'),('add','tea'))
+        self.assertIsNone(todo.call_command(task,'Show the first finger'))
+        self.assertFalse(todo.call_plan(task,'Inspect X then check Y'))
+        self.assertIs(todo.saved(task),plan)
+        restored = todo.restore_call('.', [{'step':'test', 'status':'running','watch':'command'}])
+        self.assertEqual(todo.saved(restored)['steps'][0],{'step':'test','status':'pending','watch':''})
+
+    def test_browser_find_wraps_in_both_directions_and_clears(self):
+        window = MiniBrowser(None,Path('.'),None)
+        try:
+            window.reader.setPlainText('A page\nword\nA page')
+            window.search_text.setText('page')
+            self.assertEqual(window.match_count.text(),'Line 1')
+            window.find_text(True)
+            self.assertEqual(window.match_count.text(),'Line 3')
+            window.find_text()
+            self.assertEqual(window.match_count.text(),'Line 1')
+            window.search_text.setText('absent')
+            self.assertEqual(window.match_count.text(),'No matches')
+            window.reset_view()
+            self.assertFalse(window.search_text.text())
+        finally:
+            window.close()
+
+    def test_known_or_unobservable_result_never_repeats_desktop_input(self):
+        engine = Mock(window_handle=71,controls={'c1':SimpleNamespace(name='Finished')})
+        with self.assertRaises(ValueError):
+            _observed_action(engine,'click_and_wait','c2','finished')
+        engine.execute.assert_not_called()
+        engine.execute.side_effect = ['ok',RuntimeError('Window changed')]
+        result = json.loads(_observed_action(engine,'click_and_wait','c2','Ready'))
+        self.assertTrue(result['input_delivered'])
+        self.assertFalse(result['observed'])
+        self.assertIn('Do not repeat',result['next'])
+        self.assertEqual([call.args[0] for call in engine.execute.call_args_list],['click','wait_for'])
 
 
 if __name__ == '__main__':

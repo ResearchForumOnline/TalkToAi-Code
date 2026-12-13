@@ -427,6 +427,24 @@ class ComputerTools:
 
 
 def _observed_action(engine, action, target, value):
+    if action=='click_and_wait':
+        expected=str(value or '').strip()
+        if not 1<=len(expected)<=250:
+            raise ValueError('Provide the expected visible control text before clicking.')
+        if any(c.name.casefold()==expected.casefold() for c in engine.controls.values()):
+            raise ValueError('The expected result was already visible. No click sent. Choose a distinct result.')
+        handle=str(engine.window_handle)
+        engine.execute('click',target,'')
+        report={'input_delivered':True,'observed':False,'expected':expected,'handle':handle}
+        try:
+            report.update(json.loads(engine.execute('wait_for',handle,expected)))
+        except InterruptedError:
+            raise
+        except (ValueError,RuntimeError,OSError) as exc:
+            report['observation_error']=str(exc)[:240]
+        if not report['observed']:
+            report['next']='Click already sent. Inspect the window or list windows for a new dialog. Do not repeat the click.'
+        return json.dumps(report)
     # Match the same UI Automation element across snapshots, never a similar name.
     identity = engine._control_for_target(target).runtime_id if action == 'fill' else None
     result = engine.execute(action, target, value)

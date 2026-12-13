@@ -53,11 +53,22 @@ def light_eye(p,center,radius,opening,hue,strength=1.):
     p.restore()
 
 
+@lru_cache(maxsize=1)
+def _reaction_eyes():
+    try:
+        from person_video import REACTIONS
+        rows=json.loads((REACTIONS/'eyes.json').read_bytes())
+        return rows if isinstance(rows,dict) else {}
+    except (OSError,ValueError):
+        return {}
+
+
 def filmed_eyes(p,key,index,agent):
     hue=eye_colour(agent)
     if not hue:
         return
-    rows=_tracks().get(key,())
+    rows=(_reaction_eyes().get(key.split('/',1)[1],()) if key.startswith('reaction/')
+          else _tracks().get(key,()))
     if not isinstance(index,int) or not 0<=index<len(rows) or not rows[index]:
         return
     # Fade into a blink. Missing positions never inherit the previous frame.

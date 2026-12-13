@@ -115,7 +115,8 @@ class TurnMicrophone(_Microphone):
     def __init__(self, parent):
         super().__init__(parent)
         from person_audio import TurnGate
-        self.gate = TurnGate(self.format.sampleRate(), self.format.channelCount(), self.format.sampleFormat().name)
+        self.gate = TurnGate(self.format.sampleRate(), self.format.channelCount(), self.format.sampleFormat().name,
+                             pause=parent.turn_pause)
         self.samples = self.gate.samples
         self.sent = 0
 
@@ -232,6 +233,7 @@ class VoiceController(QObject):
         self.phase = 'idle'
         self.hands_free = False
         self.refine_calls = False
+        self.turn_pause = .72
         self.stream_fallback = ''
         self.stream = self.pending_stream = None
         self.sequence = 0

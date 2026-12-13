@@ -284,6 +284,14 @@ def smoke(destination):
         spoken = video_stage.film.picture(.16)
         result['zero_portrait'] = all((image.width(),image.height())==(1056,792)
                                       for image in (frame,spoken))
+        from call_motion import AGENTS, portrait as agent_portrait
+        from person_video import SHOTS, REACTIONS
+        tracks = json.loads((REACTIONS/'eyes.json').read_bytes())
+        result['zero_responsive_call'] = bool(
+            video_stage.film.poses and len(video_stage.film.camera.positions) == 250
+            and set(SHOTS) == set(tracks)
+            and all(tracks[s] and (REACTIONS/(s+'.mp4')).is_file() for s in SHOTS)
+            and all(not agent_portrait(key).isNull() for key in AGENTS))
         video_stage.film.playback(None,.48)
         poses = hand_sequence('Show four fingers on your left hand and two on your right')
         video_stage.call_agent='angry'
@@ -617,6 +625,7 @@ def smoke(destination):
         result['passed'] = result['passed'] and result.get('zero_performance_video',False)
         result['passed'] = result['passed'] and result.get('zero_portrait',False) and result.get('zero_gloves',False)
         result['passed'] = result['passed'] and result.get('zero_call_effects',False)
+        result['passed'] = result['passed'] and result.get('zero_responsive_call',False)
         if getattr(__import__('sys'),'frozen',False):
             result['passed'] = result['passed'] and result.get('zero_native_audio',False)
         if desktop_worker_check:result['passed']=result['passed'] and result.get('desktop_worker',False)

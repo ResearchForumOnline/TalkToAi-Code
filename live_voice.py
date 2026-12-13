@@ -20,7 +20,7 @@ class Phrases:
     """Wait for sentence/clause boundaries across arbitrary token splits."""
     def __init__(self, *, quick_start=False):
         self.text = ''
-        self.quick_start = quick_start
+        self.quick_start = self.call = quick_start
 
     def feed(self, part, *, final=False):
         self.text += part
@@ -29,7 +29,7 @@ class Phrases:
             split = None
             for match in re.finditer(r'[.!?]+[”"’)]*(?=\s)|\n+|[,;:—](?=\s)', self.text):
                 prefix = self.text[:match.end()]
-                if match.group()[0] in ',;:—' and len(prefix) < (48 if self.quick_start else 86):
+                if match.group()[0] in ',;:—' and len(prefix) < (22 if self.quick_start else 38 if self.call else 86):
                     continue
                 # Render a short greeting with its next clause so it cannot end
                 # while the voice is still synthesizing the rest of the sentence.
@@ -39,7 +39,15 @@ class Phrases:
                     continue
                 split = match.end()
                 break
-            limit = 125 if self.quick_start else 190
+            # Let a complete opening thought speak while the model finishes
+            # the sentence. Wait for context after a conjunction, never split
+            # punctuation inside a number, URL or abbreviation.
+            if split is None and self.call and len(self.text) >= 31:
+                offset = 22 if self.quick_start else 38
+                clause = re.search(r'\s+(?=(?:but|so|because|which|while|and|although|unless|where|with)\s)',self.text[offset:],re.I)
+                if clause:
+                    split = offset + clause.start()
+            limit = 48 if self.quick_start else 82 if self.call else 190
             if split is None and len(self.text) > limit:
                 split = self.text.rfind(' ', limit // 2, limit - 5)
                 if split < 0:
@@ -124,6 +132,7 @@ class Renderer(threading.Thread):
         self.cancel = threading.Event()
         self.lock = threading.Lock()
         self.process = None
+        self.discard_through = 0
 
     def close(self):
         self.cancel.set()
@@ -162,7 +171,8 @@ class Renderer(threading.Thread):
                 try:
                     process = None
                     if self.backend == 'kokoro':
-                        process = self.spawn([*self.argv, scratch])
+                        process = self.spawn([*self.argv, scratch],
+                            dict(os.environ,TALKTOAI_CALL_ACTOR=str(int(self.owner.persona))))
                     elif self.backend == 'sapi':
                         process = self.spawn(self.argv,dict(os.environ,TALKTOAI_CALL_AUDIO=scratch,TALKTOAI_CALL_ACTOR=str(int(self.owner.persona))))
                     if process and not self.read(process).get('ready'):
@@ -172,6 +182,8 @@ class Renderer(threading.Thread):
                         if job is None:
                             break
                         identifier, text = job
+                        if identifier <= self.discard_through:
+                            continue
                         file = Path(scratch) / f'{identifier}.wav'
                         if process is not None:
                             process.stdin.write((json.dumps({'id':identifier,'text':text})+'\n').encode())
@@ -184,6 +196,9 @@ class Renderer(threading.Thread):
                             one.communicate(text.encode('utf-8'))
                             if one.returncode:
                                 raise OSError('Piper could not render this phrase.')
+                        if identifier <= self.discard_through:
+                            file.unlink(missing_ok=True)
+                            continue
                         track = SpeechTrack.from_wav(file, text)
                         if self.owner.persona and not self.cancel.is_set():
                             from recorded_speech import prepare_film_track
@@ -368,7 +383,11 @@ class SpeechOutput(QObject):
         self.drained.emit()
 
     def stop(self, *, close=False):
-        discard_runner = close or bool(self.waiting) or self.preference != self.warm_preference
+        discard_runner = close or self.preference != self.warm_preference
+        if self.runner and not discard_runner:
+            # Retire old phrase IDs without tearing down a warm neural voice.
+            # A currently rendering phrase can finish but can never be played.
+            self.runner.discard_through = self.serial
         self.sync_timer.stop()
         self.deadline.stop()
         self.input_done = False
@@ -532,6 +551,12 @@ class LiveVoice(QObject):
         if not text.strip() or re.fullmatch(r'(?:\s*(?:\[[^\]\n]*\]|\([^()\n]*\)|[♪♫….,!?*-]))+\s*', text):
             QTimer.singleShot(0, self.listen)
             return
+        if (self.output.persona and self.responding
+                and re.fullmatch(r'\s*(?:m{2,}|u+m+|u+h+|h+m+|mm[- ]?hmm+)[\s.,!…]*',text,re.I)):
+            # A thinking noise while loading used to cancel the caller's
+            # question and send a new request containing only "Mm."
+            QTimer.singleShot(0,self.listen)
+            return
         if near_output:
             if re.search(r'\bstop zero\b',text,re.I) and self.responding:
                 self._stop_cue(self.capture.sequence)
@@ -627,7 +652,13 @@ class LiveVoice(QObject):
             self.interruptRequested.emit()
         if not keep_mic:
             self.capture.stop('')
-            self.listen()
+            self.speech_played = self.overlap = False
+            if self.muted:
+                self.set_phase('muted','Microphone muted')
+            elif self.mic_available:
+                self.listen()
+            else:
+                self.set_phase('typed','Type to talk · microphone unavailable')
 
     def end(self):
         self.phrase_gap.stop()

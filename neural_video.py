@@ -128,7 +128,9 @@ class NeuralVideo(QObject):
         if not self.ready or not job or job['count']>=4 or job['finished']:
             return True
         now=time.monotonic()
-        return now-job.setdefault('playback_wait',now)>=1.5
+        # Speech is the master clock. Late GPU frames can join a playing
+        # phrase. Until they arrive the local mouth bank covers the sound.
+        return now-job.setdefault('playback_wait',now)>=.18
 
     def mouth(self):
         job=self.jobs.get(self.current)

@@ -56,12 +56,13 @@ class SelfImprovementTests(unittest.TestCase):
         untracked = self.root/'assets/zero-video/untracked.mp4'
         untracked.parent.mkdir(parents=True)
         untracked.write_bytes(b'sensitive content')
-        tree = row(portrait)+row(frames)+row('assets/zero-video/private/note.mp4')+row('secrets.mp4')
+        reaction = 'assets/zero-video/reactions/focus.mp4'
+        tree = row(portrait)+row(frames)+row(reaction)+row('assets/zero-video/private/note.mp4')+row('secrets.mp4')
         with patch.object(improvement.subprocess,'run',side_effect=[
-                SimpleNamespace(stdout=data) for data in (tree,b'clip',b'film')]) as git:
+                SimpleNamespace(stdout=data) for data in (tree,b'clip',b'film',b'take')]) as git:
             media = improvement.test_media(self.root)
-            self.assertEqual(media,{portrait:b'clip',frames:b'film'})
-            self.assertEqual(git.call_count,3)
+            self.assertEqual(media,{portrait:b'clip',frames:b'film',reaction:b'take'})
+            self.assertEqual(git.call_count,4)
         for invalid in (row(frames,mode='120000'),row(frames,size=50*1024*1024)):
             with patch.object(improvement.subprocess,'run',return_value=SimpleNamespace(stdout=invalid)) as git:
                 with self.assertRaises(ValueError):

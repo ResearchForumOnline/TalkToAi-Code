@@ -37,6 +37,7 @@ class Fixture(BaseHTTPRequestHandler):
 <label>Player name <input oninput="document.querySelector('#status').textContent=this.value"
   onkeydown="if(event.key === 'Enter') document.querySelector('#status').textContent='Name confirmed'"></label>
 <label>Private field <input type="password"></label>
+<label>Reverting field <input oninput="this.value='reverted'"></label>
 <button aria-label="Duplicate" onclick="document.querySelector('#status').textContent='Selected first duplicate'">A</button>
 <button aria-label="Duplicate" onclick="document.querySelector('#status').textContent='Selected second duplicate'">B</button>
 <a target="_blank" href="/report">Open report</a>
@@ -119,6 +120,22 @@ class BrowserWorkflowTests(unittest.TestCase):
             self.assertEqual(report['changed'],changed)
         self.assertEqual(self.tools.page.evaluate('window.events'),2)
         self.assertFalse(json.loads(self.tools.execute('set_checked','Revert','on'))['observed'])
+
+    def test_click_and_wait_observes_one_delayed_result(self):
+        done=json.loads(self.tools.execute('click_and_wait','Save asynchronously','Delayed save verified'))
+        self.assertTrue(done['input_delivered'])
+        self.assertTrue(done['observed'])
+        with self.assertRaisesRegex(ValueError,'already visible'):
+            self.tools.execute('click_and_wait','Save asynchronously','Delayed save verified')
+        with self.assertRaisesRegex(ValueError,'exact expected'):
+            self.tools.execute('click_and_wait','Save project','')
+
+    def test_input_compares_actual_field_and_option_values(self):
+        self.assertTrue(json.loads(self.tools.execute('fill','Player name','Sample'))['text_verified'])
+        receipt=json.loads(self.tools.execute('fill','Reverting field','Uncommitted'))
+        self.assertFalse(receipt['text_verified'])
+        self.assertFalse(receipt['observed'])
+        self.assertTrue(json.loads(self.tools.execute('select','Quality','Balanced'))['selection_verified'])
 
     def test_select_targeted_key_and_wait_for_observable_result(self):
         observation = json.loads(self.tools.execute('select', 'Quality', 'Balanced'))
@@ -296,6 +313,13 @@ class BrowserWorkflowTests(unittest.TestCase):
         self.assertEqual(report['url'], self.url + 'report?delayed')
         self.assertIn('Report ready', report['page'])
         self.assertEqual(len(report['tabs']), 2)
+
+    def test_click_receipt_when_popup_is_ambiguous(self):
+        result=json.loads(self.tools.execute('click_and_wait','Open two reports','Report loaded'))
+        self.assertTrue(result['input_delivered'])
+        self.assertFalse(result['observed'])
+        self.assertIn('Do not click again',result['next'])
+        self.assertEqual(len(self.tools.context.pages),3)
 
     def test_multiple_popups_not_guessed(self):
         original=self.tools.page

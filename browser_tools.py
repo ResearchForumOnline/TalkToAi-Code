@@ -33,7 +33,7 @@ CHROMIUM_PROGRAMS = {
     'brave': (('brave-browser', 'brave-browser-stable', 'brave'), 'BraveSoftware/Brave-Browser/Application/brave.exe', 'Brave Browser'),
     'chromium': (('chromium', 'chromium-browser'), '', 'Chromium'),
 }
-_INPUT_ACTIONS = {'click', 'fill', 'select', 'set_checked', 'press', 'upload_package'}
+_INPUT_ACTIONS = {'click', 'click_and_wait', 'fill', 'select', 'set_checked', 'press', 'upload_package'}
 _ACTIONS = {'search','open','tabs','switch','new_tab','inspect','wait_for','back','forward','scroll','reload','screenshot'} | _INPUT_ACTIONS
 _REF = re.compile(r'(?:f[0-9]+)?e[0-9]+\Z')
 _ACCESSIBLE_NODE = re.compile(r'^(?P<indent>\s*)- (?P<role>[a-z][a-z0-9-]*)(?: (?P<name>"(?:[^"\\]|\\.)*"))?(?P<rest>.*)$')
@@ -245,6 +245,10 @@ def search_order(preferred):
     return (preferred,) + tuple(engine for engine in order if engine != preferred)
 
 
+class _MultiplePopups(ValueError):
+    """A click was delivered but no unique destination could be selected."""
+
+
 class BrowserTools:
     def __init__(self, project, cancel, browser_name='auto', search_engine='auto', mode='headless', cdp_port=DEFAULT_CDP_PORT, strict_browser=False):
         self.project=Path(project);self.cancel=cancel
@@ -433,6 +437,8 @@ class BrowserTools:
 
     def _record_observation(self,page,url,title,snapshot,references,visible,links,outline):
         self.observed_page=page;self.observed_url=url;self.observed_refs=references
+        self.observed_labels={' '.join(s.split()).casefold() for s in visible.splitlines()}
+        self.observed_labels.update(' '.join(entry[2].split()).casefold() for entry in references.values())
         if visible:
             snapshot += '\n\nVisible page text\n' + visible
         errors=list(self.page_errors.get(page, ()))
@@ -462,7 +468,7 @@ class BrowserTools:
             self.last_capture = None
             self.unchanged_captures = 0
         if action not in _ACTIONS:
-            raise ValueError('Use search, open, tabs, switch, new_tab, inspect, click, fill, select, set_checked, press, upload_package, wait_for, back, forward, scroll, reload or screenshot.')
+            raise ValueError('Use search, open, tabs, switch, new_tab, inspect, click, click_and_wait, fill, select, set_checked, press, upload_package, wait_for, back, forward, scroll, reload or screenshot.')
         if (action=='open' or (action=='new_tab' and target)) and not web_url(target):
             raise ValueError('Enter an http(s) page URL without credentials.')
         preferred=str(value or self.search_engine).strip().lower() if action=='search' else ''
@@ -526,6 +532,8 @@ class BrowserTools:
                 raise RuntimeError('Web search returned no usable source links. '+ '; '.join(self.search_attempts))
         elif action=='open':
             self.page.goto(target,wait_until='domcontentloaded',timeout=25000)
+        elif action=='click_and_wait':
+            return self._click_and_wait(target,value)
         elif action in _INPUT_ACTIONS:receipt=self._input(action,target,value)
         elif action=='wait_for':return self._wait_for(target, value)
         elif action=='back':self.page.go_back(wait_until='domcontentloaded',timeout=15000)
@@ -628,6 +636,33 @@ class BrowserTools:
             self._require_observation()
             chooser.set_files(str(path), timeout=3500)
 
+    def _click_and_wait(self,target,value):
+        """Issue one click only. A failed observation must not repeat a submission."""
+        expected=' '.join(str(value or '').split())
+        if not 0<len(expected)<=250:
+            raise ValueError('Provide the exact expected visible result before clicking.')
+        self._require_observation()
+        if expected.casefold() in self.observed_labels:
+            raise ValueError('The expected result was already visible. No click sent. Inspect or choose a distinct result.')
+        report={'input_delivered':True,'observed':False,'expected':expected}
+        try:
+            self._input('click',target,'')
+        except _MultiplePopups as exc:
+            report['next']=str(exc)+' Do not click again.'
+            return json.dumps(report)
+        try:
+            report.update(json.loads(self._wait_for(expected,5)))
+        except InterruptedError:
+            raise
+        except Exception as exc:
+            if not isinstance(exc,(ValueError,RuntimeError,TimeoutError)) and not type(exc).__module__.startswith('playwright.'):
+                raise
+            self.observed_page=None
+            report['observation_error']='The page closed or changed while checking the result.'
+        if not report['observed']:
+            report['next']='Click already sent. Inspect the tab or use wait_for. Do not click again.'
+        return json.dumps(report)
+
     def _wait_for(self, target, value):
         expected = ' '.join(str(target).split())
         try:
@@ -643,10 +678,7 @@ class BrowserTools:
                 raise ValueError('The selected page closed during the wait. List tabs before resuming.')
             result = json.loads(self._observe())
             # Check bounded rendered text and independently exposed accessible names.
-            _, separator, visible = result['page'].partition('\n\nVisible page text\n')
-            names = (entry[2] for entry in self.observed_refs.values())
-            keys = [*names, *(visible.splitlines() if separator else ())]
-            matched = any(' '.join(key.split()).casefold() == expected.casefold() for key in keys)
+            matched = expected.casefold() in self.observed_labels
             if matched or time.monotonic() >= deadline:
                 result.update(observed=matched, expected=expected)
                 return json.dumps(result)
@@ -773,6 +805,25 @@ class BrowserTools:
                         self.page = opener
                 if not page.is_closed() and not self.cancel.is_set():
                     page.wait_for_timeout(60)
+                if action in ('fill','select'):
+                    # Verify the original control, not a replacement with a
+                    # similar name. Only return a comparison, never its value.
+                    verified=None
+                    if not page.is_closed() and not self.cancel.is_set():
+                        try:
+                            verified=element.evaluate("""(el, args) => {
+                                if (!el.isConnected || el.type === 'password') return null;
+                                if (args.select) return el.selectedOptions?.length === 1 &&
+                                    el.selectedOptions[0].label === args.value;
+                                const actual = el.isContentEditable ? el.innerText : el.value;
+                                return typeof actual === 'string' ? actual.replace(/\\r\\n/g, '\\n') === args.value : null;
+                            }""", {'select':action=='select','value':str(value).replace('\r\n','\n')})
+                        except PlaywrightError:
+                            pass
+                    receipt={'input_delivered':True,'observed':verified is True,
+                             'text_verified' if action=='fill' else 'selection_verified':verified}
+                    if verified is not True:
+                        receipt['next']='Inspect the field before continuing. The requested value was not confirmed.'
                 if action=='set_checked':
                     state=None if page.is_closed() else element.evaluate(
                         "el => el.isConnected && !el.indeterminate ? el.checked : null")
@@ -797,7 +848,7 @@ class BrowserTools:
         live_popups=[popup for popup in opened if not popup.is_closed()
                      and (popup.url=='about:blank' or web_url(popup.url))]
         if len(live_popups)>1:
-            raise ValueError('The action opened multiple browser pages. List the tabs and select the intended page.')
+            raise _MultiplePopups('The action opened multiple browser pages. List the tabs and select the intended page.')
         if live_popups:
             self.page=live_popups[0]
         return receipt

@@ -7,11 +7,13 @@ import re
 import threading
 import time
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QTextCursor
+from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot, QSize
+from PySide6.QtGui import QTextCursor, QIcon, QPixmap
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QSplitter, QTextBrowser, QVBoxLayout, QWidget, QFileDialog, QInputDialog, QMenu, QToolButton)
+from PySide6.QtWidgets import QListWidget, QListWidgetItem
 from live_voice import LiveVoice
+import task_checklist
 from call_agents import AGENTS, agent_key, requested_agent
 from chat_intent import chat_web_query, media_request, neutral_greeting, requests_new_blender_scene
 from chat_web import lookup_chat_web, public_source_url
@@ -37,7 +39,7 @@ _PERSON_INTRO = ('I’m Zero, the AI person in TalkToAi Code. We can bounce idea
                  'Ask me to check a GitHub build or search the web and I’ll show the sources here.')
 
 CALL_STYLES = {
-    'natural': ('Natural', 'Talk like a friend on a call. React to their last thought, then take it one step further.'),
+    'natural': ('Natural', 'Talk like a friend on a call. React to the last thought with one specific idea.'),
     'quick': ('Quick chat', 'Give one punchy spoken sentence, then leave space for the caller. No preamble.'),
     'playful': ('Playful', 'Be warm and spontaneous. Riff on a detail they mentioned. Use light humour when appropriate.'),
     'deep': ('Deep dive', 'Develop the idea with a specific example and a thoughtful next step. Keep it easy to follow aloud.'),
@@ -209,7 +211,12 @@ def preload(state, choice, stop, native_ready=False, native_default=QWEN4_MODEL,
             return
         if resident:
             return model
-        payload = {'model':model, 'messages':[], 'stream':True, 'keep_alive':'5m', 'options':{'num_ctx':4096}}
+        # Empty loads can finish before the first prompt has exercised the
+        # GPU. Prime the shared prefix with a single local token. Never send
+        # caller content to warm-up or speak its output.
+        payload = {'model':model, 'messages':[{'role':'system','content':person_prompt()},
+                   {'role':'user','content':'Reply with OK.'}], 'think':False, 'stream':True,
+                   'keep_alive':'5m', 'options':{'num_ctx':4096, 'num_predict':1}}
         for event in stream_chat(f'http://127.0.0.1:{LOCAL_PORT}',payload,stop,local_only=True):
             if stop.is_set():
                 return
@@ -262,6 +269,8 @@ def _call_context(history):
     recent_answers = set()
     context = []
     for turn in history:
+        if turn.get('failed') or turn.get('superseded'):
+            continue
         if turn.get('role') == 'assistant':
             answer = _words(turn.get('content', ''))
             if turn.get('interrupted') or (len(answer.split()) >= 4 and answer in recent_answers):
@@ -439,7 +448,7 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
     def stream(endpoint, payload, cancel):
         options = dict(payload['options'])
         if not detailed:
-            options.update(num_predict=min(options['num_predict'], 128 if style=='quick' else 224), reasoning_effort='off')
+            options.update(num_predict=min(options['num_predict'], 88 if style=='quick' else 168), reasoning_effort='off')
         return send(endpoint, dict(payload, options=options), cancel)
 
     performance = {'num_ctx':8192 if detailed else 4096, 'resident_context':resident.get('context_length'),
@@ -448,6 +457,13 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
     if agent.prompt:
         prompt += (f'\nThe caller chose your {agent.name} personality. ' + agent.prompt +
                    ' Stay Zero. Preserve the actual model identity, available tools and observed results.')
+    if not detailed:
+        prompt += ('\nStart with a short complete sentence I can speak immediately. '
+                   'For casual chat, keep this turn under thirty words. Respond in character. '
+                   'Skip catchphrases, lists of options, emoji and commentary about your rules. '
+                   'If asked to improvise or show something, give a specific example now.')
+    if any(t['role']=='assistant' for t in history[:-1]):
+        prompt += '\nVary the opening and move the conversation on. Never repeat your previous opener.'
     focus = 'quantum' if resolve_focus('auto', question) == 'quantum' else None
     previous_answers = [m['content'] for m in history[-20:-1] if m.get('role') == 'assistant']
     guard = _EchoGuard(question, emit, previous_answers)
@@ -494,12 +510,18 @@ class PersonPage(QWidget):
         self.github_context = github_context or (lambda: ('', ''))
         self.turn_repo = ''
         self.file = self.state/'ai-person'/'conversation.json'
+        self.todo=task_checklist.restore_call(self.state)
         self.history = []
         self.serial = 0
         self.stop_event = None
         self.preload_stop = self.preload_done = None
         self.part = ''
         self.first_text_seconds = None
+        self.first_voice_seconds = None
+        self.voice_turn = None
+        self.voice_entry = None
+        self.retry_text = ''
+        self.loading_started = None
         self.live_caption = ''
         self.turn_agent = 'zero'
         self.code_draft=code_draft
@@ -521,6 +543,9 @@ class PersonPage(QWidget):
         self.flush.setSingleShot(True)
         self.flush.setInterval(65)
         self.flush.timeout.connect(self.draw_transcript)
+        self.wait_clock=QTimer(self)
+        self.wait_clock.setInterval(500)
+        self.wait_clock.timeout.connect(self._wait_status)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(24, 16, 24, 16)
@@ -562,8 +587,13 @@ class PersonPage(QWidget):
         strip.addWidget(QLabel('Agent'))
         self.agent_group=QButtonGroup(self)
         self.agent_buttons={}
+        from call_motion import portrait
         for key,agent in AGENTS.items():
             button=QPushButton(agent.name)
+            photo=portrait(key)
+            if not photo.isNull():
+                button.setIcon(QIcon(QPixmap.fromImage(photo)))
+                button.setIconSize(QSize(32,24))
             button.setCheckable(True)
             button.setToolTip(agent.description)
             button.setAccessibleName(agent.name+' agent')
@@ -648,6 +678,19 @@ class PersonPage(QWidget):
         self.info.setWordWrap(True)
         self.info.setObjectName('muted')
         side.addWidget(self.info)
+        self.list_toggle = QPushButton()
+        self.list_toggle.setCheckable(True)
+        self.list_toggle.setChecked(True)
+        self.list_toggle.setToolTip('Check items to update your list. This does not run any actions.')
+        self.list_toggle.hide()
+        side.addWidget(self.list_toggle)
+        self.items = QListWidget()
+        self.items.setAccessibleName('To-do list for this call')
+        self.items.setMaximumHeight(146)
+        self.items.hide()
+        self.items.itemChanged.connect(self._check_item)
+        self.list_toggle.toggled.connect(self.items.setVisible)
+        side.addWidget(self.items)
         self.transcript = QTextBrowser()
         self.transcript.setOpenExternalLinks(True)
         self.transcript.setAccessibleName('Conversation with Zero')
@@ -660,6 +703,10 @@ class PersonPage(QWidget):
         self.notice.setStyleSheet('color:#ffdaa0;')
         self.notice.hide()
         side.addWidget(self.notice)
+        self.retry_button = QPushButton('Retry last question')
+        self.retry_button.clicked.connect(self._retry)
+        self.retry_button.hide()
+        side.addWidget(self.retry_button)
         compose = QHBoxLayout()
         self.input = QLineEdit()
         self.input.setPlaceholderText('Message Zero or ask to search the web…')
@@ -678,11 +725,13 @@ class PersonPage(QWidget):
         self.controls.configure.connect(self.setup)
         outer.addWidget(self.controls)
         self.voice.changed.connect(self.stage.status)
+        self.voice.capture.speechStarted.connect(self.stage.listen_cue)
         self.voice.capture.levelChanged.connect(self.stage.input_level)
         self.voice.changed.connect(self._live_words)
         self.voice.capture.changed.connect(self._capture_status)
         self.voice.utterance.connect(self.submit)
         self.voice.playback.connect(self.stage.playback)
+        self.voice.output.started.connect(self._voice_ready)
         self.voice.word.connect(self.stage.word)
         self.voice.output.prepared.connect(self.stage.prepare)
         self.voice.output.ready_for_playback = self.stage.neural.ready_for_audio
@@ -695,11 +744,73 @@ class PersonPage(QWidget):
         self.effects.toggled.connect(self.save)
         self.captions.toggled.connect(self.save)
         self.style_choice.currentIndexChanged.connect(self.save)
+        self.style_choice.currentIndexChanged.connect(self._pace)
+        self._pace()
         self.choice.currentIndexChanged.connect(self._model_changed)
         self.controls.headset.toggled.connect(self.save)
         self.controls.voices.triggered.connect(self.save)
         self.motion.toggled.connect(self.save)
         self.draw_transcript()
+
+    def _pace(self):
+        self.voice.capture.turn_pause={'quick':.38,'deep':.72}.get(self.style_choice.currentData(),.50)
+
+    def _list_title(self):
+        rows=(task_checklist.saved(self.todo) or {}).get('steps',[])
+        count=sum(row['status']=='completed' for row in rows)
+        self.list_toggle.setText(f'To-do list   ·   {count} of {len(rows)} checked')
+        self.list_toggle.setVisible(bool(rows))
+        self.items.setVisible(bool(rows) and self.list_toggle.isChecked())
+
+    def _show_items(self):
+        rows=(task_checklist.saved(self.todo) or {}).get('steps',[])
+        self.items.clear()
+        for n,row in enumerate(rows,1):
+            item=QListWidgetItem(f"{n}. {row['step']}")
+            item.setCheckState(Qt.Checked if row['status']=='completed' else Qt.Unchecked)
+            item.setToolTip(row['step'])
+            self.items.addItem(item)
+        self._list_title()
+
+    def _check_item(self,item):
+        index=self.items.row(item)
+        if index>=0:
+            task_checklist.apply(self.todo,('done' if item.checkState()==Qt.Checked else 'undo',index+1))
+            self._list_title()
+            self.save()
+
+    def _wait_status(self):
+        now=time.monotonic()
+        if self.preload_done and not self.preload_done.is_set() and self.loading_started is not None:
+            elapsed=now-self.loading_started
+            label='Starting the local model'
+        elif self.stop_event and self.turn_started is not None and self.first_text_seconds is None:
+            elapsed=now-self.turn_started
+            label='Waiting for '+self.turn_model_label if self.turn_model_label else 'Working on your question'
+        elif self.voice_turn==self.serial and self.voice.responding and self.first_voice_seconds is None:
+            elapsed=now-self.turn_started
+            label='Rendering the first spoken phrase'
+        else:
+            self.wait_clock.stop()
+            return
+        if elapsed>=3:
+            tip=' · Local gestures still work' if elapsed>=8 else ''
+            self.info.setText(f'{label} · {int(elapsed)}s{tip}')
+
+    def _voice_ready(self, _track):
+        if (self.voice_turn!=self.serial or self.first_voice_seconds is not None
+                or not self.voice.active or not self.voice.responding or self.turn_started is None):
+            return
+        self.first_voice_seconds=round(time.monotonic()-self.turn_started,2)
+        self.info.setText(f'{self.turn_model_label or "On this device"}  ·  Voice started in {self.first_voice_seconds:g}s')
+        if self.voice_entry is not None:
+            self.voice_entry['first_voice_seconds']=self.first_voice_seconds
+            self.save()
+            self.draw_transcript()
+
+    def _retry(self):
+        if self.retry_text and not self.stop_event:
+            self.submit(self.retry_text)
 
     def set_agent(self, key, *, restore=False):
         key=agent_key(key)
@@ -742,6 +853,12 @@ class PersonPage(QWidget):
             self.input.setText(prompt)
             self.input.setFocus()
             self.input.setCursorPosition(len(prompt))
+        self.tools_menu.addAction('New to-do list…',lambda:draft('Make a to-do list: '))
+        self.tools_menu.addAction('Show my list',lambda:self.submit('Show my to-do list'))
+        if task_checklist.saved(self.todo):
+            self.tools_menu.addAction('Next item',lambda:self.submit('What’s next on my to-do list?'))
+            if self.code_draft:
+                self.tools_menu.addAction('Draft remaining items in Code',lambda:self.submit('Ask Code to work on my to-do list'))
         for title,prompt in [('Search the web…','Search the web for '),
                              ('Check a GitHub build…','Check the latest GitHub build for '),
                              ('Last failed build…','Check the last failed build for ')]:
@@ -777,6 +894,11 @@ class PersonPage(QWidget):
         camera.setToolTip('Uses the original close-up performances. Low power and GPU lip sync use wide video.')
         camera.toggled.connect(self.stage.set_close_camera)
         camera.toggled.connect(self.save)
+        responsive=self.video_menu.addAction('Responsive portrait · listening reactions and speech detail')
+        responsive.setCheckable(True)
+        responsive.setChecked(self.stage.responsive)
+        responsive.toggled.connect(self.stage.set_responsive)
+        responsive.toggled.connect(self.save)
         economy=self.video_menu.addAction('Low power · 15 fps, pause GPU lip sync')
         economy.setCheckable(True)
         economy.setChecked(self.stage.low_power)
@@ -846,6 +968,8 @@ class PersonPage(QWidget):
             if not isinstance(data,dict) or not isinstance(data.get('messages'),list):
                 raise ValueError('Invalid conversation')
             self.history = [m for m in data['messages'] if isinstance(m,dict) and m.get('role') in ('user','assistant') and isinstance(m.get('content'),str)]
+            self.todo=task_checklist.restore_call(self.state,data.get('todo'))
+            self._show_items()
             self.choice.setCurrentIndex(max(0,self.choice.findData(data.get('model','auto'))))
             self.style_choice.setCurrentIndex(max(0,self.style_choice.findData(data.get('call_style','natural'))))
             self.set_agent(data.get('call_agent'),restore=True)
@@ -861,6 +985,7 @@ class PersonPage(QWidget):
                 self.motion.setChecked(data['motion'])
             self.stage.set_low_power(data.get('low_power') is True)
             self.stage.set_close_camera(data.get('close_camera', True) is not False)
+            self.stage.set_responsive(data.get('responsive', True) is not False)
             self.stage.use_live_gpu(data.get('live_gpu',True) is not False)
             self.stage.set_original_speech(data.get('original_speech',True) is not False)
             self.stage.set_procedural(data.get('procedural') is True)
@@ -876,7 +1001,8 @@ class PersonPage(QWidget):
                     captions=self.captions.isChecked(),headphones=self.controls.headset.isChecked(),
                     voice=self.voice.output.preference,motion=self.motion.isChecked(),live_gpu=self.stage.live_gpu,
                     original_speech=self.stage.original_speech,procedural=self.stage.procedural,low_power=self.stage.low_power,
-                    close_camera=self.stage.close_camera,call_agent=self.stage.call_agent,effects=self.effects.isChecked())
+                    close_camera=self.stage.close_camera,call_agent=self.stage.call_agent,effects=self.effects.isChecked(),
+                    responsive=self.stage.responsive,todo=(task_checklist.saved(self.todo) or {}).get('steps',[]))
         try:
             atomic_write(self.file,json.dumps(data,ensure_ascii=False).encode('utf-8'))
         except OSError as exc:
@@ -898,6 +1024,10 @@ class PersonPage(QWidget):
                 self.warn('Could not archive the previous conversation. '+str(exc))
                 return
         self.history = []
+        self.todo=task_checklist.restore_call(self.state)
+        self._show_items()
+        self.retry_text=''
+        self.retry_button.hide()
         self.file = self.state/'ai-person'/'conversation.json'
         self.input.clear()
         self.info.setText('On this device')
@@ -915,6 +1045,8 @@ class PersonPage(QWidget):
             return
         self.preload_stop = threading.Event()
         done = self.preload_done = threading.Event()
+        self.loading_started=time.monotonic()
+        self.wait_clock.start()
         choice, stop, default = self.choice.currentData(), self.preload_stop, self.native_default
         self.info.setText('Warming up the call model… You can start talking now.')
         def warm():
@@ -958,6 +1090,8 @@ class PersonPage(QWidget):
             self.voice.interrupt()
         self._release_call_model()
         self.save()
+        if self.voice.active:
+            self.warm_model()
 
     def _acquire_native(self, stop, notify, *edition):
         if stop.is_set():
@@ -1022,8 +1156,10 @@ class PersonPage(QWidget):
         style = requested_style(text)
         replay = re.fullmatch(r'(?:please )?(?:say that again|repeat (?:that|your last (?:reply|answer)))(?: please)?',body,re.I)
         stop = control_intent(body) == 'stop' or body.lower()=='stop zero'
-        if not (style or replay or stop or poses or cue or selected or effect):
+        checklist=task_checklist.call_command(self.todo,body)
+        if not (style or replay or stop or poses or cue or selected or effect or checklist):
             return False
+        self.voice_turn=None
         running = self.stop_event is not None or self.voice.responding or bool(self.stage.hand_steps) or self.stage.priority
         if self.voice.responding:
             self.voice.interrupt(keep_mic=True)
@@ -1032,7 +1168,12 @@ class PersonPage(QWidget):
         self.live_caption = ''
         if stop or self.stage.hand_steps or self.stage.priority:
             self.stage.interrupt()
-        if selected:
+        if checklist:
+            answer=task_checklist.call_answer(self.todo,checklist,self.history)
+            self.list_toggle.setChecked(True)
+            self._show_items()
+            self.focus_video.setChecked(False)
+        elif selected:
             self.set_agent(selected)
             answer=AGENTS[selected].greeting
         elif effect:
@@ -1076,7 +1217,8 @@ class PersonPage(QWidget):
                 QTimer.singleShot(0,self.voice.listen)
             else:
                 self.voice.begin_reply()
-                self.voice.feed(answer)
+                self.voice.feed(answer.split('. ',1)[0]+'. The list is on screen.'
+                                if checklist and len(answer)>240 and task_checklist.saved(self.todo) else answer)
                 self.voice.finish()
         else:
             self.controls.show_state('ready','Ready to call')
@@ -1087,6 +1229,8 @@ class PersonPage(QWidget):
         text = clean_run_links(text)
         if self.call_control(text):
             return
+        self.retry_text=''
+        self.retry_button.hide()
         self.last_hands = None
         if self.stage.hand_steps or self.stage.priority:
             self.stage.interrupt()
@@ -1097,6 +1241,13 @@ class PersonPage(QWidget):
                 self.cancel_reply()
                 self.voice.interrupt()
             brief=match[1].strip()
+            if re.fullmatch(r'work on (?:my|the) to[ -]?do list[.?! ]*',brief,re.I):
+                remaining=[row['step'] for row in (task_checklist.saved(self.todo) or {}).get('steps',[])
+                           if row['status']!='completed']
+                if not remaining:
+                    self.warn('There are no remaining items to draft.')
+                    return
+                brief='Work on these items in order and verify the results.\n'+'\n'.join('- '+s for s in remaining)
             if re.search(r'\b(?:this|that) (?:build|run|workflow)\b',brief,re.I) and 'https://' not in brief:
                 run=self._recent_run()
                 if run:
@@ -1129,6 +1280,8 @@ class PersonPage(QWidget):
             self.cancel_reply()
             self.voice.output.stop()
         self.warn('')
+        if task_checklist.call_plan(self.todo,_ZERO_ADDRESS.sub('',text)):
+            self._show_items()
         self.explicit = requested_mood(text)
         self.select_expression()
         actions=self.actions=actions_for(text)
@@ -1154,7 +1307,7 @@ class PersonPage(QWidget):
             performance_note += ' The 3D portrait performs facial expressions. Filmed mode is needed for body gestures.'
             self.warn('Switch off the 3D avatar in Video options for filmed gestures.')
         elif not self.stage.procedural and actions:
-            actual=self.stage.perform(actions)
+            actual=self.stage.perform(actions,brief=actions in (['hello'],['goodbye']))
             missing=[GESTURES[a] for a in actions if a not in actual]
             if actual:
                 performance_note+=' The video player accepted these visible actions: '+', '.join(GESTURES[a] for a in actual)+'.'
@@ -1165,15 +1318,22 @@ class PersonPage(QWidget):
         self.part = ''
         self.sources = []
         call_agent = self.turn_agent = self.stage.call_agent
-        self.history.append({'role':'user','content':text})
+        if self.history and self.history[-1].get('failed') and self.history[-1].get('content')==text:
+            self.history[-1].pop('failed',None)
+        else:
+            self.history.append({'role':'user','content':text})
         self.turn_started = time.monotonic()
         self.turn_metrics = {}
         self.turn_model_label = None
         self.first_text_seconds = None
+        self.first_voice_seconds = None
+        self.voice_entry = None
         self.save()
         self.draw_transcript()
         self.serial += 1
         serial = self.serial
+        self.voice_turn = serial if self.voice.active else None
+        self.wait_clock.start()
         stop = self.stop_event = threading.Event()
         if self.voice.active:
             self.voice.begin_reply()
@@ -1245,6 +1405,11 @@ class PersonPage(QWidget):
             self.turn_repo = data
         elif kind=='error':
             self.warn(data)
+            if not self.part.strip() and self.history and self.history[-1]['role']=='user':
+                self.history[-1]['failed']=True
+                self.retry_text=self.history[-1]['content']
+                self.retry_button.show()
+                self.info.setText('No answer received · retry or change the model')
         elif kind=='finished':
             self.stop_event = None
             self.take(*self.direction.feed('',final=True))
@@ -1269,6 +1434,9 @@ class PersonPage(QWidget):
                     entry['model_label'] = self.turn_model_label
                     if self.turn_metrics:
                         entry['timings']=self.turn_metrics
+                if self.first_voice_seconds is not None:
+                    entry['first_voice_seconds']=self.first_voice_seconds
+                self.voice_entry=entry
                 self.history.append(entry)
             self.part = ''
             self.sources = []
@@ -1282,6 +1450,11 @@ class PersonPage(QWidget):
 
     def cancel_reply(self):
         self.serial += 1
+        self.voice_turn=None
+        self.voice_entry=None
+        if self.stop_event and not self.part.strip() and self.history and self.history[-1]['role']=='user':
+            self.history[-1]['superseded']=True
+            self.save()
         self.live_caption = ''
         self.stage.interrupt()
         if self.stop_event:
@@ -1298,6 +1471,7 @@ class PersonPage(QWidget):
         self.draw_transcript()
 
     def leave(self):
+        self.wait_clock.stop()
         if self.preload_stop:
             self.preload_stop.set()
             self.preload_stop = self.preload_done = None
@@ -1350,6 +1524,9 @@ class PersonPage(QWidget):
                 seconds = entry.get('first_text_seconds')
                 if isinstance(seconds,(float,int)):
                     detail += f' · First text in {seconds:g}s'
+                voice_seconds=entry.get('first_voice_seconds')
+                if isinstance(voice_seconds,(float,int)):
+                    detail += f' · Voice in {voice_seconds:g}s'
                 stats=entry.get('timings')
                 if isinstance(stats,dict) and isinstance(stats.get('tokens_per_second'),(float,int)) and stats['tokens_per_second']>0:
                     detail+=f" · {stats['tokens_per_second']:g} tokens/s"
