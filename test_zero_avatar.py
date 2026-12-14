@@ -162,6 +162,74 @@ class LivePersonTests(unittest.TestCase):
         self.assertNotEqual(image,effect('insane',visible))
         self.assertNotEqual(image,effect('angry',-1))
 
+    def test_spoken_restarts_counts_and_followups(self):
+        from hand_actions import hand_sequence, hand_pose
+        from person_video import local_performance
+        self.assertEqual(local_performance('Hey Zero, where can you dance?'),('dance',))
+        self.assertFalse(local_performance('Where can you dance in Paris?'))
+        for direction in ('Show me two fingers. Put two fingers up.',
+                          'I want to see your finger and two fingers put two fingers up.',
+                          'Show me 3 fingers, actually two', 'Hey, could you hold too fingers up?'):
+            self.assertEqual(hand_sequence(direction),(Hands(None,2),),direction)
+        self.assertEqual(hand_sequence('Show me your finger'),(Hands(None,1),))
+        self.assertEqual(hand_sequence('Count to five on your hand')[-1],Hands(None,5))
+        self.assertEqual(hand_sequence('Count from five to one')[-1],Hands(None,1))
+        self.assertEqual(hand_sequence('Count from 3 to 1 with your left hand'),
+                         (Hands(3),Hands(2),Hands(1)))
+        count=hand_sequence('Show me your fingers like one to turn and stuff like that')
+        self.assertEqual([sum(n or 0 for n in item) for item in count],list(range(1,11)))
+        before,after=sample(count,5*BEAT-.02),sample(count,5*BEAT+.02)
+        self.assertEqual((before.right,after.right),(5,5))
+        self.assertGreaterEqual(min(before.opacity,after.opacity),.99)
+        self.assertLess(after.second_opacity,.1)
+        self.assertIn('6 fingers',hand_pose(count,5*BEAT+1)[0])
+        self.assertEqual(sample((Hands(2),),3.7).left,2)
+        self.assertIsNone(sample((Hands(2),),5.))
+        for s in ("Don't put two fingers up", 'Why do we show two fingers?',
+                  'Explain math, show two fingers', 'Show me your fingers and explain that',
+                  'count from one to eight on your left hand', 'one to turn'):
+            self.assertFalse(hand_sequence(s),s)
+
+    def test_heard_commands_are_visible_without_a_model_or_microphone(self):
+        from ai_person import PersonPage
+        from PySide6.QtTest import QTest
+        app=QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as folder, patch('ai_person.reply') as model:
+            page=PersonPage(folder,motion=True)
+            try:
+                with patch.object(page.voice,'listen'):
+                    page.show()
+                    app.processEvents()
+                    page.voice.active=True
+                    page.voice.muted=True
+                    def hear(text):
+                        page.voice._heard(text)
+                        QTest.qWait(35)
+                        self.assertEqual(page.history[-1].get('source'),'app')
+                    hear('Show me your fingers from one to ten')
+                    self.assertEqual(len(page.stage.hand_steps),10)
+                    page.stage.hand_started=time.monotonic()-BEAT-1
+                    hear('Switch hands')
+                    self.assertEqual(page.stage.hand_steps,(Hands(2),))
+                    hear('Let me see your finger and two fingers put two fingers up')
+                    self.assertEqual(page.stage.hand_steps,(Hands(2),))
+                    page.stage.hand_started=time.monotonic()-1
+                    left=page.stage.grab().toImage()
+                    self.assertFalse(page.stage.gestures.image.isNull())
+                    hear('Now the other hand')
+                    self.assertEqual(page.stage.hand_steps,(Hands(None,2),))
+                    page.stage.hand_started=time.monotonic()-1
+                    self.assertNotEqual(left,page.stage.grab().toImage())
+                    hear('Hands down')
+                    self.assertFalse(page.stage.hand_steps)
+                    self.assertIs(page.hand_button.menu(),page.hands_menu)
+                    next(a for a in page.hands_menu.actions() if a.text()=='Count to ten').trigger()
+                    self.assertEqual(len(page.stage.hand_steps),10)
+                    model.assert_not_called()
+            finally:
+                page.voice.active=False
+                page.close()
+
     def test_arm_orders_and_finger_counts_are_local_and_interruptible(self):
         from ai_person import PersonPage
         from hand_actions import Hands, hand_sequence, hand_pose, BEAT
@@ -971,6 +1039,38 @@ class PerformanceTests(unittest.TestCase):
 
 
 class SpeechMotionTests(unittest.TestCase):
+    def test_camera_carries_on_through_buffering_without_holding_a_vowel(self):
+        film=RecordedSpeech(LIBRARY.parent/'zero-avatar')
+        film.portrait=True
+        track=SpeechTrack((('wide',1.),)*10,.04)
+        film.playback(track,0.)
+        try:
+            self.assertEqual(len(film.path),10)
+            self.assertGreater(film._tick(.64),film._tick(.44))
+            self.assertNotEqual(film._position(11)[0],film._position(16)[0])
+            if film.motion:
+                self.assertLess(film._position(10)[2][0],film._position(12)[2][0])
+                self.assertEqual(film._position(16)[2][0],1.)
+            self.assertFalse(film.picture(.64).isNull())
+            self.assertLessEqual(len(film.ahead),3)
+            self.assertEqual(film._tick(30),film._tick(1.5))
+            phase=film.last_phase
+            film.playback(track,.66)
+            self.assertEqual(film.first_frame,(phase+1)%(2*len(film.openness)-2))
+        finally:
+            film.playback(None,.8)
+        self.assertFalse(film.ahead)
+
+    def test_measured_opening_travel_is_bounded_between_vowels_and_stops(self):
+        from speech_motion import cues, movement, PRESS
+        from speech_shapes import MEASUREMENTS
+        phones=cues([['a',0,180],['m',180,245],['a',245,410]],.48)
+        track=SpeechTrack((('wide',1.),)*12,.04,(1.,)*12,phones=phones)
+        rows=movement(track)
+        self.assertTrue(any(row[PRESS]==1 for row in rows))
+        gaps=[sum(w*m[-3] for w,m in zip(row,MEASUREMENTS)) for row in rows]
+        self.assertLessEqual(max(abs(a-b) for a,b in zip(gaps,gaps[1:])),6.21)
+
     def test_long_replies_keep_camera_continuity_across_phrase_boundaries(self):
         film=RecordedSpeech(LIBRARY.parent/'zero-avatar')
         film.portrait=True

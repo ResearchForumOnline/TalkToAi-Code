@@ -338,7 +338,10 @@ def smoke(destination):
         raised = video_stage.grab().toImage()
         filmed_hands = video_stage.gestures.image
         video_stage.interrupt()
-        result['zero_gloves'] = (poses==(Hands(4,2),) and not raised.isNull() and
+        count = hand_sequence('Show me your fingers from one to ten')
+        pair = hand_sequence('Now I want to see two fingers, put two fingers up.')
+        result['zero_gloves'] = (poses==(Hands(4,2),) and pair==(Hands(None,2),) and
+                                 len(count)==10 and count[5]==Hands(1,5) and not raised.isNull() and
                                  filmed_hands is not None and filmed_hands.width()==1080 and
                                  not video_stage.hand_steps and raised != video_stage.grab().toImage())
         video_stage.close()

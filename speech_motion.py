@@ -1,7 +1,8 @@
 """Playback-timed coarticulation. No microphone, model loading or file IO."""
 import math
+from speech_shapes import MEASUREMENTS
 
-# Same order as speech_surface._MEASUREMENTS.
+# Same order as speech_shapes.MEASUREMENTS.
 REST, PRESS, SOFT, MID, AH, OPEN, OH, OO, W, EH, EE, FV, TH, SS, UH, SH = range(16)
 _WINDOWS = (REST, OPEN, AH, OH, EH, UH, EE, OO, OH, AH, OH, AH, SOFT,
             W, MID, SS, SH, TH, FV, MID, UH, PRESS)
@@ -81,7 +82,9 @@ def _timed(track):
     rows=[[0.]*16 for _ in track.frames]
     seals=[0.]*len(rows)
     for idx,a,b in track.phones:
-        lead=42 if idx in (OO,OH,W,SH) else 32 if idx==PRESS else 24
+        # Align the middle of the seal within a single output frame of
+        # the cue. A second full frame of anticipation clips short vowels.
+        lead=42 if idx in (OO,OH,W,SH) else min(20,step/2) if idx==PRESS else 24
         start=a-lead
         stop=b-lead
         span=max(0,stop-start)
@@ -91,8 +94,8 @@ def _timed(track):
         # holds a trailing consonant over the silence at the end of a phrase.
         hold=max(0.,.5*span-22)
         if idx==PRESS:
-            hold=max(hold,17.)
-            radius=66
+            hold=max(hold,24.)
+            radius=50
         strength=1.4 if idx in (FV,TH,SS,SH) else 1.
         lo=max(0,int((start-radius)/step)-1)
         hi=min(len(rows),int((stop+radius)/step)+2)
@@ -146,8 +149,8 @@ def _timed(track):
             continue
         before=motion[max(0,i-1)]
         after=motion[min(len(motion)-1,i+1)]
-        left=.12+.14*before[PRESS]
-        right=.16+.13*after[PRESS]
+        left=.16+.12*before[PRESS]
+        right=.18+.11*after[PRESS]
         blend=[a*left+b*(1-left-right)+c*right for a,b,c in zip(before,current,after)]
         result.append(_normalise([v if v>.016 else 0. for v in blend]))
     return tuple(result)
@@ -180,10 +183,36 @@ def _energy(track):
                  for i,current in enumerate(curves))
 
 
+_GAPS=tuple(measurement[-3] for measurement in MEASUREMENTS)
+
+
+def _glide(rows,interval):
+    """Limit opening speed on both sides of a closure, keeping its exact time.
+
+    Interpolate registered facial poses before drawing. A causal low-pass
+    filter would open a sealed mouth on M and move the cue behind playback.
+    """
+    result=list(rows)
+    gaps=[sum(a*b for a,b in zip(row,_GAPS)) for row in rows]
+    # Measured in head coordinates at the rig's 160-pixel eye span.
+    travel=155.*interval
+    for direction in (1,-1):
+        order=range(1,len(rows)) if direction==1 else range(len(rows)-2,-1,-1)
+        for i in order:
+            near=i-direction
+            change=gaps[i]-gaps[near]
+            if change<=travel:
+                continue
+            amount=travel/change
+            result[i]=tuple(a+amount*(b-a) for a,b in zip(result[near],result[i]))
+            gaps[i]=gaps[near]+travel
+    return tuple(result)
+
+
 def movement(track):
     if not track or not track.frames:
         return ()
-    return _timed(track) if track.phones else _energy(track)
+    return _glide(_timed(track) if track.phones else _energy(track),track.interval)
 
 
 def simple_shapes(frames,envelope,curves):

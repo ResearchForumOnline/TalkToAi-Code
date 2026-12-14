@@ -456,7 +456,7 @@ class LiveVoice(QObject):
         self.quiet_at = time.monotonic()
         if self.output.persona and self.active and self.responding and self.phase == 'speaking':
             # Don't cut from speaking to idle and back for every punctuation break.
-            self.phrase_gap.start(340)
+            self.phrase_gap.start(680 if self.output.pending or self.output.waiting else 340)
             return
         self._between_phrases()
 

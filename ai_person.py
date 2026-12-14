@@ -645,6 +645,15 @@ class PersonPage(QWidget):
         self.video_menu.aboutToShow.connect(self._video_menu)
         self.videos.setMenu(self.video_menu)
         controls.addWidget(self.videos)
+        self.hand_button=QToolButton()
+        self.hand_button.setText('Hands')
+        self.hand_button.setAccessibleName('Hands and counting')
+        self.hand_button.setToolTip('Show fingers, count or switch hands. Left and right are Zero’s own.')
+        self.hand_button.setPopupMode(QToolButton.InstantPopup)
+        self.hands_menu=QMenu('Hands and counting',self.hand_button)
+        self.hand_button.setMenu(self.hands_menu)
+        self._build_hands_menu()
+        controls.addWidget(self.hand_button)
         self.captions = QCheckBox('Captions')
         self.captions.setChecked(True)
         self.captions.toggled.connect(self.draw_transcript)
@@ -827,9 +836,8 @@ class PersonPage(QWidget):
             self.save()
         self.stage.update()
 
-    def _tools_menu(self):
-        self.tools_menu.clear()
-        hands=self.tools_menu.addMenu('Hands and counting')
+    def _build_hands_menu(self):
+        hands=self.hands_menu
         self.hand_menus=[hands]
         hands.setToolTip('Animated gestures use Zero’s left and right, facing you.')
         for side in ('left','right','both'):
@@ -846,7 +854,16 @@ class PersonPage(QWidget):
                              ('Count down','Count down from five to one'),('Lower hands','Hands down')]:
             hands.addAction(title,lambda checked=False,p=prompt:self.submit(p))
         swap = hands.addAction('Switch hands',lambda:self.submit('Switch hands'))
-        swap.setEnabled(bool(self.last_hands))
+        repeat = hands.addAction('Hold that pose again',lambda:self.submit('Repeat that gesture'))
+        def refresh():
+            swap.setEnabled(bool(self.last_hands))
+            repeat.setEnabled(bool(self.last_hands))
+        hands.aboutToShow.connect(refresh)
+        refresh()
+
+    def _tools_menu(self):
+        self.tools_menu.clear()
+        self.tools_menu.addMenu(self.hands_menu)
         self.tools_menu.addSeparator()
         if self.connections:
             self.tools_menu.addAction('Connections…',lambda:self.submit('Open connections'))
@@ -1176,11 +1193,18 @@ class PersonPage(QWidget):
 
     def call_control(self, text):
         from run_control import control_intent
-        from hand_actions import Hands, hand_sequence
+        from hand_actions import BEAT, Hands, hand_sequence
         body = _ZERO_ADDRESS.sub('',text).strip(' ,.!?')
         from person_video import local_performance
-        poses = hand_sequence(body, self.last_hands)
-        cue = () if poses or self.stage.procedural else local_performance(body)
+        previous = self.last_hands
+        playing = self.stage.hand_steps
+        if len(playing)>2:
+            # A follow-up during a count refers to the number on screen,
+            # not the last number scheduled for several seconds from now.
+            elapsed = max(0.,time.monotonic()-self.stage.hand_started)
+            previous = playing[min(int(elapsed/BEAT),len(playing)-1)]
+        poses = hand_sequence(body, previous)
+        cue = () if poses or self.stage.procedural else local_performance(text)
         if cue and not all(self.stage.deck.available(k) for k in cue):
             cue = ()
         selected = requested_agent(body)
@@ -1228,7 +1252,11 @@ class PersonPage(QWidget):
             else:
                 self.last_hands = poses[-1]
                 self.stage.show_hands(poses)
-                answer = 'Animated gesture · ' + ' → '.join(step.description() for step in poses)
+                if len(poses)>3 and all(poses[i]!=poses[i-1] for i in range(1,len(poses))):
+                    totals=[sum(n or 0 for n in step) for step in poses]
+                    answer = 'Finger count · ' + ' → '.join(map(str,totals))
+                else:
+                    answer = 'Animated gesture · ' + ' → '.join(step.description() for step in poses)
         elif style:
             self.style_choice.setCurrentIndex(self.style_choice.findData(style))
             answer = {'natural':'Back to normal.', 'quick':'Short and sweet. Got it.',
@@ -1345,7 +1373,11 @@ class PersonPage(QWidget):
             performance_note += ' Available silent cues: '+', '.join(dict.fromkeys([*moods,*gestures]))+'.'
             performance_note += (' The app animates black-gloved hands locally for direct instructions like '
                                  '“Raise your left arm”, “Show four fingers” and “Count to ten on your fingers”. '
-                                 'Left and right are yours as you face the caller. You cannot see their hands.')
+                                 'Left and right are yours as you face the caller. You cannot see their hands. '
+                                 'Hand directions run in the app before this conversation reaches you. '
+                                 'Never describe a gesture as performed '
+                                 'without a player confirmation. For a missed request suggest the Hands menu '
+                                 'or a short direction such as “Show two fingers”.')
         else:
             performance_note += ' Motion is off. Respond in words only.'
         if self.stage.procedural and set(actions)-{'hello','goodbye'}:

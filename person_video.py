@@ -30,9 +30,11 @@ def local_performance(text):
     """Accept a whole motion direction. Leave questions and mixed tasks for the model."""
     if len(text) > 216:
         return ()
-    text = ' '.join(text.casefold().split()).strip(' ,.!?')
-    text = re.sub(r'^(?:(?:hey )?zero[, ]+|please |(?:can|could|would|will) you )+', '', text)
-    text = re.sub(r'[, ]+(?:please|sir|zero)$', '', text)
+    from hand_actions import spoken_direction
+    original = text
+    text = spoken_direction(text)
+    if re.fullmatch(r'where can you dance(?: for me)?',text) and re.search(r'\bzero\b',original,re.I):
+        text='dance'
     patterns = {
         'wave': r'wave(?: (?:hello|at me|your hand))?',
         'nod': r'nod(?: your head)?',

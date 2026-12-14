@@ -2,14 +2,14 @@
 from dataclasses import dataclass
 from functools import lru_cache
 import json
-from math import sin, pi
+from math import cos, pi
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QRectF
 from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter
 
 from call_effects import filmed_eyes
-from hand_actions import BEAT, LIFT, hand_pose
+from hand_actions import BEAT, LIFT, HOLD, hand_pose, gesture_length
 from hand_rig import _gauntlet, _hand, _held
 
 FOLDER = Path(__file__).resolve().parent/'assets'/'zero-video'
@@ -24,10 +24,12 @@ class Sample:
     left: float | None
     right: float | None
     opacity: float
+    second_frame: int | None = None
+    second_opacity: float = 1.
 
 
-def _sides(step):
-    return tuple(n is not None for n in step)
+def _lead(step):
+    return 'right' if step.right is not None else 'left' if step.left is not None else None
 
 
 def _ease(fraction):
@@ -35,23 +37,16 @@ def _ease(fraction):
     return t*t*(3.-2.*t)
 
 
-def sample(steps, seconds):
-    """Keep uninterrupted footage through count changes, cutting only on side changes."""
-    if not steps or seconds >= len(steps)*BEAT + LIFT:
-        return None
-    seconds = max(0., seconds)
-    index = min(int(seconds/BEAT), len(steps)-1)
-    step = steps[index]
-    sides = _sides(step)
-    if not any(sides):
-        return None
+def _take(steps,index,seconds,active):
+    """Follow one continuous lift, hold and release for each visible arm."""
+    beat = HOLD if len(steps)==1 else BEAT
     start = end = index
-    while start and _sides(steps[start-1]) == sides:
+    while start and active(steps[start-1]):
         start -= 1
-    while end+1 < len(steps) and _sides(steps[end+1]) == sides:
+    while end+1 < len(steps) and active(steps[end+1]):
         end += 1
-    duration = (end+1-start)*BEAT + (LIFT if end == len(steps)-1 else 0.)
-    age = seconds-start*BEAT
+    duration = (end+1-start)*beat + (LIFT if end == len(steps)-1 else 0.)
+    age = seconds-start*beat
     remaining = duration-age
     # Run the lift and lower once. For long sequences the steady hold between
     # two similar poses keeps the face alive without replaying the wave.
@@ -60,11 +55,35 @@ def sample(steps, seconds):
     elif duration < 3.7:
         frame = FIRST + round((127-FIRST)*age/(duration-.36))
     else:
-        pos = age*25
-        frame = FIRST+round(pos) if pos <= 78 else 115+round(12*sin((pos-78)/12+pi/2))
+        if age<=3.12:
+            frame = FIRST+round(age*25)
+        else:
+            # Complete the sway at frame 127, the start of the lowering
+            # motion. Avoid jumping backwards to it halfway through a cycle.
+            hold = duration-.36-3.12
+            phase = (age-3.12)/hold
+            radius = min(12.,hold*5.)
+            frame = 127-round(radius*(1-cos(phase*max(1,round(hold/3.2))*2*pi)))
+    return frame,min(_ease(age/.12), _ease(remaining/.13))
+
+
+def sample(steps, seconds):
+    """The leading hand stays up as the other joins a count from five to six."""
+    if not steps or seconds >= gesture_length(steps):
+        return None
+    seconds = max(0., seconds)
+    index = min(int(seconds/BEAT), len(steps)-1)
+    step = steps[index]
+    lead = _lead(step)
+    if not lead:
+        return None
+    frame,alpha = _take(steps,index,seconds,lambda pose:_lead(pose)==lead)
+    secondary,opacity = None,1.
+    if None not in step:
+        secondary,opacity = _take(steps,index,seconds,lambda pose:None not in pose)
     _, pose = hand_pose(steps, seconds)
-    counts = [pose[key] if active else None for key,active in zip(('left_count','right_count'), sides)]
-    return Sample(frame, *counts, min(_ease(age/.12), _ease(remaining/.13)))
+    counts = [pose[key] if n is not None else None for key,n in zip(('left_count','right_count'),step)]
+    return Sample(frame,*counts,alpha,secondary,opacity if secondary!=frame else 1.)
 
 
 @lru_cache(maxsize=1)
@@ -141,11 +160,14 @@ def render(take,agent):
     try:
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         if take.left is not None and take.right is not None:
+            other = take.second_frame or take.frame
+            arm,anchor = _decode(other)
             p.save()
+            p.setOpacity(take.second_opacity)
             p.translate(SIZE[0],0)
             p.scale(-1,1)
-            p.drawImage(0,0,_arm_copy(raw))
-            _glove(p,wrist,take.left,take.frame)
+            p.drawImage(0,0,_arm_copy(arm))
+            _glove(p,anchor,take.left,other)
             p.restore()
         _glove(p,wrist,take.right if take.right is not None else take.left,take.frame)
         # The existing eye cues were measured at half resolution, before the square crop.
@@ -167,7 +189,7 @@ class GesturePlayer:
         take = sample(steps,seconds)
         if not take:
             return
-        key = (take.frame,take.left,take.right,agent)
+        key = (take.frame,take.left,take.right,take.second_frame,take.second_opacity,agent)
         if key != self.last:
             try:
                 self.image = render(take,agent)
@@ -175,6 +197,11 @@ class GesturePlayer:
                 self.image = None
             self.last = key
         if self.image is None:
+            # A damaged or missing recorded asset must not turn a successful
+            # gesture request into an invisible action.
+            from hand_rig import paint_hands
+            _,pose = hand_pose(steps,seconds)
+            paint_hands(p,rect,**pose)
             return
         scale = min(rect.width()/SIZE[0],rect.height()/SIZE[1])
         target = QRectF(0,0,SIZE[0]*scale,SIZE[1]*scale)

@@ -209,8 +209,17 @@ class RecordedSpeech:
         self.poses = articulation(track) if track and self.camera and self.camera.positions else b''
         self.motion = (track.motion or movement(track)) if (
             track and self.camera and self.camera.surface and (track.motion or self.portrait)) else ()
-        self.jaw = jaw_path(self.motion)
         self.interval = track.interval if track else .04
+        if self.motion:
+            # Keep the camera alive when the next phrase is still buffering.
+            # No extra audio or speech cues. Ease even a truncated vowel to
+            # neutral instead of holding a last, sometimes wide-open mouth.
+            last = self.motion[-1]
+            rest = (1.,)+(0.,)*15
+            steps = max(2,math.ceil(.16/self.interval))
+            self.motion += tuple(tuple(a+(b-a)*i/steps for a,b in zip(last,rest))
+                                 for i in range(1,steps))+(rest,)
+        self.jaw = jaw_path(self.motion)
         if track is None:
             if self.path:
                 self.stopped = now
@@ -265,17 +274,21 @@ class RecordedSpeech:
                 return base
         return self.camera.read(frame,pose)
 
+    def _length(self):
+        return len(self.path)+(math.ceil(.72*self.fps) if self.path and self._tracked() else 0)
+
     def _prefetch(self, start):
-        wanted = {self._position(t) for t in range(start,min(len(self.path),start+3))}
+        targets = range(start,min(self._length(),start+3))
+        wanted = {self._position(t) for t in targets}
         for key in self.ahead.keys()-wanted:
             self.ahead.pop(key).cancel()
-        for tick in range(start,min(len(self.path),start+3)):
+        for tick in targets:
             key = self._position(tick)
             if key not in self.ahead:
                 self.ahead[key] = _decoder().submit(self._read,*key)
 
     def _tick(self, now):
-        return min(len(self.path)-1,max(0,int((now-self.started)*self.fps)))
+        return min(self._length()-1,max(0,int((now-self.started)*self.fps)))
 
     def presented(self,now):
         return (self.path and self._tracked() and self.last_phase==self.first_frame+self._tick(now)
@@ -285,7 +298,7 @@ class RecordedSpeech:
         if not self.path:
             return QImage()
         tick = self._tick(now)
-        self.cursor = self.path[tick]
+        self.cursor = self.path[min(tick,len(self.path)-1)]
         n = len(self.openness)
         frame = self.cursor if self.cursor < n else 2 * n - 2 - self.cursor
         self.display_index=frame
