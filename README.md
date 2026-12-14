@@ -4,7 +4,13 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.15.0.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.15.1.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+
+## Try the new voice animation in 9.6.1
+
+Start a call in **AI Person**. Open **Video options → Lip sync · filmed speech → Test lip sync** to hear a sample without sending a question to an AI model. If wireless headphones delay the sound, choose **Move lips 80 ms later** and replay the test. Choose **Automatic timing** to reset it.
+
+The desktop builds use 16 measured mouth shapes, the recorded head pose and a separate jaw motion curve. The included Kokoro setup and compatible Windows voices supply speech timings. Other recorded audio uses an estimate. Leave **Responsive portrait** and **Use audio-paced filmed performance** on for the built-in face. This runs on the CPU in both camera views. Source checkouts can build the native renderer with `python scripts/build-person-signal.py native`.
 
 ## Connect without editing files
 
@@ -76,9 +82,9 @@ Use **New session in folder…** to work on a different drive. **Memory** shows 
 
 | System | Download | Install and open |
 | --- | --- | --- |
-| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.0/TalkToAi-Code-9.6.0-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. |
-| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.0/TalkToAi-Code-9.6.0-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
-| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.0/TalkToAi-Code-9.6.0-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.0/TalkToAi-Code-9.6.0-Linux-x86_64.tar.gz) | Make the AppImage executable and open it, or extract the archive and run `./install.sh` for an applications-menu entry. The binaries require glibc 2.35 or newer. |
+| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.1/TalkToAi-Code-9.6.1-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. |
+| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.1/TalkToAi-Code-9.6.1-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
+| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.1/TalkToAi-Code-9.6.1-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.1/TalkToAi-Code-9.6.1-Linux-x86_64.tar.gz) | Make the AppImage executable and open it, or extract the archive and run `./install.sh` for an applications-menu entry. The binaries require glibc 2.35 or newer. |
 
 For local answers, install [Ollama](https://ollama.com/download) if you do not have it. TalkToAi reuses installed models and can set up Ollama on Windows. Choose **Models → Recommended → Install OpenZero 1.7B** to get started with about 1.1 GB of weights. If Qwen3.6 35B A3B already appears under **Installed Ollama**, select it without downloading again.
 

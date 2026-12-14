@@ -1,4 +1,4 @@
-"""Build Zero's small PCM analyser for the native desktop package."""
+"""Build Zero's PCM analyser and facial animation for the native desktop package."""
 import argparse
 from pathlib import Path
 import shutil

@@ -1,4 +1,4 @@
-"""Match the pace of intact filmed frames to a local reply's actual audio clock."""
+"""Drive the filmed actor's face from the current reply's audio clock."""
 from dataclasses import dataclass, replace
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
@@ -7,6 +7,8 @@ import math
 from pathlib import Path
 
 from PySide6.QtGui import QImage, QPainter
+from speech_motion import movement
+from speech_surface import SpeechSurface, jaw_path
 
 
 @lru_cache(maxsize=1)
@@ -45,6 +47,12 @@ class PortraitTrack:
         if len(self.video) != offsets[-1]:
             raise ValueError('Incomplete camera footage')
         self.offsets = offsets
+        self.surface = None
+        try:
+            self.surface = SpeechSurface(folder, self.video, offsets)
+            _decoder().submit(self.surface.prepare)
+        except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError):
+            pass  # Legacy bundles and source builds without the native library.
         self.positions = ()
         self.lips = b''
         try:
@@ -145,7 +153,8 @@ def prepare_film_track(track):
     # Called on the voice worker before it tells the GUI the audio is ready.
     try:
         openness, fps = _bundled_index()
-        return replace(track, film_plan=plan_frames(track, openness, fps))
+        return replace(track, film_plan=plan_frames(track, openness, fps),
+                       motion=track.motion or movement(track))
     except (OSError, ValueError, TypeError, KeyError):
         return track
 
@@ -165,10 +174,14 @@ class RecordedSpeech:
         self.close_frame=None
         self.camera=None
         self.articulate=True
+        self.offset_ms=0
+        self.motion=()
+        self.jaw=()
         self.poses=b''
         self.ahead={}
         self.first_frame=0
         self.last_frame=None
+        self.last_phase=None
         self.take=0
         self.display_index=None
         try:
@@ -194,6 +207,9 @@ class RecordedSpeech:
     def playback(self, track, now):
         self.clear_queue()
         self.poses = articulation(track) if track and self.camera and self.camera.positions else b''
+        self.motion = (track.motion or movement(track)) if (
+            track and self.camera and self.camera.surface and (track.motion or self.portrait)) else ()
+        self.jaw = jaw_path(self.motion)
         self.interval = track.interval if track else .04
         if track is None:
             if self.path:
@@ -204,13 +220,13 @@ class RecordedSpeech:
             start = self.cursor if self.path or now - self.stopped < .45 else None
             self.path = plan.sequence(start) if plan else ()
             self.started = now
-            if start is not None and self.last_frame is not None:
-                self.first_frame = (self.last_frame+1) % len(self.openness)
+            if start is not None and self.last_phase is not None:
+                self.first_frame = (self.last_phase+1) % (2*len(self.openness)-2)
             else:
                 # Start on a front-facing pose, never in the middle of a blink.
                 self.first_frame = (1,43,63,218)[self.take % 4] % len(self.openness)
                 self.take += 1
-            if self.portrait and self.poses and self.articulate and self.path:
+            if self._tracked() and self.path:
                 self._prefetch(0)
 
     def clear_queue(self):
@@ -218,12 +234,36 @@ class RecordedSpeech:
             work.cancel()
         self.ahead.clear()
 
+    def _tracked(self):
+        return bool(self.articulate and (self.motion or (self.portrait and self.poses)))
+
     def _position(self,tick):
-        # The actor moves forward at normal speed. Only the mouth follows
-        # speech cues. Head motion no longer stops or doubles at every consonant.
-        frame = (self.first_frame + tick) % len(self.openness)
-        index = int((tick+.5)/(self.fps*self.interval))
-        return frame, self.poses[index] if index<len(self.poses) else 0
+        # Keep the head, eyes and camera on the recording's clock. Only
+        # articulation moves when the viewer compensates for audio latency.
+        # The endpoints of this take differ by over 50 pixels. Reflect the
+        # camera at its quiet ends while speech continues forward in time.
+        edge = len(self.openness)-1
+        frame = edge-abs(edge-(self.first_frame+tick)%(2*edge))
+        index = math.floor(((tick+.5)/self.fps + self.offset_ms*.001)/self.interval)
+        pose = self.poses[index] if 0<=index<len(self.poses) else 0
+        curve = (self.motion[index] if 0<=index<len(self.motion) else
+                 (1.,)+(0.,)*15 if self.motion else ())
+        jaw = self.jaw[index] if 0<=index<len(self.jaw) else 0.
+        return frame,pose,curve,jaw,self.portrait
+
+    def _read(self,frame,pose,curve,jaw,portrait):
+        if curve:
+            base = (self.camera.read(frame,None) if portrait else QImage.fromData(
+                self.data[self.offsets[frame]:self.offsets[frame+1]], 'JPEG'))
+            try:
+                image = self.camera.surface.draw(base,frame,curve,jaw)
+                if image is not None:
+                    return image
+            except (ValueError,TypeError,IndexError,OverflowError):
+                pass
+            if not portrait:
+                return base
+        return self.camera.read(frame,pose)
 
     def _prefetch(self, start):
         wanted = {self._position(t) for t in range(start,min(len(self.path),start+3))}
@@ -232,46 +272,42 @@ class RecordedSpeech:
         for tick in range(start,min(len(self.path),start+3)):
             key = self._position(tick)
             if key not in self.ahead:
-                self.ahead[key] = _decoder().submit(self.camera.read,*key)
+                self.ahead[key] = _decoder().submit(self._read,*key)
+
+    def _tick(self, now):
+        return min(len(self.path)-1,max(0,int((now-self.started)*self.fps)))
+
+    def presented(self,now):
+        return (self.path and self._tracked() and self.last_phase==self.first_frame+self._tick(now)
+                and self.close_frame==self._position(self._tick(now)))
 
     def picture(self, now):
         if not self.path:
             return QImage()
-        tick = min(len(self.path) - 1, max(0, int((now - self.started) * self.fps)))
+        tick = self._tick(now)
         self.cursor = self.path[tick]
         n = len(self.openness)
         frame = self.cursor if self.cursor < n else 2 * n - 2 - self.cursor
         self.display_index=frame
-        if self.portrait and self.camera:
-            tracked = self.poses and self.articulate
-            frame,pose = self._position(tick) if tracked else (frame,None)
-            if self.close_frame != (frame,pose):
-                work = self.ahead.pop((frame,pose),None)
-                if work is not None and work.done():
-                    self.close_image = work.result()
-                elif tracked and self.last_frame is not None and self.close_frame is not None and tick>0:
-                    # A timer tick can skip the entire prefetch window. Keep
-                    # the latest delivered pose instead of discarding every
-                    # completed frame when the UI is consistently busy.
-                    for key, ready in reversed(self.ahead.items()):
-                        if ready.done() and not ready.cancelled():
-                            self.close_image = ready.result()
-                            self.close_frame = key
-                            self.last_frame = key[0]
-                            break
-                    if work is not None:
-                        self.ahead[(frame,pose)] = work
-                    self._prefetch(tick)
-                    self.display_index=self.last_frame
+        tracked = self._tracked()
+        if self.camera and (self.portrait or tracked):
+            key = self._position(tick) if tracked else (frame,None,(),0.,True)
+            frame = key[0]
+            if self.close_frame != key:
+                work = self.ahead.get(key)
+                if (work is not None and not work.done() and tick>0 and
+                        self.close_frame and self.close_frame[-1]==self.portrait):
+                    # Never jump to a future mouth pose then play backwards.
+                    self.display_index = self.last_frame
                     return self.close_image
-                else:
-                    if work is not None:
-                        work.cancel()
-                    self.close_image = self.camera.read(frame,pose)
-                self.close_frame = (frame,pose)
+                # If the entire lookahead window was missed, resynchronise
+                # directly with the audio rather than showing a stale frame.
+                self.close_image = work.result() if work else self._read(*key)
+                self.close_frame = key
                 if tracked:
                     self._prefetch(tick+1)
             self.last_frame=self.display_index=frame
+            self.last_phase = self.first_frame+tick if tracked else self.cursor
             if not self.close_image.isNull():
                 return self.close_image
         if frame != self.frame:

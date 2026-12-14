@@ -174,7 +174,9 @@ class Renderer(threading.Thread):
                         process = self.spawn([*self.argv, scratch],
                             dict(os.environ,TALKTOAI_CALL_ACTOR=str(int(self.owner.persona))))
                     elif self.backend == 'sapi':
-                        process = self.spawn(self.argv,dict(os.environ,TALKTOAI_CALL_AUDIO=scratch,TALKTOAI_CALL_ACTOR=str(int(self.owner.persona))))
+                        process = self.spawn(self.argv,dict(os.environ,TALKTOAI_CALL_AUDIO=scratch,
+                            TALKTOAI_CALL_ACTOR=str(int(self.owner.persona)),
+                            TALKTOAI_DEVICE_VOICE='1' if self.owner.preference=='fast' else '0'))
                     if process and not self.read(process).get('ready'):
                         raise OSError('The local voice could not start.')
                     while not self.cancel.is_set():
@@ -185,12 +187,15 @@ class Renderer(threading.Thread):
                         if identifier <= self.discard_through:
                             continue
                         file = Path(scratch) / f'{identifier}.wav'
+                        phones = None
                         if process is not None:
                             process.stdin.write((json.dumps({'id':identifier,'text':text})+'\n').encode())
                             process.stdin.flush()
                             reply = self.read(process)
                             if reply.get('id') != identifier or not reply.get('ready'):
                                 raise OSError(reply.get('error', 'The local voice returned an invalid response.'))
+                            if self.owner.persona and self.backend in ('kokoro','sapi'):
+                                phones = reply.get('phones')
                         else:
                             one = self.spawn([*self.argv, '--output-file', str(file)])
                             one.communicate(text.encode('utf-8'))
@@ -199,7 +204,7 @@ class Renderer(threading.Thread):
                         if identifier <= self.discard_through:
                             file.unlink(missing_ok=True)
                             continue
-                        track = SpeechTrack.from_wav(file, text)
+                        track = SpeechTrack.from_wav(file, text, phones=phones) if phones else SpeechTrack.from_wav(file, text)
                         if self.owner.persona and not self.cancel.is_set():
                             from recorded_speech import prepare_film_track
                             track = prepare_film_track(track)

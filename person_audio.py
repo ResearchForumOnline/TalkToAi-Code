@@ -1,7 +1,7 @@
 """Local voice activity detection and playback-timed mouth shapes for AI Person."""
 from collections import deque
 import ctypes
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 import math
 from pathlib import Path
@@ -16,12 +16,20 @@ FRAME_SECONDS = .02
 
 
 @lru_cache(maxsize=1)
-def native_analyser():
+def signal_library():
     suffix = '.dll' if sys.platform == 'win32' else '.dylib' if sys.platform == 'darwin' else '.so'
     path = Path(__file__).resolve().parent / 'native' / ('person_signal' + suffix)
     try:
-        function = ctypes.CDLL(str(path)).zero_pcm_stats
-    except (OSError, AttributeError):
+        return ctypes.CDLL(str(path))
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=1)
+def native_analyser():
+    try:
+        function=signal_library().zero_pcm_stats
+    except AttributeError:
         return None
     function.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                          ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
@@ -136,6 +144,8 @@ class SpeechTrack:
     interval: float
     envelope: tuple = ()
     film_plan: object = None
+    phones: tuple = ()
+    motion: tuple = ()
 
     def pose(self, seconds):
         index = int(max(0., seconds) / self.interval)
@@ -144,7 +154,7 @@ class SpeechTrack:
         return self.frames[index]
 
     @classmethod
-    def from_wav(cls, path, text):
+    def from_wav(cls, path, text, *, phones=None):
         levels = []
         with wave.open(str(path)) as wav:
             rate, channels = wav.getframerate(), wav.getnchannels()
@@ -152,6 +162,7 @@ class SpeechTrack:
             if fmt is None or not 1 <= channels <= 8 or not 8000 <= rate <= 192000:
                 return cls((), .04)
             samples = max(1, round(rate * .04))
+            duration = wav.getnframes()/rate
             interval = samples / rate
             while block := wav.readframes(samples):
                 levels.append(pcm_stats(block, fmt, channels, rate))
@@ -179,4 +190,9 @@ class SpeechTrack:
             # Keep the measured energy even when the text estimate places a
             # closed consonant here. A spelling estimate must not mute a vowel.
             envelope.append(opening)
-        return cls(tuple(result), interval, tuple(envelope))
+        from speech_motion import cues, movement, simple_shapes
+        track=cls(tuple(result),interval,tuple(envelope),phones=cues(phones,duration,rate))
+        if not track.phones:
+            return track
+        curves=movement(track)
+        return replace(track,motion=curves,frames=simple_shapes(track.frames,track.envelope,curves))

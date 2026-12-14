@@ -10,6 +10,8 @@
 #define EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
+#include "face_surface.h"
+
 template <typename T> static T read_sample(const unsigned char* data) {
     T value;
     std::memcpy(&value, data, sizeof(value));

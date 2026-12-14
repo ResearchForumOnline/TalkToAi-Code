@@ -1,12 +1,35 @@
 """Run optional local speech engines inside the user's media Python environment."""
 import argparse
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
 import wave
+
+
+def timed_model(model):
+    """Expose Kokoro's per-token frame count for our exact quantised release.
+
+    This export uses the duration internally before CumSum, but only returns
+    waveform. Append a GraphProto Cast and output in memory. No extra pass,
+    disk writes or ONNX build tools in the user's media environment.
+    """
+    path = Path(model)
+    if path.stat().st_size != 92361116:
+        return None
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != 'fbae9257e1e05ffc727e951ef9b9c98418e6d79f1c9b6b13bd59f5c9028a1478':
+        return None
+    # Encoded by onnx.helper.make_node('Cast', ['/encoder/Gather_output_0'],
+    # ['duration'], to=TensorProto.INT64) and the matching INT64[tokens]
+    # make_tensor_value_info. Graph starts at 29 in this pinned ModelProto.
+    output = (b'\n5\n\x18/encoder/Gather_output_0\x12\x08duration"\x04Cast*\t\n\x02to\x18\x07\xa0\x01\x02'
+              b'b\x1c\n\x08duration\x12\x10\n\x0e\x08\x07\x12\n\n\x08\x12\x06tokens')
+    end = 29 + 92360917
+    return b''.join((raw[:25], b'\xaa\xa2\x85,', memoryview(raw)[29:end], output, raw[end:]))
 
 
 @contextmanager
@@ -24,22 +47,66 @@ def kokoro_reader(model, voice, directory):
     options.inter_op_num_threads = 1
     options.add_session_config_entry('session.intra_op.allow_spinning', '0')
     options.add_session_config_entry('session.inter_op.allow_spinning', '0')
-    session = ort.InferenceSession(str(model), sess_options=options, providers=['CPUExecutionProvider'])
+    def load(source):
+        return ort.InferenceSession(source, sess_options=options, providers=['CPUExecutionProvider'])
+    session = None
+    calibrated = False
+    if os.getenv('TALKTOAI_CALL_ACTOR')=='1' and hasattr(Kokoro,'create_timed'):
+        try:
+            timed = timed_model(model)
+            if timed:
+                session = load(timed)
+                calibrated = True
+            del timed
+        except Exception:
+            # Older runtimes and other exports must still be able to speak.
+            session = None
+    if session is None:
+        session = load(str(model))
     with tempfile.TemporaryDirectory(dir=directory) as workspace:
         bank = Path(workspace) / 'voices.npz'
         np.savez(bank, selected=styles)
-        reader = Kokoro.from_session(session, str(bank))
+        # Kokoro 0.6 validates the source path even for a memory session.
+        # Leave ORT's own reload settings intact.
+        if getattr(session,'_model_path',None) is None:
+            class VoiceSession:
+                _model_path = str(model)
+                def __getattr__(self, name):
+                    return getattr(session, name)
+            try:
+                reader = Kokoro.from_session(VoiceSession(), str(bank))
+            except Exception:
+                calibrated = False
+                session = load(str(model))
+                reader = Kokoro.from_session(session, str(bank))
+        else:
+            reader = Kokoro.from_session(session, str(bank))
         with reader.voices:
+            # The padded timing output of the pinned export trails acoustic
+            # releases by about two 25 ms steps. Never offset other exports.
+            reader.call_preroll_ms = 50 if calibrated else 0
             yield reader, 'en-gb' if voice.stem.startswith('b') else 'en-us'
 
 
 def render(reader, language, output, text):
     import numpy as np
     speed = 1.06 if os.getenv('TALKTOAI_CALL_ACTOR')=='1' else 1.
-    samples, rate = reader.create(text, voice='selected', lang=language, speed=speed)
+    cues = []
+    if (os.getenv('TALKTOAI_CALL_ACTOR')=='1' and getattr(reader,'has_timings',False)
+            and hasattr(reader,'create_timed')):
+        try:
+            samples, rate, spoken = reader.create_timed(text, voice='selected',lang=language,speed=speed)
+            offset = getattr(reader,'call_preroll_ms',0)
+            cues = [[s.phoneme,max(0,round(s.start*1000)-offset),
+                     max(0,round(s.end*1000)-offset)] for s in spoken]
+        except (AttributeError, IndexError, TypeError, ValueError, RuntimeError):
+            samples, rate = reader.create(text, voice='selected', lang=language, speed=speed)
+    else:
+        samples, rate = reader.create(text, voice='selected', lang=language, speed=speed)
     with wave.open(str(output), 'wb') as wav:
         wav.setparams((1, 2, rate, 0, 'NONE', 'not compressed'))
         wav.writeframes((np.clip(samples, -1, 1) * 32767).astype('<i2').tobytes())
+    return cues
 
 
 def speak(model, voice, output, text):
@@ -56,11 +123,11 @@ def serve(model, voice, directory):
             if type(job) is not int or job < 0:
                 raise ValueError('Invalid speech request identifier')
             try:
-                render(reader, language, directory / f'{job}.wav', request['text'])
+                cues = render(reader, language, directory / f'{job}.wav', request['text'])
             except Exception as exc:
                 print(json.dumps({'id': job, 'error': str(exc)}), flush=True)
             else:
-                print(json.dumps({'id': job, 'ready': True}), flush=True)
+                print(json.dumps({'id': job, 'ready': True, 'phones': cues}), flush=True)
 
 
 def listen(model):

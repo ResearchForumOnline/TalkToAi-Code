@@ -641,6 +641,7 @@ class PersonPage(QWidget):
         self.videos.setText('Video options')
         self.videos.setPopupMode(QToolButton.InstantPopup)
         self.video_menu=QMenu(self.videos)
+        self.speech_menu=QMenu('Lip sync · filmed speech',self.videos)
         self.video_menu.aboutToShow.connect(self._video_menu)
         self.videos.setMenu(self.video_menu)
         controls.addWidget(self.videos)
@@ -885,6 +886,16 @@ class PersonPage(QWidget):
     def _recent_run(self):
         return _last_run([*self.history,{}])
 
+    def _speech_timing(self,ms):
+        self.stage.set_lip_offset(ms)
+        self.save()
+
+    def _test_speech(self):
+        if self.voice.active and not self.stop_event and not self.voice.responding:
+            self.voice.begin_reply()
+            self.voice.feed('Maybe. Blue balloons, five red flowers, and a really big smile.')
+            self.voice.finish()
+
     def _video_menu(self):
         self.video_menu.clear()
         procedural = self.video_menu.addAction('Use 3D avatar')
@@ -903,6 +914,21 @@ class PersonPage(QWidget):
         responsive.setChecked(self.stage.responsive)
         responsive.toggled.connect(self.stage.set_responsive)
         responsive.toggled.connect(self.save)
+        timing=self.speech_menu
+        timing.clear()
+        self.video_menu.addMenu(timing)
+        timing.setEnabled(self.stage.responsive and self.stage.original_speech and
+                          not self.stage.procedural and self.stage.motion)
+        demo=timing.addAction('Test lip sync' if self.voice.active else 'Start a call to test lip sync',
+                              self._test_speech)
+        demo.setEnabled(self.voice.active and not self.stop_event and not self.voice.responding)
+        timing.addSeparator()
+        for ms in (0,40,80,120,-40,-80,-120):
+            label='Automatic timing' if not ms else f'Move lips {abs(ms)} ms '+('earlier' if ms>0 else 'later')
+            action=timing.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(ms==self.stage.film.offset_ms)
+            action.triggered.connect(lambda _,value=ms:self._speech_timing(value))
         economy=self.video_menu.addAction('Low power · 15 fps, pause GPU lip sync')
         economy.setCheckable(True)
         economy.setChecked(self.stage.low_power)
@@ -990,6 +1016,7 @@ class PersonPage(QWidget):
             self.stage.set_low_power(data.get('low_power') is True)
             self.stage.set_close_camera(data.get('close_camera', True) is not False)
             self.stage.set_responsive(data.get('responsive', True) is not False)
+            self.stage.set_lip_offset(data.get('lip_offset_ms'))
             self.stage.use_live_gpu(data.get('live_gpu',True) is not False)
             self.stage.set_original_speech(data.get('original_speech',True) is not False)
             self.stage.set_procedural(data.get('procedural') is True)
@@ -1006,7 +1033,8 @@ class PersonPage(QWidget):
                     voice=self.voice.output.preference,motion=self.motion.isChecked(),live_gpu=self.stage.live_gpu,
                     original_speech=self.stage.original_speech,procedural=self.stage.procedural,low_power=self.stage.low_power,
                     close_camera=self.stage.close_camera,call_agent=self.stage.call_agent,effects=self.effects.isChecked(),
-                    responsive=self.stage.responsive,todo=(task_checklist.saved(self.todo) or {}).get('steps',[]))
+                    responsive=self.stage.responsive,lip_offset_ms=self.stage.film.offset_ms,
+                    todo=(task_checklist.saved(self.todo) or {}).get('steps',[]))
         try:
             atomic_write(self.file,json.dumps(data,ensure_ascii=False).encode('utf-8'))
         except OSError as exc:

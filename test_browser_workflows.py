@@ -59,8 +59,22 @@ class BrowserWorkflowTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown();cls.server.server_close();cls.thread.join(2)
+    def _cleanup_profile(self):
+        # On Windows the disposable browser's cache utility may release its
+        # last file handle just after the parent process exits. Retry only
+        # cleanup of this test's directory and propagate any persistent error.
+        deadline=time.monotonic()+5
+        while True:
+            try:
+                self.folder.cleanup()
+                return
+            except OSError as exc:
+                if getattr(exc,'winerror',None) not in (5,32,145) or time.monotonic()>=deadline:
+                    raise
+                time.sleep(.1)
+
     def setUp(self):
-        self.folder=tempfile.TemporaryDirectory();self.addCleanup(self.folder.cleanup)
+        self.folder=tempfile.TemporaryDirectory();self.addCleanup(self._cleanup_profile)
         self.tools=BrowserTools(self.folder.name,threading.Event());self.addCleanup(self.tools.close)
         self.tools.execute('open',self.url)
     def test_preview_is_a_local_thumbnail_bound_to_the_observed_tab(self):

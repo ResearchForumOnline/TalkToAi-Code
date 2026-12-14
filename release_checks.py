@@ -306,6 +306,19 @@ def smoke(destination):
         spoken = video_stage.film.picture(.16)
         result['zero_portrait'] = all((image.width(),image.height())==(1056,792)
                                       for image in (frame,spoken))
+        # Require the software renderer, its camera measurements and the
+        # actual photographic textures in each distributed app.
+        camera = video_stage.film.camera
+        result['zero_speech_surface'] = False
+        if camera and camera.surface:
+            source = camera.read(1,None)
+            shut = camera.surface.draw(source,1,[0,1]+[0]*14)
+            opened = camera.surface.draw(source,1,[0]*4+[1]+[0]*11)
+            result['zero_speech_surface'] = bool(
+                video_stage.film.motion and shut and opened
+                and shut.copy(415,345,185,70) != opened.copy(415,345,185,70)
+                and shut.copy(490,435,60,45) != opened.copy(490,435,60,45)
+                and shut.copy(380,180,255,85) == opened.copy(380,180,255,85))
         from call_motion import AGENTS, portrait as agent_portrait
         from person_video import SHOTS, REACTIONS
         tracks = json.loads((REACTIONS/'eyes.json').read_bytes())
@@ -652,6 +665,7 @@ def smoke(destination):
             ('guided_connections','astra_api','ionq_compare'))
         if getattr(__import__('sys'),'frozen',False):
             result['passed'] = result['passed'] and result.get('zero_native_audio',False)
+            result['passed'] = result['passed'] and result.get('zero_speech_surface',False)
         if desktop_worker_check:result['passed']=result['passed'] and result.get('desktop_worker',False)
         if getattr(__import__('sys'),'frozen',False):result['passed']=result['passed'] and result.get('bundled_game_assets',False)
         if os.name=='nt' and getattr(__import__('sys'),'frozen',False):result['passed']=result['passed'] and result.get('per_monitor_v2',False)

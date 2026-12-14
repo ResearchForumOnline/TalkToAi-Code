@@ -970,6 +970,137 @@ class PerformanceTests(unittest.TestCase):
                 page.close()
 
 
+class SpeechMotionTests(unittest.TestCase):
+    def test_long_replies_keep_camera_continuity_across_phrase_boundaries(self):
+        film=RecordedSpeech(LIBRARY.parent/'zero-avatar')
+        film.portrait=True
+        track=SpeechTrack((('wide',.9),)*20,.04)
+        film.playback(track,0.)
+        film.first_frame=247
+        self.assertEqual([film._position(i)[0] for i in range(6)],[247,248,249,248,247,246])
+        film.picture(.161)
+        self.assertTrue(film.presented(.18))
+        self.assertFalse(film.presented(.205))
+        film.playback(None,.2)
+        film.playback(track,.29)
+        self.assertEqual(film._position(0)[0],246)
+        film.playback(None,.4)
+
+    def test_sound_timing_and_windows_clock(self):
+        from speech_motion import cues, PRESS, EE, REST, FV, OO, TH
+        self.assertEqual(cues([['p',0,40],['ˈ',40,60],['i',60,140],['ː',140,160]],.16),
+                         ((PRESS,0,40),(EE,40,160)))
+        self.assertEqual(cues([['#21',0,50],['#18',50,80],['#7',80,160],['#17',160,220]],.22,22050),
+                         ((PRESS,0,50),(FV,50,80),(OO,80,160),(TH,160,220)))
+        # Real SAPI desktop output with 16 kHz positions on a 22.05 kHz WAV.
+        self.assertEqual(cues([['#21',137,217],['#0',2521,3271]],2.579,22050),
+                         ((PRESS,99,179),(REST,1829,2579)))
+        for bad in (None,42,'bad',[],['s'],['b',0,-1],['#25',30,40],['a',0,700],
+                    ['b',True,50],['u',2,50],['#1',3,2],['#3',0,float('inf')]):
+            self.assertEqual(cues([['b',5,20],bad],.25),())
+
+    def test_short_stops_seal_without_snapping_the_jaw(self):
+        from speech_motion import cues, movement, PRESS, REST, OO
+        from speech_surface import jaw_path
+        phones=cues([['a',0,155],['b',155,180],['u',180,330],['p',330,372],['a',372,500]],.64)
+        levels=(1.,)*12+(0.,)*4
+        track=SpeechTrack((('wide',1.),)*16,.04,levels,phones=phones)
+        rows=movement(track)
+        for row in rows:
+            self.assertEqual(len(row),16)
+            self.assertGreaterEqual(min(row),0.)
+            self.assertAlmostEqual(sum(row),1.)
+        self.assertEqual(rows[3][PRESS],1.)
+        self.assertEqual(rows[7][PRESS],1.)
+        self.assertGreater(rows[5][OO],.7)
+        self.assertEqual(rows[-1][REST],1.)
+        jaw=jaw_path(rows)
+        self.assertGreater(jaw[3],1.)
+        self.assertLess(max(abs(a-b) for a,b in zip(jaw,jaw[1:])),8.1)
+        self.assertEqual(movement(SpeechTrack((),.04)),())
+
+    def test_voice_track_carries_measured_cues_into_both_cameras(self):
+        from recorded_speech import prepare_film_track
+        from speech_motion import PRESS
+        from array import array
+        import wave
+        with TemporaryDirectory() as d:
+            path=Path(d)/'speech.wav'
+            with wave.open(str(path),'wb') as wav:
+                wav.setparams((1,2,16000,0,'NONE','NONE'))
+                wav.writeframes(array('h',([5100]*40+[-5100]*40)*120).tobytes())
+            track=SpeechTrack.from_wav(path,'eeeee',phones=[['m',0,180],['u',180,400],['f',400,600]])
+            self.assertEqual(track.motion[1][PRESS],1.)
+            self.assertEqual(track.pose(.05),('rest',0.))
+            self.assertEqual(track.pose(.26)[0],'round')
+            plain=SpeechTrack.from_wav(path,'eeeee',phones=[['a',800,880]])
+            self.assertFalse(plain.phones)
+            self.assertEqual(len(prepare_film_track(plain).motion),len(plain.frames))
+        film=RecordedSpeech(LIBRARY.parent/'zero-avatar')
+        film.portrait=True
+        film.playback(prepare_film_track(track),0.)
+        before=film._position(1)
+        film.offset_ms=120
+        self.assertEqual(film._position(1)[0],before[0])
+        self.assertNotEqual(film._position(1)[1],before[1])
+        self.assertEqual(film.picture(.2).width(),1056)
+        film.portrait=False
+        self.assertEqual(film.picture(.2).width(),960)
+        film.playback(None,.3)
+        self.assertFalse(film.motion or film.ahead or film.jaw)
+
+    def test_surface_moves_the_lower_face_only_and_rejects_bad_input(self):
+        from person_audio import native_analyser
+        from PySide6.QtGui import QImage
+        film=RecordedSpeech(LIBRARY.parent/'zero-avatar')
+        camera=film.camera
+        if not native_analyser():
+            # Source-only jobs still exercise the legacy camera and its tiles.
+            self.assertIsNone(camera.surface)
+            self.assertNotEqual(camera.read(1,0),camera.read(1,3))
+            return
+        self.assertIsNotNone(camera.surface)
+        for k in (1,77,211):
+            frame=camera.read(k,None)
+            x,y=map(round,camera.surface.rows[k][:2])
+            a=camera.surface.draw(frame,k,[0,1]+[0]*14)
+            b=camera.surface.draw(frame,k,[0]*4+[1]+[0]*11)
+            self.assertNotEqual(a.copy(x-52,y+25,105,52),b.copy(x-52,y+25,105,52))
+            self.assertNotEqual(a.copy(x-30,y+105,60,40),b.copy(x-30,y+105,60,40))
+            self.assertEqual(a.copy(0,0,1056,y-50),frame.copy(0,0,1056,y-50))
+            self.assertEqual(frame,camera.read(k,None))
+        for weights in ([0]*16,[1.]+[0]*14,[float('nan')]*16,[-1]*16):
+            self.assertIsNone(camera.surface.draw(frame,0,weights))
+        self.assertIsNone(camera.surface.draw(QImage(96,96,QImage.Format_RGB32),0,[1]+[0]*15))
+
+    def test_lip_sync_menu_preview_is_local_and_delay_is_saved(self):
+        app=QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as directory:
+            page=ai_person.PersonPage(directory,motion=True)
+            self.addCleanup(page.close)
+            page._video_menu()
+            page._video_menu()
+            menu=page.speech_menu
+            self.assertIn(menu.menuAction(),page.video_menu.actions())
+            self.assertFalse(menu.actions()[0].isEnabled())
+            next(a for a in menu.actions() if '80 ms later' in a.text()).trigger()
+            self.assertEqual(page.stage.film.offset_ms,-80)
+            restored=ai_person.PersonPage(directory,motion=True)
+            self.addCleanup(restored.close)
+            self.assertEqual(restored.stage.film.offset_ms,-80)
+            restored.stage.set_lip_offset('120')
+            self.assertEqual(restored.stage.film.offset_ms,0)
+            with patch.object(page,'voice',Mock(active=True,responding=False)) as voice:
+                page._test_speech()
+                voice.feed.assert_called_once()
+                voice.finish.assert_called_once()
+                voice.responding=True
+                page._test_speech()
+                voice.feed.assert_called_once()
+            self.assertFalse(page.history)
+            app.processEvents()
+
+
 class ResponsiveCallTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

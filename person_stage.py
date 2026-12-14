@@ -89,6 +89,10 @@ class PersonStage(QWidget):
                 self.deck.react(shot)
         # Video and lip sync share one presentation clock. Idle video only
         # repaints when a new decoded frame is ready.
+        if (self.phase=='speaking' and self.original_speech and self.film.path
+                and not self.priority and not self.hand_steps and not self.procedural
+                and self.film.presented(time.monotonic())):
+            return
         if self._frame_dirty or self.procedural or self.phase=='speaking' or self.hand_steps:
             self._frame_dirty=False
             self.update()
@@ -103,6 +107,7 @@ class PersonStage(QWidget):
 
     def set_responsive(self,enabled):
         self.responsive=self.film.articulate=bool(enabled)
+        self.film.clear_queue()
         self.listener.reset()
         if not enabled and self.deck.performance.meta.get('shot') and self.deck.performance.key:
             self.interrupt()
@@ -126,10 +131,16 @@ class PersonStage(QWidget):
             return self.mood
         return self.call_agent
 
+    def set_lip_offset(self,ms):
+        self.film.offset_ms=ms if type(ms) is int and ms in range(-120,121,40) else 0
+        self.film.clear_queue()
+        self.update()
+
     def set_low_power(self,enabled):
         self.low_power=self.deck.low_power=bool(enabled)
         self._camera()
-        self.timer.setInterval(67 if enabled else 33)
+        self.timer.setInterval(67 if enabled else 15 if self.track and self.original_speech
+                               and not self.procedural else 33)
         if enabled:
             self.neural.close()
         else:
@@ -198,6 +209,8 @@ class PersonStage(QWidget):
 
     def _camera(self):
         enabled = self.close_camera and self.original_speech and not self.low_power
+        if self.film.portrait!=enabled:
+            self.film.clear_queue()
         self.film.portrait = enabled
         self.deck.set_portrait(enabled)
         self._frame_dirty=True
@@ -337,8 +350,13 @@ class PersonStage(QWidget):
 
     def playback(self,track):
         self.track,self.track_start=track,time.monotonic()
+        # A 40 ms timer can round to 47 ms on Windows. Sample the playback
+        # clock more often but request only one paint per 25 fps frame.
+        filmed = track and self.original_speech and not self.procedural
+        self.timer.setInterval(67 if self.low_power else 15 if filmed else 33)
         if self.original_speech and not self.procedural:
             self.film.playback(track, self.track_start)
+            self.update()
         if self.phase=='speaking' and track is not None:
             self._automatic('speaking')
         if not self.procedural and not self.low_power and self.live_gpu and not self.original_speech:
