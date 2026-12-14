@@ -133,6 +133,6 @@ In Code, try “Open https://example.org/ and tell me the page title and source 
 
 TalkToAi Code is free to use commercially under the MIT license. If your company group uses it commercially and earned more than US$1 million in consolidated net profit in its last financial year, please consider a voluntary US$1,000 annual contribution per group. To arrange a contribution, use the Contact link on [TalkToAi.org](https://talktoai.org/).
 
-[Cite TalkToAi Code](CITATION.cff)
+[Cite TalkToAi Code](CITATION.cff) · [Research and evaluations](https://talktoai.org/research/) · Shafaet Brady Hussain · [ORCID iD 0009-0003-3420-7544](https://orcid.org/0009-0003-3420-7544)
 
 [Source downloads and SHA-256 checksums](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [MIT license](LICENSE)
