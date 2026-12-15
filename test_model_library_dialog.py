@@ -34,6 +34,32 @@ class ModelDialogTests(unittest.TestCase):
     def run_worker(self):
         self.threads.call_args.kwargs['target']()
 
+    def test_spectramind_is_first_and_prepares_the_correct_local_large_model(self):
+        button = self.dialog.presets[0]
+        self.assertEqual(button.text(), 'Install SpectraMind Q')
+        self.assertIn('shafire/SpectraMind-Q', button.toolTip())
+        self.selected.assert_not_called()
+        with patch.object(ui, 'prepare_qwen4', return_value=self.root / 'q.gguf') as prepare:
+            button.click()
+            self.run_worker()
+        self.assertEqual(prepare.call_args.args[0], self.root)
+        self.assertEqual(prepare.call_args.args[3], 'spectramind-q')
+        self.selected.assert_called_once_with('spectramind-q', 'local_large')
+
+    def test_import_buttons_keep_their_own_verification_target(self):
+        path = self.root / 'renamed.gguf'
+        for button, model in [(self.dialog.use_spectramind_file, 'spectramind-q'),
+                              (self.dialog.use_v2_file, ui.QWEN4_RESEARCH_MODEL)]:
+            with self.subTest(model=model), patch.object(
+                    ui.QFileDialog, 'getOpenFileName', return_value=(str(path), '')), patch.object(
+                    self.dialog, '_setup_qwen4') as setup:
+                button.click()
+                setup.assert_called_once_with(model=model, source=path)
+        with patch.object(ui.QFileDialog, 'getOpenFileName', return_value=('', '')), patch.object(
+                self.dialog, '_setup_qwen4') as setup:
+            self.dialog.use_spectramind_file.click()
+            setup.assert_not_called()
+
     def test_qwen4_reuses_previous_drive_when_new_downloads_move(self):
         previous=self.root/'other-drive'
         shard=previous/'model.gguf'

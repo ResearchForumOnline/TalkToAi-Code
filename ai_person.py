@@ -20,7 +20,8 @@ from chat_intent import chat_web_query, media_request, neutral_greeting, request
 from chat_web import lookup_chat_web, public_source_url
 from github_connector import clean_run_links, workflow_report, workflow_request
 from model_library import DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL
-from qwen4_runtime import EDITIONS, NATIVE_QWEN_MODELS, QWEN4_LABEL, QWEN4_MODEL, QWEN4_RESEARCH_MODEL
+from qwen4_runtime import EDITIONS, NATIVE_QWEN_MODELS, QWEN4_LABEL, QWEN4_MODEL
+from model_library import DEFAULT_LOCAL_LARGE_MODEL
 from quantum_math import quantum_reply
 from evidence_graph import evidence_reply
 from person_stage import MOODS, PersonStage
@@ -178,7 +179,7 @@ def pick_model(choice, records, hardware, residency, *, qwen4_ready=False):
     return matching_model(names, DEFAULT_LOCAL_MODEL) or min(names, key=lambda n: next((r.get('size') or 10**15 for r in records if r['name']==n), 10**15), default=DEFAULT_LOCAL_MODEL)
 
 
-def installed_choice(state, choice, qwen4_ready=False, native_default=QWEN4_MODEL):
+def installed_choice(state, choice, qwen4_ready=False, native_default=DEFAULT_LOCAL_LARGE_MODEL):
     from hardware_probe import cached
     from routing import LOCAL_PORT, installed_model_records, matching_model
     from runtime_diagnostics import running_probe, resident_model
@@ -197,7 +198,7 @@ def installed_choice(state, choice, qwen4_ready=False, native_default=QWEN4_MODE
     return model, matching_model([r['name'] for r in records], model), resident_model(residency, model) or {}
 
 
-def preload(state, choice, stop, native_ready=False, native_default=QWEN4_MODEL, native_profile=None):
+def preload(state, choice, stop, native_ready=False, native_default=DEFAULT_LOCAL_LARGE_MODEL, native_profile=None):
     from agent_core import stream_chat
     from routing import LOCAL_PORT
     try:
@@ -328,7 +329,7 @@ def _device_demo(state):
 
 
 def reply(state, history, choice, stop, emit, *, native_profile=None, native_ready=False, performance_note='', call_style='natural', call_agent='zero',
-          browser_name='auto', search_engine='auto', native_default=QWEN4_MODEL, warm_done=None, github_context=('', '')):
+          browser_name='auto', search_engine='auto', native_default=DEFAULT_LOCAL_LARGE_MODEL, warm_done=None, github_context=('', '')):
     question=history[-1]['content']
     if stop.is_set():
         return
@@ -499,10 +500,10 @@ class PersonPage(QWidget):
     setupVideo = Signal()
 
     def __init__(self, state, parent=None, *, motion=True, native_profile=None, native_ready=None, native_release=None,
-                 create_in_studio=None, web_settings=None, native_default=QWEN4_MODEL, github_context=None, code_draft=None, connections=None):
+                 create_in_studio=None, web_settings=None, native_default=DEFAULT_LOCAL_LARGE_MODEL, github_context=None, code_draft=None, connections=None):
         super().__init__(parent)
         self.state = Path(state)
-        self.native_default = native_default if native_default in NATIVE_QWEN_MODELS else QWEN4_RESEARCH_MODEL
+        self.native_default = native_default if native_default in NATIVE_QWEN_MODELS else DEFAULT_LOCAL_LARGE_MODEL
         self.native_profile = native_profile
         self.native_ready = native_ready or (lambda:False)
         self.native_release = native_release
@@ -578,7 +579,7 @@ class PersonPage(QWidget):
         self.choice.setToolTip('Auto chooses a local model for this computer. A selected model stays pinned for calls.')
         for title, model in [('Auto · responsive local calls', 'auto'), ('OpenZero 1.7B',DEFAULT_LOCAL_MODEL),
                              ('Qwen3.5 9B','qwen3.5:9b'), ('Qwen3 8B','qwen3:8b'),
-                             (QWEN4_LABEL+' · Local large',QWEN4_MODEL),('Qwen3.6 35B A3B',QWEN_LOCAL_MODEL)]:
+                             (QWEN4_LABEL+' · Original',QWEN4_MODEL),('Qwen3.6 35B A3B',QWEN_LOCAL_MODEL)]:
             self.choice.addItem(title, model)
         for key, (label, *_) in EDITIONS.items():
             self.choice.addItem(label, key)
@@ -1189,7 +1190,7 @@ class PersonPage(QWidget):
 
     def set_native_default(self, model):
         # Refresh Auto after an install without overwriting a pinned call choice.
-        self.native_default = model if model in NATIVE_QWEN_MODELS else QWEN4_RESEARCH_MODEL
+        self.native_default = model if model in NATIVE_QWEN_MODELS else DEFAULT_LOCAL_LARGE_MODEL
 
     def _native_available(self, choice):
         if choice in EDITIONS:

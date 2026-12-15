@@ -22,7 +22,7 @@ import zipfile
 
 from inkling_models import _usable
 from inkling_runtime import _choose_port, _digest, _download_pinned_archive, _log_tail, _request_local_json
-from model_library import (DownloadCancelled, ModelFile, NATIVE_QWEN_MODELS, QWEN4_MODEL,
+from model_library import (SPECTRAMIND_Q_MODEL, DownloadCancelled, ModelFile, NATIVE_QWEN_MODELS, QWEN4_MODEL,
                            QWEN4_RESEARCH_MODEL, QWEN4_RESEARCH_V1_MODEL, QWEN4_RUNTIME_MODEL, download_files)
 from model_storage import _plain, display_path, library_root, storage_lock
 from providers import ProviderProfile, forget_session_api_key, store_api_key
@@ -52,6 +52,10 @@ QWEN4_FILES = (
               '419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4'),
 )
 EDITIONS = {
+    SPECTRAMIND_Q_MODEL: ('SpectraMind Q', 'shafire/SpectraMind-Q',
+                          '3cd9a1ac25f6b090fba6a609f16503a8c545cc2a',
+                          (ModelFile('SpectraMind-Q-UD-IQ3_S.gguf', 30_130_816_192,
+                                     '714ef140c7618cd8f988097fbd2ae4923b097adafb98f8b7efe57eca7418d1a2'),)),
     QWEN4_RESEARCH_MODEL: ('TalkToAi Qwen4 Research v2', 'shafire/Qwen4-35B-A3B-TALKTOAICODE-Research-v2-GGUF',
                           '94b8ee2bc7899a7ee3018912f6f18d50e93ac065',
                           (ModelFile('Qwen4-TALKTOAICODE-Research-v2.gguf', 31_343_941_472,
@@ -98,7 +102,7 @@ def owns_local_profile(profile, url, model):
 
 
 def download_qwen4(root, cancel, notify, model=QWEN4_MODEL):
-    """Both GGUF shards must stay together. The second holds the n-gram table."""
+    """Fetch the pinned single GGUF or every required shard of the split edition."""
     _, repo, revision, files = edition(model)
     def verified(folder):
         _save_receipt(folder, cancel, model)
@@ -143,7 +147,7 @@ def _stamps(root, model):
 
 
 def installed_weights(folder, model=QWEN4_MODEL):
-    """A receipt from verified setup covers both shards; detect replaced or edited weights."""
+    """Check that every model file still matches the verified installation receipt."""
     try:
         root = library_root(folder)
         receipt = _plain(root / receipt_name(model))
@@ -334,6 +338,8 @@ def _command(executable, weights, port, cpu, model=QWEN4_MODEL):
             '--ctx-size', str(QWEN4_CONTEXT), '-b', '256', '-ub', '128',
             '--reasoning-effort', 'high', '--no-warmup', '--log-verbosity', '4',
             '--top-k', '20', '--top-p', '0.95', '--min-p', '0.0', '--temp', '1.0']
+    if model == SPECTRAMIND_Q_MODEL:
+        args.append('--offline')
     # b12969 classifies per_layer_token_embd as an input-layer tensor, always on
     # the CPU. A manual override disables llama.cpp's automatic GPU fitting.
     return args + (['--device', 'none', '-ngl', '0'] if cpu else ['--fit', 'on', '--fit-target', '1024'])

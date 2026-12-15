@@ -4,7 +4,13 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.15.3.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.15.4.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+
+## Run SpectraMind Q locally in 9.6.4
+
+Open **Models → Recommended → Install SpectraMind Q**. The new **Local large** default is a [Qwen4 35B A3B model](https://huggingface.co/shafire/SpectraMind-Q) in one 30.13 GB GGUF. If you have the file, choose **Use an existing SpectraMind Q file**. TalkToAi checks its SHA-256 and prepares llama.cpp on your chosen drive. You can then run the model offline without an API key or Ollama. Web tools and hosted providers still use the network.
+
+Try asking **“A qubit is in the state (3|0⟩ + 4|1⟩)/5. What is the probability of measuring 1?”** Check the answer by squaring the amplitude 4/5. You should get 16/25.
 
 ## Give Zero a different count on each hand in 9.6.3
 
@@ -86,13 +92,13 @@ Use **New session in folder…** to work on a different drive. **Memory** shows 
 
 | System | Download | Install and open |
 | --- | --- | --- |
-| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.3/TalkToAi-Code-9.6.3-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. |
-| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.3/TalkToAi-Code-9.6.3-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
-| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.3/TalkToAi-Code-9.6.3-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.3/TalkToAi-Code-9.6.3-Linux-x86_64.tar.gz) | Make the AppImage executable and open it, or extract the archive and run `./install.sh` for an applications-menu entry. The binaries require glibc 2.35 or newer. |
+| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.4/TalkToAi-Code-9.6.4-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. |
+| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.4/TalkToAi-Code-9.6.4-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
+| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.4/TalkToAi-Code-9.6.4-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.4/TalkToAi-Code-9.6.4-Linux-x86_64.tar.gz) | Make the AppImage executable and open it, or extract the archive and run `./install.sh` for an applications-menu entry. The binaries require glibc 2.35 or newer. |
 
-For local answers, install [Ollama](https://ollama.com/download) if you do not have it. TalkToAi reuses installed models and can set up Ollama on Windows. Choose **Models → Recommended → Install OpenZero 1.7B** to get started with about 1.1 GB of weights. If Qwen3.6 35B A3B already appears under **Installed Ollama**, select it without downloading again.
+For smaller local models, install [Ollama](https://ollama.com/download) if you do not have it. TalkToAi reuses installed models and can set up Ollama on Windows. Choose **Models → Recommended → Install OpenZero 1.7B** to get started with about 1.1 GB of weights. If Qwen3.6 35B A3B already appears under **Installed Ollama**, select it without downloading again.
 
-**Local large defaults to Qwen4 TALKTOAICODE Research v2.** In **Models → Recommended**, choose the [Research v2](https://huggingface.co/shafire/Qwen4-35B-A3B-TALKTOAICODE-Research-v2-GGUF) (31.3 GB, merged fine-tune) or the [Runtime Edition](https://huggingface.co/shafire/Qwen4-35B-A3B-Uncensored-TALKTOAICODE) (31.1 GB, custom chat template). Already have the v2 file? Use the import button to verify it locally. The app checks the published SHA-256 and prepares llama.cpp on the selected drive. Research v1 remains available. Both need substantial memory. Qwen3.6 35B remains a one-click Ollama option. Smaller machines can start with OpenZero 1.7B.
+**Other large models.** Existing Research v2 installations remain available. In **Models → Recommended**, you can also choose [Research v2](https://huggingface.co/shafire/Qwen4-35B-A3B-TALKTOAICODE-Research-v2-GGUF) (31.3 GB, merged fine-tune) or the [Runtime Edition](https://huggingface.co/shafire/Qwen4-35B-A3B-Uncensored-TALKTOAICODE) (31.1 GB, custom chat template). Already have the v2 file? Use the import button to verify it locally. The app checks the published SHA-256 and prepares llama.cpp on the selected drive. Research v1 remains available. Both need substantial memory. Qwen3.6 35B remains a one-click Ollama option. Smaller machines can start with OpenZero 1.7B.
 
 In Code, try “Open https://example.org/ and tell me the page title and source URL.” TalkToAi reads the page in your configured browser and saves the result in the chat. You can also request the page headings. A page can have a title and no headings.
 

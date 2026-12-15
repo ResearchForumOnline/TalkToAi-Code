@@ -30,7 +30,7 @@ from agent_core import AGENT_NAME, ProjectTools, run_agent_zero as run_agent, ru
 from agent_focus import (FOCUS_CHOICES, CustomSpecialist, named_specialist_request, needs_project_kind,
                          normalize_focus, resolve_focus, saved_specialists)
 from routing import choose_route, ensure_local_model, ensure_local_runtime, matching_model
-from model_library import DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL, DownloadCancelled, ollama_store
+from model_library import DEFAULT_LOCAL_LARGE_MODEL, DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL, DownloadCancelled, ollama_store
 from inkling_models import INKLING_PRESETS, prepared_path
 from inkling_runtime import INKLING_CONTEXT, INKLING_MODEL, InklingRuntime, supported as inkling_supported
 from qwen4_runtime import EDITIONS, NATIVE_QWEN_MODELS, QWEN4_RESEARCH_MODEL, edition, QWEN4_CONTEXT, QWEN4_LABEL, QWEN4_MODEL, Qwen4Runtime, installed_weights as qwen4_weights
@@ -265,7 +265,7 @@ class Studio(QMainWindow):
         self.config = {
             'project': str(Path.home() if os.name != 'nt' else (Path.home() / 'Documents' if STORE_PACKAGE and (Path.home() / 'Documents').is_dir() else Path.home() if STORE_PACKAGE else HOME.parent)),
             'local_model': DEFAULT_LOCAL_MODEL,
-            'local_large_model': QWEN4_RESEARCH_MODEL,
+            'local_large_model': DEFAULT_LOCAL_LARGE_MODEL,
             'inkling_model': '',
             'inkling_acceleration': 'auto',
             'server_model': 'qwen3-coder:30b',
@@ -320,6 +320,14 @@ class Studio(QMainWindow):
                     and not qwen4_weights(self._qwen4_folder(QWEN4_RESEARCH_V1_MODEL), QWEN4_RESEARCH_V1_MODEL)):
                 self.config['local_large_model'] = QWEN4_RESEARCH_MODEL
             self.config['research_v2_catalog_seen'] = True
+        # An unused default can follow the catalogue. Never take an installed
+        # edition or a deliberately selected Local large route away from a user.
+        if not self.config.get('spectramind_q_catalog_seen'):
+            if (self.config.get('local_large_model') == QWEN4_RESEARCH_MODEL
+                    and self.config.get('preferred_route') != 'local_large'
+                    and not qwen4_weights(self._qwen4_folder(QWEN4_RESEARCH_MODEL), QWEN4_RESEARCH_MODEL)):
+                self.config['local_large_model'] = DEFAULT_LOCAL_LARGE_MODEL
+            self.config['spectramind_q_catalog_seen'] = True
         self.preferences_manager=AppPreferenceManager(self.config,self.persist_agent_preferences,
             STATE/'app-preference-audit.jsonl')
         self.specialists = saved_specialists(self.config.get('custom_specialists'))
@@ -1480,7 +1488,7 @@ class Studio(QMainWindow):
             self.person = PersonPage(STATE, self, motion=self.config.get('zero_avatar_motion', True) is not False,
                                      native_profile=lambda cancel,notify,model=QWEN4_MODEL:self.qwen4_profile(cancel,notify,model),
                                      native_ready=lambda model=QWEN4_MODEL:bool(installed_weights(self._qwen4_folder(model), model)),
-                                     native_default=self.config.get('local_large_model', QWEN4_RESEARCH_MODEL),
+                                     native_default=self.config.get('local_large_model', DEFAULT_LOCAL_LARGE_MODEL),
                                      native_release=self._release_person_qwen4, create_in_studio=self.create_from_person,
                                      code_draft=self.code_from_person, connections=self.connection_center,
                                      github_context=lambda:((self.task or {}).get('github_url',''), getattr(self, 'github_token', '')),
@@ -2806,10 +2814,10 @@ class Studio(QMainWindow):
             self.status.setText('Set up Inkling in Models and setup. Your draft is kept.')
             self.models_dialog()
             if MODEL_ROUTES[self.route.currentIndex()] == 'inkling' and not self._inkling_weights():return
-        if self._qwen4_selected(MODEL_ROUTES[self.route.currentIndex()]) and not qwen4_weights(self._qwen4_folder(), self.config.get('local_large_model', QWEN4_MODEL)):
-            self.status.setText('Install Qwen4 in Models and setup. Your draft is kept.')
+        if self._qwen4_selected(MODEL_ROUTES[self.route.currentIndex()]) and not qwen4_weights(self._qwen4_folder(), self.config.get('local_large_model', DEFAULT_LOCAL_LARGE_MODEL)):
+            self.status.setText(f"Install {local_model_name(self.config['local_large_model'])} in Models and setup. Your draft is kept.")
             self.models_dialog()
-            if self._qwen4_selected(MODEL_ROUTES[self.route.currentIndex()]) and not qwen4_weights(self._qwen4_folder(), self.config.get('local_large_model', QWEN4_MODEL)):
+            if self._qwen4_selected(MODEL_ROUTES[self.route.currentIndex()]) and not qwen4_weights(self._qwen4_folder(), self.config.get('local_large_model', DEFAULT_LOCAL_LARGE_MODEL)):
                 return
         if not conversation:
             if not self.prepare_task_target(text):return
@@ -3982,7 +3990,7 @@ class Studio(QMainWindow):
             return
         model=self.config['local_large_model' if index==3 else 'local_model']
         if index == 3 and model in NATIVE_QWEN_MODELS:
-            ready = qwen4_weights(self._qwen4_folder(), self.config.get('local_large_model', QWEN4_MODEL)) is not None
+            ready = qwen4_weights(self._qwen4_folder(), self.config.get('local_large_model', DEFAULT_LOCAL_LARGE_MODEL)) is not None
             label, _, _, files = edition(model)
             self.model_setup_label.setText(f'Install {label} for Local large ({sum(f.size for f in files)/1e9:.1f} GB).')
             self.model_setup.setVisible(not ready)
@@ -4312,7 +4320,7 @@ Say **Connect to my server** and enter its host or IP, port and username. Select
 
 ## Models and API providers
 
-**Agent Zero** runs the task using the model you choose. OpenZero 1.7B is the small local default. For **Local large**, open **Models and setup → Recommended → Install Qwen4 35B A3B**. Its two GGUF files use 29.8 GB on your selected model disk. Chat and Code share a private llama.cpp process. Qwen3.6 35B A3B remains available as an Ollama option. **Auto** can select an available configured local or server model. **Server** uses your configured Ollama model and SSH connection. For **API**, use **Private API vault**.
+**Agent Zero** runs the task using the model you choose. OpenZero 1.7B is the small local default. For **Local large**, open **Models and setup → Recommended → Install SpectraMind Q**. The default uses one 30.13 GB GGUF. If you already have it, select **Use an existing SpectraMind Q file** for local verification. Chat and Code share a private llama.cpp process. Qwen3.6 35B A3B remains available as an Ollama option. **Auto** can select an available configured local or server model. **Server** uses your configured Ollama model and SSH connection. For **API**, use **Private API vault**.
 
 The OpenAI preset uses Responses for current GPT and reasoning models. Select the protocol and reasoning effort in the vault if a model needs different settings. Responses supports streaming, function tools and screenshots when the model accepts images. The app disables API response storage and carries encrypted reasoning in memory during the task. Fetch models checks account access to model metadata. OpenAI bills inference separately, and the configurable token ceiling applies per response.
 
@@ -4386,7 +4394,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         def local_route(title,key):
             model=str(self.config.get(key) or '')
             if model in NATIVE_QWEN_MODELS and key == 'local_large_model':
-                ready = qwen4_weights(self._qwen4_folder(), self.config.get('local_large_model', QWEN4_MODEL)) is not None
+                ready = qwen4_weights(self._qwen4_folder(), self.config.get('local_large_model', DEFAULT_LOCAL_LARGE_MODEL)) is not None
                 return (title+' · '+edition(model)[0]+('' if ready else ' · set up'),
                         'Runs the selected, verified GGUF edition with a private llama.cpp server on this computer.')
             missing=(self.local_inventory_names is not None and not matching_model(self.local_inventory_names,model)
@@ -5017,10 +5025,10 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         return route == 'local_large' and self.config.get('local_large_model') in NATIVE_QWEN_MODELS
 
     def _native_large_ready(self):
-        return self._qwen4_selected('local_large') and qwen4_weights(self._qwen4_folder(), self.config.get('local_large_model', QWEN4_MODEL)) is not None
+        return self._qwen4_selected('local_large') and qwen4_weights(self._qwen4_folder(), self.config.get('local_large_model', DEFAULT_LOCAL_LARGE_MODEL)) is not None
 
     def _qwen4_folder(self, model=None):
-        model = model or self.config.get('local_large_model', QWEN4_MODEL)
+        model = model or self.config.get('local_large_model', DEFAULT_LOCAL_LARGE_MODEL)
         if model not in NATIVE_QWEN_MODELS: model = QWEN4_MODEL
         stored = self.config.get('qwen4_model_root')
         current = self.model_download_folder()
@@ -5029,7 +5037,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         return current
 
     def qwen4_profile(self, cancel, notify, model=None):
-        model = model or self.config.get('local_large_model', QWEN4_MODEL)
+        model = model or self.config.get('local_large_model', DEFAULT_LOCAL_LARGE_MODEL)
         if model in EDITIONS:
             return self.qwen4_runtime.profile(self._qwen4_folder(model), cancel, notify, model)
         return self.qwen4_runtime.profile(self._qwen4_folder(QWEN4_MODEL), cancel, notify)
@@ -5094,7 +5102,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
             try:
                 from runtime_diagnostics import report
                 if self._qwen4_selected(config['preferred_route']):
-                    self.bus.event.emit('runtime_diagnostics', self.qwen4_runtime.diagnostic(self._qwen4_folder(), self.config.get('local_large_model', QWEN4_MODEL)))
+                    self.bus.event.emit('runtime_diagnostics', self.qwen4_runtime.diagnostic(self._qwen4_folder(), self.config.get('local_large_model', DEFAULT_LOCAL_LARGE_MODEL)))
                     return
                 runtime = self.inkling_runtime if config['preferred_route'] == 'inkling' else None
                 hardware = runtime.status() if runtime is not None else None

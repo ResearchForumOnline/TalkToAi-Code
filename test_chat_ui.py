@@ -39,6 +39,24 @@ class ChatUITests(unittest.TestCase):
         self.tunnel = self.stack.enter_context(patch('studio.ensure_amd_tunnel'))
         self.agent = self.stack.enter_context(patch('studio.run_agent'))
 
+    def test_spectramind_upgrade_only_changes_an_unused_research_default_once(self):
+        v2 = studio.QWEN4_RESEARCH_MODEL
+        for model, route, installed, seen, expected in [
+                (v2, 'auto', None, False, 'spectramind-q'),
+                (v2, 'auto', self.root / 'v2.gguf', False, v2),
+                (v2, 'local_large', None, False, v2),
+                (v2, 'auto', None, True, v2),
+                ('my-custom-model', 'auto', None, False, 'my-custom-model')]:
+            with self.subTest(model=model, route=route, installed=installed, seen=seen):
+                config = dict(qwen4_catalog_seen=True, research_catalog_seen=True,
+                              research_v2_catalog_seen=True, spectramind_q_catalog_seen=seen,
+                              local_large_model=model, preferred_route=route)
+                self.w.config_path.write_text(json.dumps(config), encoding='utf-8')
+                with patch.object(studio, 'qwen4_weights', return_value=installed):
+                    upgraded = self.make_window()
+                self.assertEqual(upgraded.config['local_large_model'], expected)
+                self.assertTrue(upgraded.config['spectramind_q_catalog_seen'])
+
     def test_zero_hands_a_build_to_code_without_running_a_voice_transcript(self):
         self.w.prompt.setPlainText('My unsent notes')
         original=self.w.task
@@ -233,7 +251,7 @@ class ChatUITests(unittest.TestCase):
                 self.w.send()
                 self.wait_for(lambda: not self.w.busy)
                 answer = self.w.task['messages'][-1]['content']
-                self.assertIn('talktoaicode-qwen4-research', answer)
+                self.assertIn('spectramind-q', answer)
                 self.assertIn('Quantum Zero' if workspace == 'quantum' else 'Agent Zero', answer)
                 self.assertFalse(missing.exists())
         self.w.new_task()
@@ -526,7 +544,7 @@ class ChatUITests(unittest.TestCase):
         restored = self.make_window()
         self.assertEqual(restored.workspace, 'chat')
         self.assertEqual(restored.route.currentIndex(), 3)
-        self.assertIn('Qwen', restored.route.currentText())
+        self.assertIn('SpectraMind Q', restored.route.currentText())
         restored.switch_workspace('code')
         self.assertTrue(restored.right.isVisible())
         self.assertTrue(restored.step_budget.isVisible())

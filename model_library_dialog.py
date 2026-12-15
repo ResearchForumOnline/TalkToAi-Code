@@ -22,7 +22,7 @@ from model_library import (
 from inkling_models import INKLING_PRESETS, INKLING_REPO, prepare_inkling, prepared_path, preset_for_hub, preset_for_path
 from inkling_runtime import ENGINE_TAG
 from qwen4_runtime import (EDITIONS, edition, import_edition, QWEN4_EXPORTS, QWEN4_FILES, QWEN4_LABEL, QWEN4_MODEL, QWEN4_REPO, QWEN4_REVISION,
-                           QWEN4_RESEARCH_MODEL, QWEN4_RESEARCH_V1_MODEL,
+                           SPECTRAMIND_Q_MODEL, QWEN4_RESEARCH_MODEL, QWEN4_RESEARCH_V1_MODEL,
                            installed_weights as qwen4_weights, prepare_qwen4)
 from model_storage import (
     PARTIAL_RETENTION_DAYS, clear_partials, display_path, library_root, native_path,
@@ -92,8 +92,7 @@ class ModelLibraryDialog(QDialog):
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs, 1)
         recommended = self._tab('Recommended')
-        self._preset(recommended, 'Install OpenZero 1.7B', '1.1 GB Q4 for Local',
-                     DEFAULT_LOCAL_MODEL, 'local')
+        self.presets = []
         qwen4_row = QHBoxLayout()
         self.qwen4_button = QPushButton('Use installed '+QWEN4_LABEL if qwen4_weights(self.qwen4_root) else 'Install '+QWEN4_LABEL)
         self.qwen4_button.clicked.connect(self._setup_qwen4)
@@ -110,23 +109,32 @@ class ModelLibraryDialog(QDialog):
             self.presets.append(button)
             self.edition_buttons[key] = button
             row.addWidget(button)
-            detail = {QWEN4_RESEARCH_MODEL: 'Local large default · 35B A3B · reasoning and tool calls',
+            detail = {SPECTRAMIND_Q_MODEL: 'Local large default · Qwen4 35B A3B · one GGUF',
+                      QWEN4_RESEARCH_MODEL: 'Research v2 · reasoning and tool calls',
                       QWEN4_RESEARCH_V1_MODEL: 'Original Research v1 · OpenZero fine-tune'}.get(key, 'TalkToAi and Agent Zero chat template')
             row.addWidget(self._text(f'{detail} · {format_size(files[0].size)} · local llama.cpp'), 1)
             recommended.addLayout(row)
-            if key == QWEN4_RESEARCH_MODEL:
+            if key == SPECTRAMIND_Q_MODEL:
                 button.setObjectName('accent')
+            if key in (SPECTRAMIND_Q_MODEL, QWEN4_RESEARCH_MODEL):
                 options = QHBoxLayout()
-                self.use_v2_file = QPushButton('Use a v2 GGUF I already have…')
-                self.use_v2_file.setToolTip('Verify a local Research v2 file, even if renamed. Reuse it on the same drive when possible.')
-                self.use_v2_file.clicked.connect(self._choose_research_v2)
-                self.presets.append(self.use_v2_file)
-                options.addWidget(self.use_v2_file)
+                if key == SPECTRAMIND_Q_MODEL:
+                    existing = self.use_spectramind_file = QPushButton('Use an existing SpectraMind Q file')
+                else:
+                    existing = self.use_v2_file = QPushButton('Use a v2 GGUF I already have…')
+                existing.setToolTip(f'Verify a local {label} GGUF, even if renamed. Reuse it on the same drive when possible.')
+                existing.clicked.connect(lambda checked=False, model=key: self._choose_edition(model))
+                self.presets.append(existing)
+                options.addWidget(existing)
                 card = QPushButton('Model card and tests ↗')
+                card.setAccessibleName(label + ' model card and tests')
                 card.clicked.connect(lambda checked=False, url=f'https://huggingface.co/{repo}': QDesktopServices.openUrl(QUrl(url)))
                 options.addWidget(card)
                 options.addStretch()
                 recommended.addLayout(options)
+            if key == SPECTRAMIND_Q_MODEL:
+                self._preset(recommended, 'Install OpenZero 1.7B', '1.1 GB Q4 for Local',
+                             DEFAULT_LOCAL_MODEL, 'local')
         recommended.addLayout(qwen4_row)
         if self.qwen4_root!=self.root:
             copy_here=QPushButton('Install Qwen4 in the selected download folder')
@@ -140,11 +148,11 @@ class ModelLibraryDialog(QDialog):
         ternary_install_row = QHBoxLayout()
         self.ternary_install = QPushButton('Install Ternary Bonsai Q2_0')
         self.ternary_install.setObjectName('accent')
-        self.ternary_install.setToolTip('Download and verify the Ollama-compatible Q2_0 file, import it into Ollama, and select it for Local large. Qwen remains the default until you choose this.')
+        self.ternary_install.setToolTip('Download and verify the Ollama-compatible Q2_0 file, import it into Ollama, and select it for Local large. Select this to change your Local large model.')
         self.ternary_install.clicked.connect(lambda: self._install_saved_gguf(
             TERNARY_BONSAI_Q2_FILE, 'local_large', 'Ternary Bonsai 2.5 27B Q2_0'))
         ternary_install_row.addWidget(self.ternary_install)
-        ternary_install_row.addWidget(self._text('About 7.7 GB. Installs into Ollama for Chat; selecting it changes Local large only after you click. Qwen 35B remains the initial default.'), 1)
+        ternary_install_row.addWidget(self._text('About 7.7 GB. Installs into Ollama for Chat; selecting it changes Local large only after you click. SpectraMind Q is the initial default.'), 1)
         recommended.addLayout(ternary_install_row)
         ternary_pq2_row = QHBoxLayout()
         self.ternary_pq2_file = QPushButton('Save Ternary Bonsai PQ2_0 GGUF')
@@ -371,8 +379,6 @@ class ModelLibraryDialog(QDialog):
         row.addWidget(button)
         row.addWidget(self._text(description), 1)
         layout.addLayout(row)
-        if not hasattr(self, 'presets'):
-            self.presets = []
         self.presets.append(button)
         return button
 
@@ -689,10 +695,10 @@ class ModelLibraryDialog(QDialog):
         name = name or ('Qwen3.6 35B A3B' if route == 'local_large' else 'OpenZero 1.7B')
         self._start(f'Preparing {name} · checking Ollama…', work)
 
-    def _choose_research_v2(self):
-        path, _ = QFileDialog.getOpenFileName(self, 'Choose your Research v2 model', '', 'GGUF models (*.gguf)')
+    def _choose_edition(self, model):
+        path, _ = QFileDialog.getOpenFileName(self, 'Choose your ' + edition(model)[0] + ' model', '', 'GGUF models (*.gguf)')
         if path:
-            self._setup_qwen4(model=QWEN4_RESEARCH_MODEL, source=Path(path))
+            self._setup_qwen4(model=model, source=Path(path))
 
     @staticmethod
     def _matches_edition(key, commit, files):
