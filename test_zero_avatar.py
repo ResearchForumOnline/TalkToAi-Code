@@ -203,12 +203,23 @@ class LivePersonTests(unittest.TestCase):
                     page.voice.active=True
                     page.voice.muted=True
                     def hear(text):
+                        before=len(page.history)
                         page.voice._heard(text)
-                        QTest.qWait(35)
+                        until=time.monotonic()+2
+                        while len(page.history)==before and time.monotonic()<until:
+                            QTest.qWait(10)
+                        self.assertEqual(len(page.history),before+2)
                         self.assertEqual(page.history[-1].get('source'),'app')
                     hear('Show me your fingers from one to ten')
                     self.assertEqual(len(page.stage.hand_steps),10)
+                    # Paint both beats explicitly. Jumping the clock alone
+                    # represents a missed paint, which must retain beat one.
+                    page.stage.hand_started=time.monotonic()-1
+                    page.stage.grab()
+                    self.assertEqual(page.stage.presented_hand,Hands(None,1))
                     page.stage.hand_started=time.monotonic()-BEAT-1
+                    page.stage.grab()
+                    self.assertEqual(page.stage.presented_hand,Hands(None,2))
                     hear('Switch hands')
                     self.assertEqual(page.stage.hand_steps,(Hands(2),))
                     hear('Let me see your finger and two fingers put two fingers up')
@@ -1036,6 +1047,247 @@ class PerformanceTests(unittest.TestCase):
                 model.assert_not_called()
             finally:
                 page.close()
+
+
+class HandInteractionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app=QApplication.instance() or QApplication([])
+
+    def page(self):
+        home=TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        page=ai_person.PersonPage(home.name,motion=True)
+        self.addCleanup(page.close)
+        page.resize(1152,768)
+        page.show()
+        self.app.processEvents()
+        return page
+
+    def test_spoken_pair_matrix_and_independent_sides(self):
+        from hand_actions import hand_sequence
+        names='zero one two three four five'.split()
+        for a in range(6):
+            for b in range(6):
+                a_name=names[a]+(' finger' if a==1 else ' fingers')
+                b_name=names[b]+(' finger' if b==1 else ' fingers')
+                for text in (f'Hold up {a_name} on one hand and {b_name} on the other',
+                             f'Show {a} fingers with one hand, {b} with the other one',
+                             f'Yes, showing your fingers, {a_name} and {b_name} if you can do it. Right hand, left hand.',
+                             f'Left hand {b_name}, right hand {a_name}',
+                             f'Please show {b} on the left and {a} on the right',
+                             f'Can you raise {a_name} on your right hand and {b_name} on your left at the same time?'):
+                    self.assertEqual(hand_sequence(text,Hands(4)),(Hands(b,a),),text)
+        self.assertEqual(hand_sequence('Hold up three fingers on each hand'),(Hands(3,3),))
+        self.assertEqual(hand_sequence('Show one finger, you showed nothing before'),(Hands(None,1),))
+        self.assertEqual(hand_sequence('So one finger you showed nothing before'),(Hands(None,1),))
+        self.assertEqual(hand_sequence('Show two fingers on one hand then three on the other'),
+                         (Hands(None,2),Hands(3)))
+        self.assertEqual(hand_sequence('Can you give me a peace sign?'),(Hands(None,2),))
+        self.assertEqual(hand_sequence('Show 3 fingers, no actually 4'),(Hands(None,4),))
+
+    def test_gestures_do_not_swallow_negations_questions_or_tasks(self):
+        from hand_actions import hand_sequence,hand_clarification,mixed_gesture,missed_gesture,last_missed_pose
+        for text in ('Do not show two fingers on one hand and three on the other',
+                     'How many fingers am I holding up on each hand?',
+                     'Write a script to show 3 fingers on one hand and 1 on the other',
+                     'Show two fingers then delete my project', 'Explain two fingers on each hand',
+                     'Tell me why you did not do anything',
+                     'Can you show me your hand tracking code?',
+                     'Show me two examples of right and left handed people'):
+            self.assertFalse(hand_sequence(text,Hands(2,1)),text)
+            self.assertFalse(hand_clarification(text),text)
+            self.assertFalse(missed_gesture(text),text)
+            self.assertFalse(mixed_gesture(text),text)
+        for text in ('Show 6 fingers with one hand','Show eleven fingers','Hold up three fingers and seven on the other hand'):
+            self.assertFalse(hand_sequence(text),text)
+            self.assertTrue(hand_clarification(text),text)
+        history=[dict(role='user',content='Show 4 fingers on one hand and 2 on the other'),
+                 dict(role='assistant',content='I am showing five fingers.')]
+        self.assertEqual(last_missed_pose(history),Hands(2,4))
+        history.append(dict(role='user',content='Read the latest news instead'))
+        self.assertIsNone(last_missed_pose(history))
+
+    def test_display_receipts_require_real_visible_frames_and_ignore_late_updates(self):
+        page=self.page()
+        stage=page.stage
+        with patch('ai_person.reply') as model:
+            page.submit('Hold up two fingers on one hand and three on the other.')
+            self.assertIn('Hand request',page.history[-1]['content'])
+            old=stage.hand_serial
+            stage.hand_started=time.monotonic()-1
+            with patch.object(stage.gestures,'paint',return_value=False):
+                stage.grab()
+                self.assertIsNone(stage.presented_hand)
+            stage.grab()
+            page.submit('Show four fingers on your left hand')
+            page._hand_presented(old,Hands(3,2))
+            self.assertNotIn('Displayed',page.history[-1]['content'])
+            stage.hand_started=time.monotonic()-1
+            stage.grab()
+            self.app.processEvents()
+            self.assertIn('Displayed',page.history[-1]['content'])
+            self.assertEqual(page.shown_hands,Hands(4))
+            page.submit('You did not do anything.')
+            self.assertTrue(stage.keep_pose)
+            self.assertTrue(page.hand_picker.isVisible())
+            stage.hand_started=time.monotonic()-100
+            stage.grab()
+            self.assertEqual(stage.presented_hand,Hands(4))
+            page.submit('Hands down')
+            self.assertFalse(stage.hand_steps)
+            self.assertIsNone(stage.presented_hand)
+            self.assertFalse(page.call_control('You did not do anything'))
+            model.assert_not_called()
+
+    def test_picker_routes_every_pair_and_lower_without_model(self):
+        page=self.page()
+        picker=page.hand_picker
+        with patch('ai_person.reply') as model:
+            page.submit('Show six fingers on one hand')
+            self.assertTrue(picker.isVisible())
+            self.assertFalse(page.stage.hand_steps)
+            self.assertIn('Each hand',page.history[-1]['content'])
+            for a in (None,0,1,2,3,4,5):
+                for b in (None,0,1,2,3,4,5):
+                    pose=Hands(a,b)
+                    picker.set_pose(pose)
+                    picker.show_button.click()
+                    self.assertEqual(page.stage.hand_steps,() if pose==Hands() else (pose,))
+            picker.set_pose(Hands(1,4))
+            picker._swap()
+            picker.keep.setChecked(False)
+            picker.show_button.click()
+            self.assertEqual(page.stage.hand_steps,(Hands(4,1),))
+            self.assertFalse(page.stage.keep_pose)
+            page.motion.setChecked(False)
+            picker.show_button.click()
+            self.assertIn('Motion',page.history[-1]['content'])
+            self.assertFalse(page.stage.hand_steps)
+            model.assert_not_called()
+
+    def test_gesture_reaches_both_renderers_and_has_a_missing_asset_fallback(self):
+        page=self.page()
+        stage=page.stage
+        with patch('ai_person.reply') as model:
+            for procedural,low_power in ((False,False),(True,False),(False,True),(True,True)):
+                stage.set_procedural(procedural)
+                stage.set_low_power(low_power)
+                page.submit('Put three fingers up on the left hand and one on the right hand')
+                stage.hand_started=time.monotonic()-1.1
+                self.assertFalse(stage.grab().isNull())
+                self.assertEqual(stage.presented_hand,Hands(3,1))
+                page.submit('Stop Zero')
+                self.assertFalse(stage.hand_steps)
+            stage.set_procedural(False)
+            with patch('gesture_performance.render',side_effect=OSError('unavailable')):
+                stage.gestures.last=None
+                page.submit('Hold up 2 fingers on each hand')
+                stage.hand_started=time.monotonic()-1
+                stage.grab()
+                self.assertIsNone(stage.gestures.image)
+                self.assertEqual(stage.presented_hand,Hands(2,2))
+            model.assert_not_called()
+
+    def test_spoken_count_only_when_invited_and_mixed_turn_keeps_gesture(self):
+        from hand_actions import offered_count,invites_demo
+        from threading import Event
+        self.assertTrue(invites_demo('Hey Zero, do some cool stuff, say something'))
+        self.assertFalse(invites_demo('Why can people count down from ten on their fingers?'))
+        self.assertFalse(offered_count("I can't count down from ten on my fingers."))
+        page=self.page()
+        page.invited_demo=True
+        page.take(None,'Shall we count down from ten on my ')
+        self.assertFalse(page.stage.hand_steps)
+        page.take(None,'fingers?')
+        self.assertEqual(len(page.stage.hand_steps),11)
+        self.assertEqual(page.stage.hand_steps[0],Hands(5,5))
+        self.assertEqual(page.stage.hand_steps[-1],Hands(None,0))
+        page.submit('Hands down')
+        page.take(None,'Count down from ten on my fingers?')
+        self.assertFalse(page.stage.hand_steps)
+        started=Event()
+        def answer(state,history,choice,stop,emit,**kwargs):
+            emit('delta','[happy] Rain is falling.')
+            started.set()
+        with patch('ai_person.reply',side_effect=answer):
+            page.submit('Show two fingers on one hand and three on the other and tell me a story')
+            self.assertTrue(started.wait(3))
+            deadline=time.monotonic()+3
+            while page.stop_event is not None and time.monotonic()<deadline:
+                QTest.qWait(15)
+            self.assertIsNone(page.stop_event)
+            self.assertEqual(page.stage.hand_steps,(Hands(3,2),))
+            self.assertEqual(page.history[-1]['content'],'Rain is falling.')
+
+    def test_frozen_app_hand_acceptance(self):
+        from release_checks import _check_hand_video
+        self.assertTrue(_check_hand_video())
+
+    def test_delayed_paints_never_skip_the_requested_number(self):
+        page=self.page()
+        stage=page.stage
+        page.submit('Count to five on your fingers')
+        with patch.object(stage,'_paint_video',wraps=stage._paint_video) as background:
+            for n in range(1,6):
+                # Simulate a busy UI thread waking after several intervals.
+                stage.hand_started-=10
+                stage.grab()
+                self.assertEqual(stage.presented_hand,Hands(None,n))
+            background.assert_not_called()
+        stage.hand_started-=10
+        stage.grab()
+        self.assertFalse(stage.hand_steps)
+        self.assertIsNone(stage.presented_hand)
+
+    def test_switch_during_a_stall_uses_only_the_visible_count(self):
+        page=self.page()
+        stage=page.stage
+        for painted in (0,1,2):
+            page.submit('Count to ten on your fingers')
+            for number in range(1,painted+1):
+                stage.hand_started=time.monotonic()-(number-1)*BEAT-1
+                stage.grab()
+                self.assertEqual(stage.presented_hand,Hands(None,number))
+            # No repaint in the next 12 seconds. A follow-up must not
+            # extrapolate from elapsed time, even before the first lift.
+            stage.hand_started-=12
+            page.submit('Switch hands')
+            expected=Hands(max(1,painted))
+            self.assertEqual(stage.hand_steps,(expected,))
+            stage.hand_started=time.monotonic()-1.1
+            stage.grab()
+            self.assertEqual(stage.presented_hand,expected)
+        page.submit('Show four fingers on the right hand then one on the left hand')
+        self.assertEqual(stage.hand_steps,(Hands(None,4),Hands(1)))
+        page.submit('Switch hands')
+        self.assertEqual(stage.hand_steps,(Hands(4),))
+        for direction,expected in (('left then right',Hands(None,4)),('right then left',Hands(4))):
+            page.submit('Hold up '+direction+' arm')
+            self.assertEqual(len(stage.hand_steps),2)
+            page.submit('Now four')
+            self.assertEqual(stage.hand_steps,(expected,))
+            page.submit('Hold up '+direction+' arm')
+            stage.hand_started=time.monotonic()-1
+            stage.grab()
+            page.submit('Now four')
+            self.assertEqual(stage.hand_steps,(Hands(expected.right,expected.left),))
+
+    def test_interruption_does_not_let_a_stale_reply_reclaim_the_hands(self):
+        page=self.page()
+        with patch.object(page.voice,'listen'),patch('ai_person.reply') as model:
+            page.voice.active=True
+            page.voice.muted=True
+            page.voice.begin_reply()
+            old=page.serial
+            page.submit('Two fingers on one hand and three on the other hand')
+            page._event(old,'delta','[one] Earlier response')
+            self.assertEqual(page.stage.hand_steps,(Hands(3,2),))
+            self.assertFalse(page.voice.responding)
+            self.assertNotIn('Earlier response',page.part)
+            page.submit('Hands down')
+            page.voice.active=False
+            model.assert_not_called()
 
 
 class SpeechMotionTests(unittest.TestCase):

@@ -27,7 +27,7 @@ _FRAGMENT = frozenset(('show me us your the a finger fingers hand hands left rig
 def spoken_direction(text):
     """Remove a conversational address only at the beginning of a direction."""
     body=' '.join(text.casefold().replace('’',"'").split()).strip(' ,.!?')
-    body=re.sub(r'^(?:(?:ok(?:ay)?|so|well|hey|hi|hello|please|um|uh|alright|(?:agent )?zero)[ ,.!]+)+','',body)
+    body=re.sub(r'^(?:(?:ok(?:ay)?|so|yeah|yes|yep|sure|well|hey|hi|hello|please|um|uh|alright|(?:agent )?zero)[ ,.!]+)+','',body)
     body=re.sub(r'^(?:now[, ]+)?(?:(?:can|could|would|will) you |i (?:want|need) you to |please )+','',body)
     body=re.sub(r"^(?:now[, ]+)?(?:i want to see|i'd like to see|let me see|let's see|can i see|could i see|i wanna see) ",
                 'show me ',body)
@@ -52,10 +52,12 @@ def _counting(body):
         span=re.sub(r'^(one|1) to turn$',r'\1 to ten',span)
     else:
         span=re.sub(r'^(?:count(?: down)?|show(?: me)?|hold up|raise) (?:from )?', '',body)
-        span=re.sub(r'(?: fingers?| (?:on|with|using) (?:your )?(?:fingers|hands?|right hand|left hand))$', '',span)
+        span=re.sub(r'(?: fingers?| (?:on|with|using) (?:(?:your|my) )?(?:fingers|hands?|right hand|left hand))$', '',span)
     match=re.fullmatch(fr'({_VALUE})\s*(?:to|through|up to|[-–])\s*({_VALUE})',span)
     if match:
         a,b=(_COUNT[t] for t in match.groups())
+    elif body.startswith('count down from ') and span in _COUNT:
+        a,b=_COUNT[span],0
     elif body.startswith('count ') and re.fullmatch(fr'(?:up )?to {_VALUE}',span):
         a,b=1,_COUNT[span.split()[-1]]
     else:
@@ -67,21 +69,186 @@ def _counting(body):
     return tuple(Hands(n) if left else _total(n) for n in range(a,b+step,step))
 
 
+# Treat a pair as two assignments. Resolve "one hand" and "the other"
+# together, before the word "one" can be mistaken for a finger count.
+_DIRECTION = r'(?:show(?: me| us)?|hold(?: up)?|put(?: up)?|raise|lift(?: up)?|stick(?: up)?|give me|make)'
+_DIGIT = r'(?:[0-5]|zero|one|two|three|four|five)'
+_BOTH_SIDES = re.compile(r'\bleft\b.*\bright\b|\bright\b.*\bleft\b')
+_LOST = (r"(?:you (?:did not|didn't|didn t) (?:do|show|move) (?:anything|anything at all|it|them)|"
+         r"you (?:showed|did) nothing|nothing (?:happened|moved|showed up)|"
+         r"i (?:can't|cannot|couldn't|didn't|can not|could not|did not) see (?:it|that|them|anything|your hands|your fingers))"
+         r"(?: (?:before|then|last time|again|there|at all))?")
+
+
+def missed_gesture(text):
+    """Only used immediately after a gesture in the same conversation."""
+    return bool(re.fullmatch(r'(?:no[, ]+|but )?'+_LOST+r'(?:[, ]+(?:try again|do it again))?',
+                             spoken_direction(text)))
+
+
+_PIN = re.compile(r'(?:[, ]+(?:and )?(?:keep (?:it|that|them|your hands) up|hold (?:it|that|the pose|them) there|'
+                  r'(?:keep (?:it|them) up )?until i (?:say stop|say hands down|tell you to stop)))$')
+
+
+def keep_requested(text):
+    body=spoken_direction(text)
+    return bool(_PIN.search(body) or body in ('keep it up','keep them up','hold it there','hold that pose'))
+
+
+def last_missed_pose(history):
+    """A retry can recover a recent failed direction after an upgrade.
+
+    Only inspect the caller's last direction, optionally followed by one
+    complaint. Never extract actions from model answers or older topics.
+    """
+    attempts=0
+    for turn in reversed(history[-4:]):
+        if turn.get('role')!='user':
+            continue
+        if turn.get('superseded'):
+            return None
+        text=turn.get('content','')
+        if not attempts and missed_gesture(text):
+            attempts+=1
+            continue
+        steps=hand_sequence(text)
+        return steps[0] if len(steps)==1 and steps[0]!=Hands() else None
+    return None
+
+
+def _hand_words(body):
+    # Disfluencies from live transcription, only within a hand direction.
+    body=re.sub(r'^now[, ]+','',body)
+    body=re.sub(r'^(?:showing|show us|let me see) ', 'show ',body)
+    body=re.sub(r'^(?:show(?: me)?|hold up) (?:your |the )?(?:fingers|hands)[ ,.!]+'
+                r'(?=(?:'+_DIGIT+r'|left|right)\b)', 'show ',body)
+    body=re.sub(r'\bif you can(?: do (?:it|that))?(?=[ ,.!]|$)', '',body)
+    body=re.sub(r'[ ,.!]+(?:at the same time|together|simultaneously|at once)$','',body)
+    body=re.sub(r'[ ,.!]+(?:because |but )?'+_LOST+r'$', '',body)
+    body=re.sub(r'(?<=finger)[,.!]+ (?=(?:on )?(?:your )?(?:right|left) hand$)|'
+                r'(?<=fingers)[,.!]+ (?=(?:on )?(?:your )?(?:right|left) hand$)', ' ',body)
+    body=re.sub(r'(?<=\w)[-–](?=hand|finger|[a-z]+ hand)', ' ',body)
+    return re.sub(r' +',' ',body).strip(' ,.!')
+
+
+def _paired(body):
+    """Read spoken totals and sides in either order. Every word must fit."""
+    if not (_FINGERS.search(body) or _BOTH_SIDES.search(body)) or re.search(
+            r'\b(?:then|next|after|before|instead|no|actually)\b',body):
+        return None
+    text=re.sub(r'^'+_DIRECTION+r' ', '',body)
+    text=re.sub(r'\b(?:one|1|a single) hand\b', 'first',text)
+    text=re.sub(r'\b(?:another|other one)\b','other',text)
+    text=re.sub(r'\b(?:a |an )?fist\b','zero',text)
+    text=re.sub(r'\b(?:and|on|in|with|of|using|up|out|your|the|hands?|fingers?)\b|[,;:.!?]', ' ',text)
+    tokens=text.split()
+    numbers=[_COUNT[t] for t in tokens if t in _COUNT and _COUNT[t]<=5]
+    sides=[t for t in tokens if t in ('left','right','other','first')]
+    if len(numbers)==1 and (tokens.count('both')+tokens.count('each')==1 and
+            len(tokens)==2 and re.search(r'\bhands?\b',body)):
+        return Hands(numbers[0],numbers[0])
+    if len(numbers)!=2 or len(sides)>2 or len(sides)+2!=len(tokens):
+        return None
+    if not _FINGERS.search(body) and not re.search(r'\b(?:on|with|show|hold|put|raise)\b',body):
+        return None
+    if not sides and not re.search(r'\b(?:and|both)\b',body):
+        return None
+    # Side names sometimes arrive after both counts ("two and one, right
+    # hand, left hand"). When a single side is given, bind it to its clause.
+    if len(sides)==1:
+        chunks=re.split(r'\band\b|[,;.]',body)
+        if tokens[0]==sides[0] or (len(chunks)>1 and re.search(r'\b'+sides[0]+r'\b',chunks[0])):
+            sides.append('other')
+        else:
+            sides.insert(0,'first')
+    if not sides:
+        sides=['first','other']
+    if sides[0]==sides[1]:
+        return None
+    if sides[0] in ('left','right'):
+        first=sides[0]
+    elif sides[1] in ('left','right'):
+        first='left' if sides[1]=='right' else 'right'
+    else:
+        first='right'
+    a,b=numbers
+    return Hands(a,b) if first=='left' else Hands(b,a)
+
+
+def hand_clarification(text):
+    """Keep unsupported, gesture-only requests out of the text model."""
+    if len(text)>320:
+        return ''
+    body=_hand_words(spoken_direction(text))
+    if not (_FINGERS.search(body) and re.match(r'^'+_DIRECTION+r'\b',body)):
+        return ''
+    # Let legitimate questions, mixed tasks and requests about the caller pass.
+    allowed=set(('show me us put stick hold lift raise give make up out in the air with on using of '
+                 'hand hands finger fingers fist fists each first both other another right left your '
+                 'and then next single a an index middle ring little pinky only just exactly please now some more all together '
+                 'at once same time different many both sides apart spread eleven twelve thirteen twenty').split())
+    words=re.findall(r"[\w']+",body)
+    if any(t not in allowed and t not in _COUNT and not t.isdigit() for t in words):
+        return ''
+    return ('I couldn’t match that pose. Try “Two fingers on one hand and three on the other”, '
+            'or choose Hands → Set both hands. Each hand can show a fist or one to five fingers.')
+
+
+def mixed_gesture(text):
+    """A gesture followed by a separate question must keep its spoken answer."""
+    if len(text)>600 or not _FINGERS.search(text.lower()):
+        return ()
+    for split in re.finditer(r'(?:[.,!?;]\s*|\s+(?:and |then |and then ))'
+                             r'(?=(?:tell|explain|say|read|describe|ask|what|how|why|who|when|where|can you)\b)',
+                             text,re.I):
+        steps=hand_sequence(text[:split.start()])
+        if steps and steps!=(Hands(),):
+            return steps
+    return ()
+
+
+def invites_demo(text):
+    """Only a caller inviting a performance lets Zero improvise a hand cue."""
+    if len(text)>216:
+        return False
+    body=spoken_direction(text)
+    return bool(re.fullmatch(
+        r"(?:show(?: me| us)?|do|try) (?:something|some(?:thing)? (?:cool|fun|clever|neat|awesome|amazing)"
+        r"(?: stuff| tricks?| moves?| things?| shit)?|a (?:trick|demo))"
+        r"(?: with your (?:hands|fingers))?(?:[, ]+(?:and )?say (?:some stuff|something))?",body))
+
+
+def offered_count(reply):
+    """Recognise Zero's own spoken count on an invited demonstration.
+
+    Only a fixed set of local poses is possible. Never run commands in
+    generated prose, citations, or an unrelated question about counting.
+    """
+    match=re.search(r"\b(count(?:ing)? (?:down from |up to |to |from )"+_VALUE+
+                    r"(?: (?:to|through) "+_VALUE+r")?) (?:on|with|using) (?:my|our) fingers\b",
+                    reply[:340],re.I)
+    if not match or re.search(r"\b(?:can't|cannot|not|don't|never|won't|wouldn't|couldn't)\b",
+                              reply[:match.start()].casefold().replace('’',"'")):
+        return ()
+    return _counting(match[1].lower().replace('counting ','count ')+' on your fingers')
+
+
 def _spoken_hand(body,previous):
     """Handle short follow-ups and restarts without scanning unrelated prose."""
     if previous:
         body=re.sub(r'^(?:now[, ]+)?(?:make (?:it|that)|change (?:it|that) to|try|how about) ', 'now ', body)
-        if body in ('again','do it again','hold it there','keep it up','hold that pose'):
+        if body in ('again','do it again','hold it there','keep it up','keep them up','hold that pose'):
             body='same again'
         elif body in ('other hand','use the other hand','now use the other hand','switch sides'):
             body='switch hands'
     if not _FINGERS.search(body):
         return body
+    body=_hand_words(body)
     body=re.sub(r'\b(?:exactly |just |only )+(?=(?:'+_VALUE+r') fingers?\b)','',body)
     body=re.sub(r'\b(?:too|to) fingers\b','two fingers',body)
     body=re.sub(r'\b(?:for|fore) fingers\b','four fingers',body)
-    body=re.sub(r'\b(?:one |1 |an? |your )?(?:single |index )finger\b', 'one finger',body)
-    body=re.sub(r'^(show(?: me)?|hold(?: up)?|raise|put(?: up)?) (?:your )?finger( up)?$',r'\1 one finger',body)
+    body=re.sub(r'\b(?:(?:one |1 |an? |your )?(?:single |index )|(?:an? |your ))finger\b', 'one finger',body)
+    body=re.sub(r'^('+_DIRECTION+r') finger( up)?$',r'\1 one finger',body)
     body=re.sub(r'\b(?:in the air|for me|up there)$','up',body)
     body=re.sub(r'\b(?:stick|put|hold) (?:your )?(?:fingers|hands) up$', 'show hands',body)
     # Keep a deliberate sequence or opposite hands. A repeated final
@@ -95,7 +262,7 @@ def _spoken_hand(body,previous):
                 not {'left','right','both'}.intersection(tokens) and _FINGERS.search(first)):
             body=last[1]
     correction=re.fullmatch(fr'((?:show(?: me)?|hold(?: up)?|put|raise) ){_VALUE} fingers?[ ,]+'
-                            fr'(?:no|i mean|actually)[ ,]+({_VALUE})(?: fingers?)?(?: up)?',body)
+                            fr'(?:(?:no|i mean|actually)[ ,]+)+({_VALUE})(?: fingers?)?(?: up)?',body)
     if correction:
         body=correction[1]+correction[2]+' fingers'
     return body
@@ -151,17 +318,36 @@ def _one(part, previous, followup):
     return Hands(number if side != 'right' else None, number if side != 'left' else None)
 
 
+def sequence_reference(text, steps, presented):
+    """Resolve a follow-up while a sequence is playing, even after a stall."""
+    if presented is not None:
+        return presented
+    # During the initial lift, an immediate correction such as "now four"
+    # after "left arm then right arm" amends the last side named. A swap
+    # or a repeat refers to the first pose coming into view instead.
+    if len(steps)==2 and len(text)<=320:
+        body=_spoken_hand(spoken_direction(text),steps[-1])
+        if re.fullmatch(fr'(?:now|then) {_DIGIT}(?: fingers?)?',body):
+            return steps[-1]
+    return steps[0]
+
+
 def hand_sequence(text, previous=None):
     """Only consume complete directions. Never silently drop a compound question."""
     if len(text) > 320:
         return ()
-    body = _spoken_hand(spoken_direction(text),previous)
+    body = _spoken_hand(_PIN.sub('',spoken_direction(text)),previous)
+    if re.fullmatch(r'(?:show(?: me)?|give(?: me)?|make|do|flash) (?:a |the )?(?:peace|victory|v) sign',body):
+        return (Hands(None,2),)
     if _DOWN.fullmatch(body):
         return (Hands(),)
-    if previous and body in ('switch hands','swap hands','other side','now switch hands'):
+    if previous and body in ('switch hands','swap hands','other side','now switch hands','now swap hands'):
         return (Hands(previous.right,previous.left),)
     if previous and body in ('same again','do that gesture again','repeat that gesture'):
         return (previous,)
+    if previous and None not in previous and body in (
+            'right hand, left hand','right hand left hand','left hand, right hand','left hand right hand'):
+        return (previous if body.startswith('right') else Hands(previous.right,previous.left),)
     if (_FINGERS.search(body) or (previous and body.startswith('count ')) or
             body.startswith(('count down from ','count from '))):
         counts=_counting(body)
@@ -170,6 +356,10 @@ def hand_sequence(text, previous=None):
     total = re.fullmatch(r'(?:now )?(?:show(?: me)?|hold(?: up)?|put(?: up)?|raise) (?:your )?(6|7|8|9|10|six|seven|eight|nine|ten) fingers(?: up)?(?: on both hands)?', body)
     if total:
         return (_total(_COUNT[total[1]]),)
+    pair=_paired(body)
+    if pair is not None:
+        return (pair,)
+    body=re.sub(r'\b(?:on|in|with|using) (?:one|1|a single) hand\b','on hand',body)
     if not re.search(r'\b(?:arms?|hands?|fingers?|fists?)\b', body):
         if not previous or not body.startswith(('now ', 'then ', 'the other ', 'other ')):
             return ()

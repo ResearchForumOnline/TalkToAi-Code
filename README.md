@@ -4,13 +4,13 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.15.2.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.15.3.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
 
-## Try a video call with Zero in 9.6.2
+## Give Zero a different count on each hand in 9.6.3
 
-In **AI Person**, turn on **Motion** and say **“Can you put two fingers up?”** Then try **“Switch hands”** or **“Count to ten on your fingers”**. You can interrupt a count with another pose or say **“Hands down”**. Left and right are Zero’s own. The **Hands** menu beside **Video options** works without speech recognition or a chat model.
+In **AI Person**, turn on **Motion** and say **“Hold up two fingers on one hand and three on the other.”** Try **“Switch hands”**, **“Count to ten on your fingers”** or **“Hands down”**. Missed a pose? Say **“I didn’t see that”** straight away and Zero will repeat it and hold it. Zero faces you, so his right hand appears on your left.
 
-Zero’s mouth moves more gradually between consonants and open vowels. During a brief pause between phrases the camera keeps moving while the lips relax.
+Open **Hands → Set both hands…** beside **Video options** to choose each count, swap sides or lower a hand. Select **Keep up** to hold a pose. The controls work without a microphone or a chat model. A single pose shows **Displayed** once the call view draws it.
 
 Start a call in **AI Person**. Open **Video options → Lip sync · filmed speech → Test lip sync** to hear a sample without sending a question to an AI model. If wireless headphones delay the sound, choose **Move lips 80 ms later** and replay the test. Choose **Automatic timing** to reset it.
 
@@ -86,9 +86,9 @@ Use **New session in folder…** to work on a different drive. **Memory** shows 
 
 | System | Download | Install and open |
 | --- | --- | --- |
-| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.2/TalkToAi-Code-9.6.2-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. |
-| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.2/TalkToAi-Code-9.6.2-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
-| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.2/TalkToAi-Code-9.6.2-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.2/TalkToAi-Code-9.6.2-Linux-x86_64.tar.gz) | Make the AppImage executable and open it, or extract the archive and run `./install.sh` for an applications-menu entry. The binaries require glibc 2.35 or newer. |
+| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.3/TalkToAi-Code-9.6.3-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. |
+| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.3/TalkToAi-Code-9.6.3-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
+| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.3/TalkToAi-Code-9.6.3-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.3/TalkToAi-Code-9.6.3-Linux-x86_64.tar.gz) | Make the AppImage executable and open it, or extract the archive and run `./install.sh` for an applications-menu entry. The binaries require glibc 2.35 or newer. |
 
 For local answers, install [Ollama](https://ollama.com/download) if you do not have it. TalkToAi reuses installed models and can set up Ollama on Windows. Choose **Models → Recommended → Install OpenZero 1.7B** to get started with about 1.1 GB of weights. If Qwen3.6 35B A3B already appears under **Installed Ollama**, select it without downloading again.
 

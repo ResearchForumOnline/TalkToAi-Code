@@ -185,6 +185,70 @@ def _offline_scene_checklist_smoke(folder):
     return triangles > 0 and triangles == check_glb(model_bytes)['triangles']
 
 
+def _check_hand_video():
+    """Exercise the installed call screen and actual rendered pixels, offline."""
+    import hashlib
+    from unittest.mock import patch
+    from PySide6.QtTest import QTest
+    from ai_person import PersonPage
+    from gesture_performance import render,sample
+    from hand_actions import Hands,hand_sequence
+
+    # Compare each glove in isolation at the same frame. Every count must
+    # look different, and changing one hand must leave the other alone.
+    seen=[{},{}]
+    for right in range(6):
+        for left in range(6):
+            poses=hand_sequence(f'Hold up {right} fingers on one hand and {left} fingers on the other')
+            if poses!=(Hands(left,right),):
+                return False
+            frame=render(sample(poses,1.2),'zero')
+            if frame.isNull() or frame.width()!=1080:
+                return False
+            for side,(x,n) in enumerate(((0,right),(700,left))):
+                region=frame.copy(x,0,380,510)
+                digest=hashlib.sha256(region.constBits()).digest()
+                if seen[side].setdefault(n,digest)!=digest:
+                    return False
+    if any(len(set(hand.values()))!=6 for hand in seen):
+        return False
+    with tempfile.TemporaryDirectory() as folder, patch('ai_person.reply') as model:
+        page=PersonPage(folder,motion=True)
+        try:
+            with patch.object(page.voice,'listen'):
+                page.resize(1152,768)
+                page.show()
+                QTest.qWait(25)
+                page.voice.active=True
+                page.voice.muted=True
+                stage=page.stage
+                for text,expected in (
+                        ('Show two fingers and one finger. Right hand, left hand.',Hands(1,2)),
+                        ('Two fingers on one hand and three on the other',Hands(3,2)),
+                        ('I did not see anything',Hands(3,2)),
+                        ('Switch hands',Hands(2,3))):
+                    before=len(page.history)
+                    page.voice._heard(text)
+                    deadline=time.monotonic()+2
+                    while len(page.history)==before and time.monotonic()<deadline:
+                        QTest.qWait(10)
+                    if len(page.history)!=before+2 or stage.hand_steps!=(expected,):
+                        return False
+                    stage.hand_started=time.monotonic()-1.2
+                    if stage.grab().isNull() or stage.presented_hand!=expected:
+                        return False
+                    deadline=time.monotonic()+2
+                    while page.hand_entry is not None and time.monotonic()<deadline:
+                        QTest.qWait(10)
+                    if not page.history[-1].get('content','').startswith('Displayed'):
+                        return False
+                page.submit('Hands down')
+                return not stage.hand_steps and not model.called
+        finally:
+            page.voice.active=False
+            page.close()
+
+
 def smoke(destination):
     from model_library import DEFAULT_LOCAL_MODEL
     from runtime_diagnostics import REPLY_CHECK_PROMPT, last_reply_check, measure_local_reply
@@ -345,6 +409,7 @@ def smoke(destination):
                                  filmed_hands is not None and filmed_hands.width()==1080 and
                                  not video_stage.hand_steps and raised != video_stage.grab().toImage())
         video_stage.close()
+        result['zero_paired_hands'] = _check_hand_video()
         if os.name=='nt':
             import pywinauto
             result['computer_dependency']=pywinauto.__version__
@@ -662,6 +727,7 @@ def smoke(destination):
         result['passed'] = result['passed'] and result.get('zero_live_avatar', False)
         result['passed'] = result['passed'] and result.get('zero_performance_video',False)
         result['passed'] = result['passed'] and result.get('zero_portrait',False) and result.get('zero_gloves',False)
+        result['passed'] = result['passed'] and result.get('zero_paired_hands',False)
         result['passed'] = result['passed'] and result.get('zero_call_effects',False)
         result['passed'] = result['passed'] and result.get('zero_responsive_call',False)
         result['passed'] = result['passed'] and all(result.get(key) for key in

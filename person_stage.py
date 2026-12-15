@@ -26,6 +26,7 @@ MOUTH=QRectF(47,142,162,91)
 
 class PersonStage(QWidget):
     frameDrawn=Signal(float)
+    handPresented=Signal(int,object)
     warning=Signal(str)
     engineStatus=Signal(str)
 
@@ -49,6 +50,10 @@ class PersonStage(QWidget):
         self.listener=Listener()
         self.effects=True
         self.hand_steps=()
+        self.hand_serial=0
+        self.hand_next=0
+        self.presented_hand=None
+        self.keep_pose=False
         self.gestures=GesturePlayer()
         self.input_levels=[0.]*12
         self.hand_started=0.
@@ -164,6 +169,8 @@ class PersonStage(QWidget):
 
     def hideEvent(self,event):
         self.hand_steps=()
+        self.presented_hand=None
+        self.keep_pose=False
         self.listener.reset()
         self.film.clear_queue()
         self.timer.stop()
@@ -177,6 +184,8 @@ class PersonStage(QWidget):
         self.motion=enabled
         if not enabled:
             self.hand_steps=()
+            self.presented_hand=None
+            self.keep_pose=False
             self.listener.reset()
             self.film.clear_queue()
             self.neural.close()
@@ -285,14 +294,38 @@ class PersonStage(QWidget):
         elif self.phase=='thinking' and not self._can_react():
             self._automatic('thinking')
 
-    def show_hands(self,steps):
+    def show_hands(self,steps,*,keep=False):
         self.interrupt()
+        self.hand_serial+=1
+        self.hand_next=0
+        self.presented_hand=None
         self.hand_steps=tuple(steps) if self.motion else ()
+        self.keep_pose=bool(keep and len(self.hand_steps)==1)
         self.hand_started=time.monotonic()
         self.update()
+        return self.hand_serial
+
+    def hand_time(self,now):
+        from hand_actions import BEAT,HOLD,LIFT,Hands
+        elapsed=max(0.,now-self.hand_started)
+        if self.keep_pose and elapsed>=3.12:
+            # Rock gently through the steady part of the filmed hold. Never
+            # replay the lift or lowering when the caller wants a longer look.
+            return 3.12+.65-abs((elapsed-3.12)%1.3-.65)
+        # A busy event loop may wake after a whole beat. Never skip a
+        # requested number just because its first paint arrived late.
+        beat=HOLD if len(self.hand_steps)==1 else BEAT
+        while self.hand_next<len(self.hand_steps) and self.hand_steps[self.hand_next]==Hands():
+            self.hand_next+=1
+        if self.hand_next<len(self.hand_steps) and elapsed>=(self.hand_next+1)*beat-.95:
+            elapsed=self.hand_next*beat+LIFT+.04
+            self.hand_started=now-elapsed
+        return elapsed
 
     def interrupt(self):
         self.hand_steps=()
+        self.presented_hand=None
+        self.keep_pose=False
         self.listener.reset()
         self.thinking.stop()
         self.priority=False
@@ -423,6 +456,9 @@ class PersonStage(QWidget):
         w,h=self.width(),self.height()
         p.fillRect(self.rect(),QColor('#091116'))
         bounds=QRectF(self.rect())
+        elapsed=self.hand_time(now) if self.hand_steps else 0.
+        take=(self.gestures.prepare(self.hand_steps,elapsed,self.effect_agent())
+              if self.hand_steps and not self.procedural else None)
         if self.procedural:
             p.setRenderHint(QPainter.Antialiasing)
             track = self.track if self.motion and self.phase=='speaking' else None
@@ -431,22 +467,32 @@ class PersonStage(QWidget):
             paint_portrait(p, QRectF(self.rect()), seconds=seconds, attitude=attitude,
                            lips=lip_pose(track,now-self.track_start), motion=self.motion,
                            eye_tint=eye_colour(self.effect_agent()))
-        else:
+        elif not self.gestures.covers_stage(take):
             bounds=self._paint_video(p,now,w,h)
         label=self.label
+        presented=None
         if self.hand_steps:
-            from hand_actions import hand_pose
-            elapsed=now-self.hand_started
+            from hand_actions import hand_pose,BEAT,HOLD,LIFT,Hands
             frame=hand_pose(self.hand_steps, elapsed)
             if frame:
                 label, pose=frame
                 if self.procedural:
                     from hand_rig import paint_hands
                     paint_hands(p,bounds,**pose)
+                    painted=max(pose['left'],pose['right'])>0
                 else:
-                    self.gestures.paint(p,bounds,self.hand_steps,elapsed,self.effect_agent())
+                    painted=self.gestures.paint(p,bounds,self.hand_steps,elapsed,self.effect_agent(),take=take)
+                beat=HOLD if len(self.hand_steps)==1 else BEAT
+                index=int(elapsed/beat)
+                if (painted and index<len(self.hand_steps) and LIFT<=elapsed-index*beat<beat-.36
+                        and self.hand_steps[index]!=Hands() and self.isVisible() and not bounds.isEmpty()):
+                    presented=self.hand_steps[index]
+                    self.hand_next=index+1
+                if self.keep_pose:
+                    label+='   ·   Say “Hands down” to finish'
             else:
                 self.hand_steps=()
+                self.presented_hand=None
         if self.effects and self.effect_agent()!='zero':
             animated=self.motion and not self.low_power
             level=self.track.pose(now-self.track_start)[1] if animated and self.track and self.phase=='speaking' else 0.
@@ -472,6 +518,9 @@ class PersonStage(QWidget):
                 p.drawRoundedRect(QRectF(w-88+5*i,h-49-radius,3,2*radius),1.5,1.5)
         p.end()
         self.last=now
+        if presented is not None and presented!=self.presented_hand:
+            self.presented_hand=presented
+            self.handPresented.emit(self.hand_serial,presented)
         self.frameDrawn.emit(now)
 
     def _paint_video(self,p,now,w,h):

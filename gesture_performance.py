@@ -102,12 +102,25 @@ def _index():
     return rows
 
 
+@lru_cache(maxsize=1)
+def _film():
+    # This fixed take is about 8 MB compressed. Avoid reopening the file
+    # for every hand on every frame, without caching 87 full-size images.
+    last=_index()[-1]
+    expected=last[0]+last[1]
+    if expected>16*1024*1024:
+        raise ValueError('Oversized gesture take')
+    with (FOLDER/'gesture.frames').open('rb') as stream:
+        data=stream.read(expected+1)
+    if len(data)!=expected:
+        raise ValueError('Truncated gesture take')
+    return data
+
+
 @lru_cache(maxsize=3)
 def _decode(frame):
     pos,length,*wrist = _index()[frame-FIRST]
-    with (FOLDER/'gesture.frames').open('rb') as stream:
-        stream.seek(pos)
-        image = QImage.fromData(stream.read(length),'JPEG')
+    image = QImage.fromData(_film()[pos:pos+length],'JPEG')
     if (image.width(), image.height()) != SIZE:
         raise ValueError('Invalid gesture frame')
     return image, wrist
@@ -185,10 +198,10 @@ class GesturePlayer:
         self.last = None
         self.image = None
 
-    def paint(self, p, rect, steps, seconds, agent):
+    def prepare(self, steps, seconds, agent):
         take = sample(steps,seconds)
         if not take:
-            return
+            return None
         key = (take.frame,take.left,take.right,take.second_frame,take.second_opacity,agent)
         if key != self.last:
             try:
@@ -196,13 +209,22 @@ class GesturePlayer:
             except (OSError, ValueError, IndexError, TypeError):
                 self.image = None
             self.last = key
-        if self.image is None:
+        return take
+
+    def covers_stage(self,take):
+        return bool(take and take.opacity>=1. and self.image is not None and not self.image.isNull())
+
+    def paint(self, p, rect, steps, seconds, agent, *, take=None):
+        take = take or self.prepare(steps,seconds,agent)
+        if not take:
+            return False
+        if self.image is None or self.image.isNull():
             # A damaged or missing recorded asset must not turn a successful
             # gesture request into an invisible action.
             from hand_rig import paint_hands
             _,pose = hand_pose(steps,seconds)
             paint_hands(p,rect,**pose)
-            return
+            return not rect.isEmpty() and max(pose['right'],pose['left'])>0
         scale = min(rect.width()/SIZE[0],rect.height()/SIZE[1])
         target = QRectF(0,0,SIZE[0]*scale,SIZE[1]*scale)
         target.moveCenter(rect.center())
@@ -215,3 +237,4 @@ class GesturePlayer:
             p.fillRect(rect,QColor(6,9,15,143))
         p.drawImage(target,self.image)
         p.restore()
+        return take.opacity>0 and not target.isEmpty()
