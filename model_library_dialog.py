@@ -22,7 +22,7 @@ from model_library import (
 from inkling_models import INKLING_PRESETS, INKLING_REPO, prepare_inkling, prepared_path, preset_for_hub, preset_for_path
 from inkling_runtime import ENGINE_TAG
 from qwen4_runtime import (EDITIONS, edition, import_edition, QWEN4_EXPORTS, QWEN4_FILES, QWEN4_LABEL, QWEN4_MODEL, QWEN4_REPO, QWEN4_REVISION,
-                           SPECTRAMIND_Q_MODEL, QWEN4_RESEARCH_MODEL, QWEN4_RESEARCH_V1_MODEL,
+                           MUSE_Q_MODELS, SPECTRAMIND_Q_MODEL, QWEN4_RESEARCH_MODEL, QWEN4_RESEARCH_V1_MODEL,
                            installed_weights as qwen4_weights, prepare_qwen4)
 from model_storage import (
     PARTIAL_RETENTION_DAYS, clear_partials, display_path, library_root, native_path,
@@ -100,6 +100,7 @@ class ModelLibraryDialog(QDialog):
         qwen4_row.addWidget(self._text(f'Original Qwen4 · 29.8 GB. Two verified GGUF files and llama.cpp. '
                                        f'Saved to {display_path(self.qwen4_root)}.'), 1)
         self.edition_buttons = {QWEN4_MODEL: self.qwen4_button}
+        self.muse_file_buttons = {}
         for key, (label, repo, revision, files) in EDITIONS.items():
             row = QHBoxLayout()
             ready = qwen4_weights(self.qwen4_root, key)
@@ -112,13 +113,19 @@ class ModelLibraryDialog(QDialog):
             detail = {SPECTRAMIND_Q_MODEL: 'Local large default · Qwen4 35B A3B · one GGUF',
                       QWEN4_RESEARCH_MODEL: 'Research v2 · reasoning and tool calls',
                       QWEN4_RESEARCH_V1_MODEL: 'Original Research v1 · OpenZero fine-tune'}.get(key, 'TalkToAi and Agent Zero chat template')
+            if key in MUSE_Q_MODELS:
+                purpose = {'muse-q-q4': 'Balanced', 'muse-q-q3': 'Smallest', 'muse-q-q5': 'Higher precision'}[key]
+                detail = f'Muse Glimmer 1.5 30B · {purpose}'
+                button.setAccessibleName(button.text() + ' · SpectraMind Q - Muse Glimmer 1.5 30B')
             row.addWidget(self._text(f'{detail} · {format_size(files[0].size)} · local llama.cpp'), 1)
             recommended.addLayout(row)
             if key == SPECTRAMIND_Q_MODEL:
                 button.setObjectName('accent')
-            if key in (SPECTRAMIND_Q_MODEL, QWEN4_RESEARCH_MODEL):
+            if key in (SPECTRAMIND_Q_MODEL, QWEN4_RESEARCH_MODEL) or key in MUSE_Q_MODELS:
                 options = QHBoxLayout()
-                if key == SPECTRAMIND_Q_MODEL:
+                if key in MUSE_Q_MODELS:
+                    existing = self.muse_file_buttons[key] = QPushButton('Use an existing ' + label + ' file')
+                elif key == SPECTRAMIND_Q_MODEL:
                     existing = self.use_spectramind_file = QPushButton('Use an existing SpectraMind Q file')
                 else:
                     existing = self.use_v2_file = QPushButton('Use a v2 GGUF I already have…')
@@ -195,7 +202,7 @@ class ModelLibraryDialog(QDialog):
             actions.addStretch(1)
             recommended.addLayout(actions)
             self._refresh_inkling_status()
-        recommended.addWidget(self._text('OpenZero and Qwen3.6 use Ollama. Qwen4 runs directly from its files in Saved downloads.'))
+        recommended.addWidget(self._text('OpenZero and Qwen3.6 use Ollama. Muse Q and Qwen4 run directly from their files in Saved downloads.'))
         if os.name == 'nt':
             recommended.addWidget(self._text('Installing a model can set up missing Ollama through WinGet. Use Get Ollama if WinGet is unavailable.'))
         connection = QHBoxLayout()
@@ -415,14 +422,17 @@ class ModelLibraryDialog(QDialog):
             files = []
         available = self.cancel is None and bool(files)
         inkling_repo = bool(self.loaded and self.loaded[0].casefold() == INKLING_REPO.casefold())
-        native = next((key for key in self.edition_buttons if self.loaded and
-                       self.loaded[0].casefold() == edition(key)[1].casefold()), None)
+        presets = [key for key in self.edition_buttons if self.loaded and
+                   self.loaded[0].casefold() == edition(key)[1].casefold()]
+        native = next((key for key in presets if self._matches_edition(key, self.loaded[1], files)), None)
         inkling_key = preset_for_hub(self.loaded[0], files) if inkling_repo else None
         can_import = available and (bool(self.inkling and inkling_key) if inkling_repo else gguf_selection(files))
-        if native:
-            can_import = available and self._matches_edition(native, self.loaded[1], files)
-        self.install.setText('Use the verified Qwen4 IQ3_S preset with llama.cpp' if native == QWEN4_MODEL else
-                             f'Use the verified {edition(native)[0]} preset with llama.cpp' if native else
+        if presets:
+            can_import = available and native is not None
+        preset = native or (presets[0] if len(presets) == 1 else None)
+        self.install.setText('Use the verified Qwen4 IQ3_S preset with llama.cpp' if preset == QWEN4_MODEL else
+                             f'Use the verified {edition(preset)[0]} preset with llama.cpp' if preset else
+                             'Select one verified Muse Q file to use it with llama.cpp' if presets else
                              'Set up Inkling with its own llama.cpp runner' if inkling_repo else
                              'Import selected GGUF into Ollama and use it for Local')
         self.install.setEnabled(can_import)
@@ -578,10 +588,12 @@ class ModelLibraryDialog(QDialog):
                 self.select_model(model, 'local_large')
                 self.configured_models['Local large'] = model
                 self.edition_buttons[model].setText('Use installed ' + label)
+                if model in MUSE_Q_MODELS:
+                    self.edition_buttons[model].setAccessibleName('Use installed ' + label + ' · Muse Glimmer 1.5 30B')
                 self._set_status(label + ' is ready for Chat, Code and AI Person.')
                 self.progress.setValue(100)
             except (OSError, ValueError) as exc:
-                self._set_status('Qwen4 is installed. Saving your model selection failed. '+str(exc), error=True)
+                self._set_status('The model is installed. Saving your selection failed. '+str(exc), error=True)
         elif action == 'inkling':
             key, path = data
             self.destination = path.parent
@@ -769,13 +781,16 @@ class ModelLibraryDialog(QDialog):
             self._save_files(repo, commit, files, self._token(), self.install.isChecked())
 
     def _save_files(self, repo, commit, files, token, install, *, install_route='local', model_name=''):
-        for key, (_, preset_repo, revision, required) in EDITIONS.items():
-            if install and repo.casefold() == preset_repo.casefold():
+        # A single repository may contain several independent GGUF precisions.
+        candidates = [key for key, (_, preset_repo, _, _) in EDITIONS.items()
+                      if install and repo.casefold() == preset_repo.casefold()]
+        if candidates:
+            for key in candidates:
                 if self._matches_edition(key, commit, files):
                     self._setup_qwen4(model=key, folder=self.root)
-                else:
-                    self._set_status('Select the matching single-file edition under Recommended.', error=True)
-                return
+                    return
+            self._set_status('Select the matching single-file edition under Recommended.', error=True)
+            return
         if install and repo.casefold() == QWEN4_REPO.casefold():
             if self._matches_edition(QWEN4_MODEL, commit, files):
                 self._setup_qwen4()

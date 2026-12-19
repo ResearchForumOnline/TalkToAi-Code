@@ -49,7 +49,7 @@
   },
   {
     "path": "README.md",
-    "sha256": "020b563c8d91a4b7cfe5368504ccd137c606a58b85e2c5ad5794709c4c3dc840"
+    "sha256": "df36607c59cde957e4ebded09258fbbdc2b10d0e1e6bdb40ecf04c336a3ee03e"
   },
   {
     "path": "RELEASE-NOTES.md",
@@ -65,7 +65,7 @@
   },
   {
     "path": "TalkToAi-Code.iss",
-    "sha256": "4e7e659a2e3021a5379526885916dfa14fcc6410fb138c22d2fcafc3a6b46f13"
+    "sha256": "eee71064c2f4269c34bfe00b7b01a91409b72ba50ffc839d975796a6fd34b9fa"
   },
   {
     "path": "activity_bar.py",
@@ -1229,11 +1229,11 @@
   },
   {
     "path": "model_library.py",
-    "sha256": "4f7ae6e7cd46d662d8382132a78cbb0fb2c325f6e89544b3fc7fb9cb5556f3d9"
+    "sha256": "4589a75f43dbc9522c6d6cab72b81a125af7bd73bb8c6f24a54fc959a473c8ca"
   },
   {
     "path": "model_library_dialog.py",
-    "sha256": "c1f745d65f2a1eb23c508dcaa3a19a5df8f45eeae3b559ca1dfcc8a0256daa9d"
+    "sha256": "07bc5efa9f0cc425952c5122753f4dcfa253c106842ac1bf07bde3eb0b6f91a0"
   },
   {
     "path": "model_storage.py",
@@ -1349,7 +1349,7 @@
   },
   {
     "path": "providers.py",
-    "sha256": "84292f517fa90d42e159414ea7eb6bf7cd7193252f7ee1d485e6e26b6a24bfda"
+    "sha256": "1e26571268accf38f855577cf33a4599d4c6afeee4fd631de45d9f273d49998e"
   },
   {
     "path": "quantum_math.py",
@@ -1357,7 +1357,7 @@
   },
   {
     "path": "qwen4_runtime.py",
-    "sha256": "e7d3a582dd254b044e062bcf6c7bae4e3f0da3e892683036d735efb32a6c4bbf"
+    "sha256": "c04179085f262fda9d88067dcd1af4a85e4213ac4cf34f7247d457293a4645d7"
   },
   {
     "path": "reasoning_stream.py",
@@ -1716,16 +1716,20 @@
     "sha256": "a188428e0fd3699ef28dcf2342e29586895ee0653c551c844f11aff2a1e807f4"
   },
   {
+    "path": "store/RELEASE_NOTES_1.15.5.0.md",
+    "sha256": "0a7042391b8f807115c2f93e1845d7391fc099dfec8ad876259e942d584bb57c"
+  },
+  {
     "path": "store/TalkToAiCode.manifest",
     "sha256": "c9f3692376e279cf2fe7e4634a7a91bf24dcb9bc24e3451885955f6a7ac6c836"
   },
   {
     "path": "store/build-msix.ps1",
-    "sha256": "9da74149542aae0ccf1775eee3e9af5ccb605c73c315213dec6bccd2b3e1055a"
+    "sha256": "b52d5ac8bd933cd30982c4836fb321100ec03dfe4ded4bc94dd95c22dc11b8eb"
   },
   {
     "path": "store/build-payload.ps1",
-    "sha256": "8c336babe5b74c8868012ebf080910b8fa8f034d9c5742efbb914425aba95e38"
+    "sha256": "b187be77eba4a59d602c65a2aef0cf7d3bc4e237d51759f83e1f01d8ba4efca4"
   },
   {
     "path": "store_update.py",
@@ -1952,6 +1956,10 @@
     "sha256": "f0f7e2012b753690b61abbf68b2755e9e071c4d41e8d44f5abadd829a1d25814"
   },
   {
+    "path": "test_muse_q.py",
+    "sha256": "ea2bcd6be05b7a5aea444ce282e7c8d36d480866810951de4b785009e95b8974"
+  },
+  {
     "path": "test_native_tools.py",
     "sha256": "968565377a8c89edb3ef3a5584c98fe97e7ff87e3c32ebe6ef067e73d2ba277f"
   },
@@ -2173,7 +2181,7 @@
   },
   {
     "path": "updates.py",
-    "sha256": "82fbea87951660c4bca6ceba75d8df0b425d12bf07abef5ef0e3c062fc647941"
+    "sha256": "15339fd8efcfc67a16ba63d37e8fe5da9a6f681cd2095d17b7b7cf2d922f73dc"
   },
   {
     "path": "voice_call_bar.py",
@@ -2193,7 +2201,7 @@
   },
   {
     "path": "website/index.html",
-    "sha256": "9425609deae563fff86fa8b5f2549668c80bb1caed5ce08360355add570047ee"
+    "sha256": "31bcabaff6c5ba0925c30548f590c1f185bbdb55c9b86cec1a29628d7d0cdca6"
   },
   {
     "path": "website/privacy/index.html",

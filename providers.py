@@ -9,7 +9,7 @@ import urllib.request
 import urllib.error
 from pathlib import Path
 from urllib.parse import urlsplit
-from model_library import NATIVE_QWEN_MODELS, QWEN4_MODEL
+from model_library import MUSE_Q_MODELS, NATIVE_QWEN_MODELS, QWEN4_MODEL
 
 
 PROVIDER_KEY_HOSTS = {
@@ -348,14 +348,19 @@ def configure_request(profile, request, options):
             request['reasoning_effort'] = effort
         # Leave sampling defaults alone: some reasoning models reject temperature.
     elif profile.engine == 'llama.cpp' and profile.model in NATIVE_QWEN_MODELS and urlsplit(profile.base_url).hostname == '127.0.0.1':
-        # This GGUF's embedded template rejects "medium". Its four effort
-        # strings differ from the levels offered by other compatible servers.
-        aliases = {'minimal':'low', 'medium':'low', 'max':'xhigh'}
-        effort = options.get('reasoning_effort', 'high')
+        # Glimmer has a medium level and no off level. Keep Qwen4's own vocabulary.
+        if profile.model in MUSE_Q_MODELS:
+            aliases = {'off': 'low', 'minimal': 'low', 'max': 'xhigh'}
+            levels = ('low', 'medium', 'high', 'xhigh')
+            default_effort = 'low'
+        else:
+            aliases = {'minimal': 'low', 'medium': 'low', 'max': 'xhigh'}
+            levels = ('off', 'low', 'high', 'xhigh')
+            default_effort = 'high'
+        effort = options.get('reasoning_effort', default_effort)
         effort = aliases.get(effort, effort)
-        levels = ('off', 'low', 'high', 'xhigh')
         if effort not in levels:
-            effort = 'high'
+            effort = default_effort
         ceiling = aliases.get(options.get('reasoning_ceiling'), options.get('reasoning_ceiling'))
         if ceiling in levels and levels.index(effort) > levels.index(ceiling):
             effort = ceiling

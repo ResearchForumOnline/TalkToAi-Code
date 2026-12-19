@@ -22,7 +22,7 @@ import zipfile
 
 from inkling_models import _usable
 from inkling_runtime import _choose_port, _digest, _download_pinned_archive, _log_tail, _request_local_json
-from model_library import (SPECTRAMIND_Q_MODEL, DownloadCancelled, ModelFile, NATIVE_QWEN_MODELS, QWEN4_MODEL,
+from model_library import (MUSE_Q_MODELS, SPECTRAMIND_Q_MODEL, DownloadCancelled, ModelFile, NATIVE_QWEN_MODELS, QWEN4_MODEL,
                            QWEN4_RESEARCH_MODEL, QWEN4_RESEARCH_V1_MODEL, QWEN4_RUNTIME_MODEL, download_files)
 from model_storage import _plain, display_path, library_root, storage_lock
 from providers import ProviderProfile, forget_session_api_key, store_api_key
@@ -56,6 +56,18 @@ EDITIONS = {
                           '3cd9a1ac25f6b090fba6a609f16503a8c545cc2a',
                           (ModelFile('SpectraMind-Q-UD-IQ3_S.gguf', 30_130_816_192,
                                      '714ef140c7618cd8f988097fbd2ae4923b097adafb98f8b7efe57eca7418d1a2'),)),
+    'muse-q-q4': ('Muse Q Q4_K_M', 'shafire/SpectraMind-Q-Muse-Glimmer-1.5-30B-GGUF',
+                  '253f4db5c9a1497457da633e0e79b8d8e1d6717a',
+                  (ModelFile('SpectraMind-Q-Muse-Glimmer-1.5-30B-Q4_K_M.gguf', 18_159_501_888,
+                             'f895f711c3ec3c34449bfdd67bce1dcd56999243f50bcf99f2a027a4ad6e1439'),)),
+    'muse-q-q5': ('Muse Q Q5_K_M', 'shafire/SpectraMind-Q-Muse-Glimmer-1.5-30B-GGUF',
+                  '253f4db5c9a1497457da633e0e79b8d8e1d6717a',
+                  (ModelFile('SpectraMind-Q-Muse-Glimmer-1.5-30B-Q5_K_M.gguf', 20_769_079_872,
+                             '55709b248f750907907c630f296dd9743ad5dad6f8656672c129ce96b3e72e28'),)),
+    'muse-q-q3': ('Muse Q Q3_K_M', 'shafire/SpectraMind-Q-Muse-Glimmer-1.5-30B-GGUF',
+                  '253f4db5c9a1497457da633e0e79b8d8e1d6717a',
+                  (ModelFile('SpectraMind-Q-Muse-Glimmer-1.5-30B-Q3_K_M.gguf', 15_149_552_192,
+                             '9f61888968856dda88b73463cbed8515447b40ceff2eadb944a07c66d7bfda78'),)),
     QWEN4_RESEARCH_MODEL: ('TalkToAi Qwen4 Research v2', 'shafire/Qwen4-35B-A3B-TALKTOAICODE-Research-v2-GGUF',
                           '94b8ee2bc7899a7ee3018912f6f18d50e93ac065',
                           (ModelFile('Qwen4-TALKTOAICODE-Research-v2.gguf', 31_343_941_472,
@@ -321,7 +333,7 @@ def prepare_qwen4(folder, cancel, notify, model=QWEN4_MODEL):
 def _save_receipt(root, cancel, model=QWEN4_MODEL):
     stamps = _stamps(root, model)
     if not stamps:
-        raise ValueError('A verified Qwen4 shard moved during installation. Retry setup.')
+        raise ValueError('A verified model file moved during installation. Retry setup.')
     with tempfile.NamedTemporaryFile(dir=root, prefix='.qwen4-', delete=False) as out:
         temp = Path(out.name)
     try:
@@ -336,10 +348,14 @@ def _command(executable, weights, port, cpu, model=QWEN4_MODEL):
     args = [str(executable), '-m', str(weights), '--alias', model, '--host', '127.0.0.1',
             '--port', str(port), '--no-webui', '--no-slots', '--jinja', '--parallel', '1',
             '--ctx-size', str(QWEN4_CONTEXT), '-b', '256', '-ub', '128',
-            '--reasoning-effort', 'high', '--no-warmup', '--log-verbosity', '4',
+            '--reasoning-effort', 'low' if model in MUSE_Q_MODELS else 'high', '--no-warmup', '--log-verbosity', '4',
             '--top-k', '20', '--top-p', '0.95', '--min-p', '0.0', '--temp', '1.0']
-    if model == SPECTRAMIND_Q_MODEL:
+    if model == SPECTRAMIND_Q_MODEL or model in MUSE_Q_MODELS:
         args.append('--offline')
+    if model in MUSE_Q_MODELS:
+        # Leave more room for the desktop on an 8 GB display GPU.
+        args.extend(['--cache-ram', '0'])
+        return args + (['--device', 'none', '-ngl', '0'] if cpu else ['--fit', 'on', '--fit-target', '1408'])
     # b12969 classifies per_layer_token_embd as an input-layer tensor, always on
     # the CPU. A manual override disables llama.cpp's automatic GPU fitting.
     return args + (['--device', 'none', '-ngl', '0'] if cpu else ['--fit', 'on', '--fit-target', '1024'])
@@ -500,7 +516,7 @@ class Qwen4Runtime:
                         log.seek(0, 2)
                         log.seek(max(0, log.tell() - 3200))
                         tail = log.read().decode(errors='replace').replace(key, '[private]')
-                        raise RuntimeError('Qwen4 could not start. ' + ' '.join(tail.strip().splitlines()[-3:])[-600:])
+                        raise RuntimeError(f'{label} could not start. ' + ' '.join(tail.strip().splitlines()[-3:])[-600:])
                 if _healthy(port, key, model):
                     with self._guard:
                         check()
@@ -521,7 +537,7 @@ class Qwen4Runtime:
                     notify(f'Loading {label} · {seconds}s elapsed. Waiting for the local model server.', 0, 0)
                     next_update = time.monotonic() + 15
                 cancel.wait(.25)
-            raise TimeoutError('Qwen4 took too long to load. Free RAM or choose a smaller local model.')
+            raise TimeoutError(f'{label} took too long to load. Free RAM or choose a smaller local model.')
         except BaseException:
             with self._guard:
                 if self._session is session:
