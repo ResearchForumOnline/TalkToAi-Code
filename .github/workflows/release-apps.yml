@@ -36,6 +36,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: >-
           python -m unittest
+          test_updates test_update_dialog test_appimage_updates
           test_free_provider_policy test_api_router test_api_integration test_inventory_providers test_attachment_ingest test_conversation_export test_offline_assistant test_offline_ui
           test_project_templates test_work_packet test_tool_chains test_first_turn_tools test_remote_intent test_ssh_tools test_ssh_discovery test_ssh_login test_task_navigation test_project_context test_context_window
           test_computer_route test_project_target test_skynet_mode test_candidate_apply test_app_preferences test_app_capabilities test_routing_evaluation test_agent_workflow
@@ -116,6 +117,14 @@ jobs:
           sudo mount -t squashfs -o "loop,ro,offset=$offset" "${image[0]}" "$mount_dir"
           trap 'sudo umount "$mount_dir"' EXIT
           test ! -w "$mount_dir/usr/bin"
+          APPIMAGE="${image[0]}" APPDIR="$mount_dir" python - <<'PY'
+          import os, sys
+          from pathlib import Path
+          from appimage_updates import current_image
+          sys.frozen = True
+          sys.executable = os.path.join(os.environ['APPDIR'], 'usr/bin/TalkToAiCode')
+          assert current_image() == Path(os.environ['APPIMAGE'])
+          PY
           env -u TALKTOAI_CODE_HOME XDG_STATE_HOME="$RUNNER_TEMP/image-state" "$mount_dir/AppRun" --preview
           test -s "$RUNNER_TEMP/image-state/TalkToAiCode/studio-preview.png"
       - uses: actions/upload-artifact@v4

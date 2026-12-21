@@ -19,7 +19,8 @@ class DialogTests(unittest.TestCase):
         dialog.close()
     def test_version_release_error_and_download_states(self):
         app=QApplication.instance() or QApplication([])
-        dialog=UpdateDialog(None,Path('.'))
+        with patch('update_dialog.is_store_package', return_value=False), patch('update_dialog.sys.platform','win32'):
+            dialog=UpdateDialog(None,Path('.'))
         self.assertFalse(dialog.install.isEnabled())
         dialog.completed(dict(version='0.3.0',newer=True,notes='Changes',page='https://github.com/ResearchForumOnline/TalkToAi-Code/releases'))
         self.assertTrue(dialog.download.isEnabled())
