@@ -17,11 +17,11 @@
   },
   {
     "path": ".github/workflows/release-apps.yml",
-    "sha256": "a737051b62e870e4b039ab2d59b05bf2d2f4035ecdaac1159e1f74615c26c3fe"
+    "sha256": "ca209341469965973b9dd16197df816c2fa957f7182f940257a2b383e6f9af6b"
   },
   {
     "path": ".gitignore",
-    "sha256": "2a43544da7606330f484c754ee5d5800830210e45de3f5a866c136db53c2e915"
+    "sha256": "caa8cc9273c05fe1e1d5f34e65a5f1cb8cb09ac2e2c92304833d84e56402517d"
   },
   {
     "path": "Build-Studio.ps1",
@@ -49,7 +49,7 @@
   },
   {
     "path": "README.md",
-    "sha256": "df36607c59cde957e4ebded09258fbbdc2b10d0e1e6bdb40ecf04c336a3ee03e"
+    "sha256": "03413934fa65b9c01da4271d0b1307a249599293d81034dea9ede59109ab4666"
   },
   {
     "path": "RELEASE-NOTES.md",
@@ -65,7 +65,7 @@
   },
   {
     "path": "TalkToAi-Code.iss",
-    "sha256": "eee71064c2f4269c34bfe00b7b01a91409b72ba50ffc839d975796a6fd34b9fa"
+    "sha256": "8ce47adc35f036cd20ea07f1cc7dd2e78ec551ea57b799b2e204492c5e77bca1"
   },
   {
     "path": "activity_bar.py",
@@ -85,7 +85,7 @@
   },
   {
     "path": "ai_person.py",
-    "sha256": "7fba5220390352baad5b24e273cdf7f132ae9662b5e8847873ea1016c6701b18"
+    "sha256": "c8608bf53ae137861c62a046d116d8853ffe822e87f32fb305c7cfd4ca1d188c"
   },
   {
     "path": "amd_runtime.py",
@@ -106,6 +106,10 @@
   {
     "path": "app_preferences.py",
     "sha256": "c3b48f43dfde42d348de0c7fb54ae386f2d67cb9d1773e84fa10cc6a993af504"
+  },
+  {
+    "path": "appimage_updates.py",
+    "sha256": "18041aa53155e5d27b7b6ec67db2a0fe95ecbb1b8a74faf1e47735e6d69aaba9"
   },
   {
     "path": "asset_catalog.py",
@@ -252,8 +256,20 @@
     "sha256": "da4d5d42719a5837444a3bce471f133377e6ba3740b6ed705324405237c632ba"
   },
   {
+    "path": "assets/zero-avatar/agent-zero-hands.png",
+    "sha256": "788755a9fc84af4098ab7e29b4ca6b7b70144d29e8152052672bb6762eaa0d60"
+  },
+  {
+    "path": "assets/zero-avatar/agent-zero.frames",
+    "sha256": "6d05bdfaf1d9c88354e50da03870c1809fc3a4cca2c6e7509f160c68b5df165e"
+  },
+  {
+    "path": "assets/zero-avatar/agent-zero.png",
+    "sha256": "715c8113591743ade2c82da9d973388248a87408b17904f80d85e8ab2dbc1c22"
+  },
+  {
     "path": "assets/zero-avatar/agent.json",
-    "sha256": "c900bc358e67f845d741279c29efa6c3001701ce065fe74c97207f83810707b5"
+    "sha256": "33b23f999327fe42b51a83db10f44902e5a92380e29518d65509446b835152f6"
   },
   {
     "path": "assets/zero-avatar/articulation.frames",
@@ -632,6 +648,58 @@
     "sha256": "f4bd2054efbe9cd68b077dec1bb5cd21f0cdbc002394aa35ebd35563c57444c6"
   },
   {
+    "path": "assets/zero-video/takes/angry.mp4",
+    "sha256": "4322c927686cd1fccfe822fa783bbada4c1d3a704254d0e17e2c1c66e5c32f9f"
+  },
+  {
+    "path": "assets/zero-video/takes/clarify.mp4",
+    "sha256": "883607b89663220326e058b6d7aef4ffbce4237138a5983878586e7917f8f020"
+  },
+  {
+    "path": "assets/zero-video/takes/eyes.json",
+    "sha256": "7c3261ad7ae4df73c4b9aae5007b65d9e68f1f1635b4f21753a6ec6739eed551"
+  },
+  {
+    "path": "assets/zero-video/takes/goodbye.mp4",
+    "sha256": "146823b0dfdb237a7243373c349c37b64efaf8dc77bd446ea4fdf5d40e2f9b5b"
+  },
+  {
+    "path": "assets/zero-video/takes/happy.mp4",
+    "sha256": "5c5511320523112c623a04bec6a41bfc76e157515f6c4d6340fabeec44b06ede"
+  },
+  {
+    "path": "assets/zero-video/takes/hello.mp4",
+    "sha256": "4a38fe4482140572cb1e7332e2c44a38d65eb4575691ea2306cffe1f0d528d65"
+  },
+  {
+    "path": "assets/zero-video/takes/mardy.mp4",
+    "sha256": "28599773878550bbe52aef20649098b8609918ed94543c53c38b7962e6570d1e"
+  },
+  {
+    "path": "assets/zero-video/takes/nod.mp4",
+    "sha256": "9d2706eb2f3a5b916e990bff28566dc71f69fd9a90b00c3448daa5b655f9d3c1"
+  },
+  {
+    "path": "assets/zero-video/takes/one.mp4",
+    "sha256": "99dab7169208761d4007e0a50ecebd93ca38150f52ef251d594874a16bb6bce8"
+  },
+  {
+    "path": "assets/zero-video/takes/sad.mp4",
+    "sha256": "a50cc6811672ae7828b0c21050cf24aa55c27e88d9ca67844a76ba4297b788e6"
+  },
+  {
+    "path": "assets/zero-video/takes/shrug.mp4",
+    "sha256": "f3bb2d67059eedf5d5ada3e225c77224227432d9aeb6dd537ceb02dfe9075b46"
+  },
+  {
+    "path": "assets/zero-video/takes/thumbs.mp4",
+    "sha256": "8202fc5311bbc6f74681e5bf4450972689c74215686ba527450070824d8cdd9a"
+  },
+  {
+    "path": "assets/zero-video/takes/wave.mp4",
+    "sha256": "1e51cdf6cf7dc7a78d21bd695e825447453db24fafb7371607cd5a1ee143cee7"
+  },
+  {
     "path": "assets/zero-video/thinking-faces.jpg",
     "sha256": "a3c2e422b8554f1ae38c2af2f0d9971142cb58702073cda0899611706c18c339"
   },
@@ -697,7 +765,7 @@
   },
   {
     "path": "call_effects.py",
-    "sha256": "7705b828af20ee9dc486a38905cd056a038d725c307918647a28876280fde640"
+    "sha256": "c5f2b2fa2ebce54b3972e4f99eb8747f8a1dce2e17a5c3376d72ec1a4783dde6"
   },
   {
     "path": "call_motion.py",
@@ -737,7 +805,7 @@
   },
   {
     "path": "conversation.py",
-    "sha256": "1b19c71a7b56e9b4d5d18971fd1f64397fdc24414a175f93d76b13cbe591170e"
+    "sha256": "377cb64c9779749c903765e1907cac1b2daa1b46a834aa0f733ec893db47bd6e"
   },
   {
     "path": "conversation_export.py",
@@ -1108,6 +1176,10 @@
     "sha256": "1224cece1f9770b42d05233c609e16f7ca55c1522f2be9a811708ad54d107482"
   },
   {
+    "path": "faceless_portrait.py",
+    "sha256": "6e5298edc0ea7f0a4795dfaa0c75c2af532309a1a6a4808b1eedb94d2791ffce"
+  },
+  {
     "path": "file_draft.py",
     "sha256": "a8fac3df64780725a28837f76b8fdff37ec04ea256242abb506d2fc4d359b8d9"
   },
@@ -1129,7 +1201,7 @@
   },
   {
     "path": "hand_controls.py",
-    "sha256": "bb8cb106a6282327a948e0a23c17f95cb3c2af418b6b37e14199b91f8846df19"
+    "sha256": "b34cd96d430b8b41a0b7b9d3700ef2b176a8764d56eab806a1c74fe46a4af7db"
   },
   {
     "path": "hand_rig.py",
@@ -1178,6 +1250,10 @@
   {
     "path": "jev_guard.py",
     "sha256": "b156994476748bafc535e1af7f5b9a02527627baddb1ef18e3a19ae701e65216"
+  },
+  {
+    "path": "live_portrait.py",
+    "sha256": "d70c0786be216a4c2f7b5d02e07e1fd1fb10393bc582b5689a5e3660e81381ae"
   },
   {
     "path": "live_voice.py",
@@ -1248,8 +1324,12 @@
     "sha256": "23cebdbedb7b7ab49a3af2947d679952998520d74f280e57d54101b4ca2bc89d"
   },
   {
+    "path": "native/person-signal/live_portrait.h",
+    "sha256": "07644875c757be66a2ac8d50aebf75b6b42902b07ef4ec3b4a5078fbe7c3fad5"
+  },
+  {
     "path": "native/person-signal/person_signal.cpp",
-    "sha256": "daa15b94aa0828173bd7116e173c10525dd89f7f4a32504edea01361750a5d44"
+    "sha256": "96f555f924b0cd39fbdb4b06cc308fc0f9f723f6ad1528b24be826d83029915f"
   },
   {
     "path": "neural_video.py",
@@ -1277,11 +1357,11 @@
   },
   {
     "path": "person_stage.py",
-    "sha256": "90cd490c99a02185f72358149d67bf36eea3f73a50fd7d27ee72f3fd9667ef0f"
+    "sha256": "2a3c7e8bfe286a80deea832f706f9e137d98a4108211fd4d0df1468b2e929bab"
   },
   {
     "path": "person_video.py",
-    "sha256": "83c822bd2b2b08619d582a015b69363aa56846ae7c083c1fe06743a6c9e0508b"
+    "sha256": "f2c636262eca5030a15322c7b69f1ad7265ac892ab1e26d25b5bd4e1df2e3a04"
   },
   {
     "path": "person_video_models.py",
@@ -1365,11 +1445,11 @@
   },
   {
     "path": "recorded_speech.py",
-    "sha256": "90932f9ee830269ff5cfd0d21cbae8b342438a312581a979768267c27ded6600"
+    "sha256": "55fdfa96c71627d3ea5a26aa15778c757ea4f8c1bd6b4856903b16f6cb71b1aa"
   },
   {
     "path": "release_checks.py",
-    "sha256": "e39f74cad9c11a3b8f4627f3e28e8e30a424657c09260ff4f531164f7564ab75"
+    "sha256": "f34200a615d09d2798547e0dfa3abd2ab7ee54b112d8df1ad6e6a72ec903bf3a"
   },
   {
     "path": "remote_intent.py",
@@ -1506,6 +1586,10 @@
   {
     "path": "scripts/prepare-call-shots.py",
     "sha256": "46a08e89809d31346e1ba461c50f94993554940ec1e28f0002edb24546f5cb95"
+  },
+  {
+    "path": "scripts/prepare-call-takes.py",
+    "sha256": "81756ea1fe51d2f4aec991ae4e1957353309132e2a97a45369f161f31e948d64"
   },
   {
     "path": "scripts/prepare-eyes.py",
@@ -1720,16 +1804,24 @@
     "sha256": "0a7042391b8f807115c2f93e1845d7391fc099dfec8ad876259e942d584bb57c"
   },
   {
+    "path": "store/RELEASE_NOTES_1.15.6.0.md",
+    "sha256": "9a242eb244d737d5520feeafffaf388b3c243c18fe93d7fdb29857000e0d692d"
+  },
+  {
+    "path": "store/RELEASE_NOTES_1.16.0.0.md",
+    "sha256": "e0349a89d389d2bb0af66abca4129ed3b951fa106d97cc2360ee566a3cc3e3fb"
+  },
+  {
     "path": "store/TalkToAiCode.manifest",
     "sha256": "c9f3692376e279cf2fe7e4634a7a91bf24dcb9bc24e3451885955f6a7ac6c836"
   },
   {
     "path": "store/build-msix.ps1",
-    "sha256": "b52d5ac8bd933cd30982c4836fb321100ec03dfe4ded4bc94dd95c22dc11b8eb"
+    "sha256": "d591e8824ccc2141e704cbe662e36de340122b4daf736c64cd2e79cb1b90119a"
   },
   {
     "path": "store/build-payload.ps1",
-    "sha256": "b187be77eba4a59d602c65a2aef0cf7d3bc4e237d51759f83e1f01d8ba4efca4"
+    "sha256": "c414ed018b65658d3b00fa066f8a5d898204e27b8f4532ab553849478e2f04d3"
   },
   {
     "path": "store_update.py",
@@ -1741,7 +1833,7 @@
   },
   {
     "path": "studio.py",
-    "sha256": "e45f527c313e67a7ff0ebe80377688d50d384e88037eb3da33da784e68cc3c26"
+    "sha256": "ff80a2c741ab973d3b68731306d786603332b7e98ab98ef89694bffc35cf71ae"
   },
   {
     "path": "task_checklist.py",
@@ -1802,6 +1894,10 @@
   {
     "path": "test_app_preferences.py",
     "sha256": "acc8ab436aeee7000b705a4200faedca382b3b6b406ef98f22a7a8c478dc13c6"
+  },
+  {
+    "path": "test_appimage_updates.py",
+    "sha256": "05912c9618fbfe9f4d5c19a189a55ceb0c1dddfd876e03c477340f7129833e5f"
   },
   {
     "path": "test_asset_library.py",
@@ -1918,6 +2014,10 @@
   {
     "path": "test_keep_going.py",
     "sha256": "b6ee11a9242cd2cddec76a578e855ccaea10d314824072ed11e62c64718ab8c7"
+  },
+  {
+    "path": "test_live_motion.py",
+    "sha256": "065de85ceca5e7cdae5444b72e35f83ca895fa442a04014f4c5c195138c61546"
   },
   {
     "path": "test_local_tuning.py",
@@ -2121,7 +2221,7 @@
   },
   {
     "path": "test_update_dialog.py",
-    "sha256": "3461da8dd742b9502ab26d0c97d2a287de2059551d55005c089ab2e080c46593"
+    "sha256": "f26608e19618ea3f1fd6de19b1b70b76b573001fbae22318094a90be5f88beb0"
   },
   {
     "path": "test_updates.py",
@@ -2153,7 +2253,11 @@
   },
   {
     "path": "test_zero_avatar.py",
-    "sha256": "09bb51b3f8824aa0d743c3848e3a53e0adf2314598008c14cddbc02f79d22d8f"
+    "sha256": "0f1237b5cbfe44adf8ea664aa21db19bdd6af39d5a22fcce3d3bb73c5863b279"
+  },
+  {
+    "path": "test_zero_character.py",
+    "sha256": "4ff5c496016ad8c34c181981d3ef4e0a428ef395356408ec05359776c3704525"
   },
   {
     "path": "testdata/voice/zero-english-dictation.wav",
@@ -2177,11 +2281,11 @@
   },
   {
     "path": "update_dialog.py",
-    "sha256": "f2cf67019a9a220ac9a8472045bc74ea812ee457bbf5c58dad12ca4ec06c5006"
+    "sha256": "6dd204fa17d23dea8e6d40e36cbdf3bba9b62c9a2eae7b3319047296dc41ffc5"
   },
   {
     "path": "updates.py",
-    "sha256": "15339fd8efcfc67a16ba63d37e8fe5da9a6f681cd2095d17b7b7cf2d922f73dc"
+    "sha256": "e5e33d1aff5b944e607c37279fe194a3609b703c23e2c2a5ebf6fc4c96561c2f"
   },
   {
     "path": "voice_call_bar.py",
@@ -2225,6 +2329,18 @@
   },
   {
     "path": "zero_avatar.py",
-    "sha256": "9778de3a675d66ffadbdb1732931a9d59bfc203d3fde2e31c5fb9683987f288d"
+    "sha256": "63c7d60ee4cfd2ef9090115931c0840c36fd369258e6b2a6e740aa06d6d48754"
+  },
+  {
+    "path": "zero_character.py",
+    "sha256": "b396029fa4d29916772eec5d1d16fe57f0382ad340e94d832fb841f87ea3abd4"
+  },
+  {
+    "path": "zero_checks.py",
+    "sha256": "a59d0452e7c681f555ae1bd303f5207624c9fc96d767290b8d7a1c2d555f521a"
+  },
+  {
+    "path": "zero_motion.py",
+    "sha256": "cd7ea8afe8474137e595d6ac500b8beb0e940f98203278e41c0dfbc87499db5f"
   }
 ]

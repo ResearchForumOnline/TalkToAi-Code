@@ -49,8 +49,8 @@ class HandsPicker(QFrame):
 
     def _choice(self,side):
         choice=QComboBox()
-        choice.setAccessibleName(f'Fingers on Zero’s {side} hand')
-        choice.setToolTip('Zero faces you. His right hand appears on your left.')
+        choice.setAccessibleName(f'Fingers on the character’s {side} hand')
+        choice.setToolTip('The character faces you. Their right hand appears on your left.')
         for value,name in [(None,'Down'),(0,'Fist')]+[(i,str(i)) for i in range(1,6)]:
             choice.addItem(f'{side.title()} · {name}',value)
         return choice

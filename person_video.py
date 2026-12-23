@@ -17,6 +17,7 @@ from session_store import atomic_write
 
 LIBRARY = Path(__file__).resolve().parent/'assets'/'zero-video'
 REACTIONS = LIBRARY/'reactions'
+TAKES = LIBRARY/'takes'
 SHOTS = ('focus', 'glance', 'attentive', 'acknowledge', 'bright', 'reflect',
          'consider', 'curious', 'angry', 'sad', 'mardy')
 GESTURES = {'idle':'Listening','wave':'Wave','one':'One finger','two':'Two fingers','three':'Three fingers',
@@ -33,11 +34,17 @@ def local_performance(text):
     from hand_actions import spoken_direction
     original = text
     text = spoken_direction(text)
+    # A weak final consonant can make local dictation turn "then" into
+    # "the". Accept that only between two unambiguous gesture verbs.
+    text = re.sub(r'\b(wave|nod|shrug|dance) the (?=(?:wave|nod|shrug|dance)\b)', r'\1 then ', text)
     if re.fullmatch(r'where can you dance(?: for me)?',text) and re.search(r'\bzero\b',original,re.I):
         text='dance'
     patterns = {
-        'wave': r'wave(?: (?:hello|at me|your hand))?',
-        'nod': r'nod(?: your head)?',
+        'wave': (r'wave(?: (?:hi|hello|goodbye|at me|to me|at the camera|to the camera|your (?:right )?hand))?'
+                 r'|give (?:(?:me|us) )?a wave'),
+        'nod': r'nod(?: your head| yes)?',
+        'thumbs': r'(?:(?:give|show)(?: me)? (?:a )?)?thumbs?[ -]?up',
+        'shrug': r'shrug(?: your shoulders)?',
         'dance': r'(?:dance(?: for me)?|(?:do|show me) (?:a |the )?(?:little )?dance)',
         'one': r'(?:show(?: me)?|raise|hold up) (?:1|one|a) finger',
     }
@@ -182,6 +189,7 @@ class VideoDeck(QObject):
         self.low_power=False
         self.upcoming=deque()
         self.enabled=False
+        self.live=False
         self.idle.player.setLoops(QMediaPlayer.Infinite)
         for stream in (self.idle,self.performance):
             stream.sink.videoFrameChanged.connect(lambda frame,s=stream:self._frame(s,frame))
@@ -204,6 +212,9 @@ class VideoDeck(QObject):
     def camera_path(self,key):
         path=self.path(key)
         if self.portrait and path.parent == LIBRARY:
+            take = TAKES/(key+'.mp4')
+            if key in GESTURES and take.is_file():
+                return take
             close = LIBRARY/'portrait'/path.name
             if close.is_file():
                 return close
@@ -223,6 +234,8 @@ class VideoDeck(QObject):
         stream.meta={}
         if path.parent == LIBRARY/'portrait':
             stream.meta={'portrait':True,'size':[1056,792]}
+        if path.parent == TAKES:
+            stream.meta={'portrait':True, 'take':key, 'size':[1056,792]}
         if shot:
             stream.meta={'portrait':True, 'shot':shot}
         if path.parent==LIBRARY:
@@ -244,7 +257,9 @@ class VideoDeck(QObject):
 
     def start(self):
         self.enabled=True
-        if self.available('idle'):
+        if self.live:
+            self.idle.player.pause()
+        elif self.available('idle'):
             if self.idle.player.source()!=QUrl.fromLocalFile(str(self.camera_path('idle'))):
                 self._load(self.idle,'idle')
             else:
@@ -264,7 +279,7 @@ class VideoDeck(QObject):
     def interrupt(self):
         self._stop_performance()
         self._switch(self.idle)
-        if self.enabled and self.idle.player.source().isValid():
+        if self.enabled and not self.live and self.idle.player.source().isValid():
             self.idle.player.play()
 
     def perform(self,actions):
@@ -286,7 +301,8 @@ class VideoDeck(QObject):
         else:
             self.performance.key=''
             self._switch(self.idle)
-            self.idle.player.play()
+            if not self.live:
+                self.idle.player.play()
             self.ended.emit()
 
     def _switch(self,target):

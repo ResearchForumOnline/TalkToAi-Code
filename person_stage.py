@@ -12,10 +12,13 @@ from neural_video import NeuralVideo, feather
 from person_video import LIBRARY, VideoDeck
 from procedural_person import PortraitMotion, lip_pose, paint_portrait
 from recorded_speech import RecordedSpeech
+from live_portrait import Portrait
 from gesture_performance import GesturePlayer
 from call_agents import AGENTS
 from call_motion import Listener, portrait
 from call_effects import eye_colour, filmed_eyes, scene_light
+import faceless_portrait
+import zero_motion
 
 
 MOODS=('neutral','happy','sad','angry','mardy','curious','sympathetic','smile','smirk')
@@ -32,7 +35,7 @@ class PersonStage(QWidget):
 
     def __init__(self,state,parent=None,*,motion=True):
         super().__init__(parent)
-        self.setAccessibleName('Zero · live performance video')
+        self.setAccessibleName('AI Person · live performance video')
         self.setMinimumSize(270,250)
         self.setAttribute(Qt.WA_OpaquePaintEvent)
         self.deck=VideoDeck(state,self)
@@ -56,14 +59,21 @@ class PersonStage(QWidget):
         self.keep_pose=False
         self.gestures=GesturePlayer()
         self.input_levels=[0.]*12
+        self.input_at=-math.inf
         self.hand_started=0.
         self.procedural=False
+        self.faceless=False
+        self.performance=zero_motion.Performance()
+        self.voice_light=0.
         self.animation_start=time.monotonic()
         self.portrait_motion=PortraitMotion()
         self.live_gpu=True
         self.original_speech=True
         art = Path(__file__).resolve().parent/'assets'/'zero-avatar'
         self.film = RecordedSpeech(art)
+        self.live_motion=True
+        self.rigs={hood:Portrait(self.film,hood) for hood in (False,True)}
+        self.pose=(0.,)*14
         self.close_camera=True
         self._camera()
         self.mood,self.phase,self.label='neutral','ready','Ready to call'
@@ -88,6 +98,9 @@ class PersonStage(QWidget):
         self._frame_dirty=True
 
     def _tick(self):
+        if self.faceless or self.live_mode:
+            self.update()
+            return
         if self.phase=='listening' and self.listener.onset is not None:
             shot=self.listener.sample(time.monotonic(),self.call_agent)
             if shot and self._can_react() and not self.deck.performance.key:
@@ -103,10 +116,16 @@ class PersonStage(QWidget):
             self.update()
 
     def _can_react(self):
-        return (self.responsive and self.isVisible() and self.motion and not self.procedural
+        return (self.responsive and self.isVisible() and self.motion and self.filmed
                 and self.deck.portrait and not self.priority and not self.hand_steps)
 
     def listen_cue(self):
+        if self.live_mode:
+            if self.phase=='listening' and self.responsive:
+                self.rigs[self.faceless].motion.cue(time.monotonic())
+            return
+        if self.faceless and self.phase=='listening' and self.responsive and self.motion:
+            self.performance.onset=True
         if self.phase=='listening' and self._can_react():
             self.listener.start(time.monotonic())
 
@@ -121,6 +140,7 @@ class PersonStage(QWidget):
     def input_level(self, rms):
         # Only keep twelve display amplitudes. Capture and VAD keep their own clock.
         if self.phase=='listening' and self.motion and self.isVisible():
+            self.input_at=time.monotonic()
             self.input_levels.pop(0)
             self.input_levels.append(min(1., math.sqrt(max(0.,float(rms)-.002)*11)))
             self._frame_dirty=True
@@ -130,7 +150,7 @@ class PersonStage(QWidget):
         self.update()
 
     def effect_agent(self):
-        if not self.effects:
+        if not self.effects or self.faceless:
             return 'zero'
         if self.call_agent=='zero' and self.mood in AGENTS and (self.priority or self.procedural):
             return self.mood
@@ -144,8 +164,8 @@ class PersonStage(QWidget):
     def set_low_power(self,enabled):
         self.low_power=self.deck.low_power=bool(enabled)
         self._camera()
-        self.timer.setInterval(67 if enabled else 15 if self.track and self.original_speech
-                               and not self.procedural else 33)
+        self.timer.setInterval(67 if enabled else 15 if not self.live_mode and self.track and self.original_speech
+                               and self.filmed else 33)
         if enabled:
             self.neural.close()
         else:
@@ -153,8 +173,9 @@ class PersonStage(QWidget):
         self.update()
 
     def _clock(self):
+        self.deck.live=self.live_mode and self.filmed
         if self.isVisible() and self.motion:
-            if not self.procedural:
+            if self.filmed:
                 self.deck.start()
             self.timer.start()
         else:
@@ -168,6 +189,9 @@ class PersonStage(QWidget):
         QTimer.singleShot(0,self.warm_video)
 
     def hideEvent(self,event):
+        if self.faceless:
+            self.performance.reset()
+            self.priority=False
         self.hand_steps=()
         self.presented_hand=None
         self.keep_pose=False
@@ -183,6 +207,9 @@ class PersonStage(QWidget):
     def set_motion(self,enabled):
         self.motion=enabled
         if not enabled:
+            if self.faceless:
+                self.performance.reset()
+                self.priority=False
             self.hand_steps=()
             self.presented_hand=None
             self.keep_pose=False
@@ -194,25 +221,56 @@ class PersonStage(QWidget):
             self.warm_video()
 
     def warm_video(self):
-        if self.isVisible() and self.motion and self.live_gpu and not self.low_power and not self.original_speech and not self.procedural:
+        if self.isVisible() and self.motion and self.live_gpu and not self.low_power and not self.original_speech and self.filmed:
             self.neural.start()
+
+    @property
+    def filmed(self):
+        return not (self.procedural or self.faceless)
+
+    @property
+    def live_mode(self):
+        return (self.motion and self.live_motion and self.rigs[self.faceless].available
+                and (self.faceless or (self.filmed and self.original_speech and self.close_camera
+                     and not self.deck.custom.keys() & {'idle','thinking','speaking'})))
+
+    def set_live(self,enabled):
+        self.live_motion=bool(enabled)
+        self.deck.live=self.live_mode and self.filmed
+        if not self.priority:
+            self.deck.interrupt()
+            self.performance.reset()
+        if self.filmed and self.original_speech:
+            self.film.playback(self.track,self.track_start,live=self.live_mode)
+        self._clock()
+
+    def set_faceless(self, enabled):
+        enabled = bool(enabled)
+        if self.faceless == enabled:
+            return
+        self.interrupt()
+        self.faceless = enabled
+        self.mood = 'neutral'
+        self.voice_light = 0.
+        # Retain the original character's camera choice for the return trip.
+        self.set_procedural(self.procedural)
 
     def set_procedural(self, enabled):
         self.procedural=enabled
         name='3D avatar' if enabled else 'live performance video'
-        self.setAccessibleName('Zero · '+name)
+        self.setAccessibleName('Agent Zero · faceless video' if self.faceless else 'AI Person · '+name)
         self.priority=False
         self.reaction.stop()
-        if enabled:
+        if not self.filmed:
             self.deck.pause()
             self.neural.close()
             self.film.playback(None,time.monotonic())
             self.animation_start=time.monotonic()
             self.portrait_motion=PortraitMotion()
         self._clock()
-        if not enabled:
+        if self.filmed:
             if self.original_speech:
-                self.film.playback(self.track,self.track_start)
+                self.film.playback(self.track,self.track_start,live=self.live_mode)
             self._after_action()
             self.warm_video()
 
@@ -221,20 +279,25 @@ class PersonStage(QWidget):
         if self.film.portrait!=enabled:
             self.film.clear_queue()
         self.film.portrait = enabled
+        self.deck.live=self.live_mode and self.filmed
         self.deck.set_portrait(enabled)
         self._frame_dirty=True
 
     def set_close_camera(self, enabled):
         self.close_camera=bool(enabled)
         self._camera()
+        self.set_live(self.live_motion)
         self.update()
 
     def set_original_speech(self,enabled):
         self.original_speech=enabled
         self._camera()
+        self._clock()
+        if not self.filmed:
+            return
         if enabled:
             self.neural.close()
-            self.film.playback(self.track, self.track_start)
+            self.film.playback(self.track, self.track_start,live=self.live_mode)
         else:
             self.film.playback(None, time.monotonic())
             self.warm_video()
@@ -249,8 +312,19 @@ class PersonStage(QWidget):
         else:
             self.neural.close()
 
+    @property
+    def waving(self):
+        return self.faceless and self.performance.key=='wave'
+
     def perform(self,keys,*,brief=False):
         self.hand_steps=()
+        if self.faceless:
+            if not self.motion:
+                return []
+            accepted=self.performance.play(keys,time.monotonic())
+            self.priority=self.performance.explicit
+            self.update()
+            return accepted
         if self.procedural:
             return []
         self.reaction.stop()
@@ -271,7 +345,7 @@ class PersonStage(QWidget):
         self._after_action()
 
     def _automatic(self,role):
-        if self.priority or not self.motion or not self.deck.enabled:
+        if self.live_mode or not self.filmed or self.priority or not self.motion or not self.deck.enabled:
             return
         if role=='speaking' and self.film.path and self.original_speech and self.deck.path('speaking')==LIBRARY/'speaking.mp4':
             if self.deck.performance.key:
@@ -323,6 +397,7 @@ class PersonStage(QWidget):
         return elapsed
 
     def interrupt(self):
+        self.performance.reset()
         self.hand_steps=()
         self.presented_hand=None
         self.keep_pose=False
@@ -335,6 +410,11 @@ class PersonStage(QWidget):
         self.playback(None)
 
     def expression(self,name,*,brief=False):
+        if self.live_mode and brief:
+            self.rigs[self.faceless].motion.expression(name,time.monotonic())
+            return
+        if self.faceless:
+            return
         self.hand_steps=()
         if name not in MOODS:
             return
@@ -376,7 +456,7 @@ class PersonStage(QWidget):
 
     def prepare(self,file,track):
         role=self.deck.performance.key if self.priority else 'speaking'
-        if self.original_speech or self.procedural or self.low_power or not self.live_gpu or not self.motion:
+        if self.original_speech or not self.filmed or self.low_power or not self.live_gpu or not self.motion:
             return
         self.warm_video()
         self.neural.prepare(file,track,role if role and self.deck.available(role) else 'idle')
@@ -385,14 +465,14 @@ class PersonStage(QWidget):
         self.track,self.track_start=track,time.monotonic()
         # A 40 ms timer can round to 47 ms on Windows. Sample the playback
         # clock more often but request only one paint per 25 fps frame.
-        filmed = track and self.original_speech and not self.procedural
-        self.timer.setInterval(67 if self.low_power else 15 if filmed else 33)
-        if self.original_speech and not self.procedural:
-            self.film.playback(track, self.track_start)
+        filmed = track and self.original_speech and self.filmed
+        self.timer.setInterval(67 if self.low_power else 15 if filmed and not self.live_mode else 33)
+        if self.original_speech and self.filmed:
+            self.film.playback(track, self.track_start,live=self.live_mode)
             self.update()
         if self.phase=='speaking' and track is not None:
             self._automatic('speaking')
-        if not self.procedural and not self.low_power and self.live_gpu and not self.original_speech:
+        if self.filmed and not self.low_power and self.live_gpu and not self.original_speech:
             self.neural.playback(track)
         self.word_text=''
 
@@ -458,8 +538,23 @@ class PersonStage(QWidget):
         bounds=QRectF(self.rect())
         elapsed=self.hand_time(now) if self.hand_steps else 0.
         take=(self.gestures.prepare(self.hand_steps,elapsed,self.effect_agent())
-              if self.hand_steps and not self.procedural else None)
-        if self.procedural:
+              if self.hand_steps and self.filmed else None)
+        level = self.input_levels[-1] if self.phase=='listening' and now-self.input_at<.175 else 0.
+        if self.track and self.phase=='speaking' and self.motion:
+            level = self.track.pose(now-self.track_start)[1]
+        if self.live_mode:
+            self.pose=self.rigs[self.faceless].motion.sample(now,self.phase,level,self.responsive)
+        if self.faceless:
+            self.voice_light += (level-self.voice_light)*(1-math.exp(-12*max(0.,now-self.last)))
+            take=(self.performance.sample(now,self.phase,self.voice_light,self.responsive,bool(self.hand_steps),
+                                          explicit_only=self.live_mode)
+                  if self.motion and (self.performance.explicit or not self.live_mode) else None)
+            if take is None and self.live_mode:
+                take=self.rigs[True].render(self.pose,now),0.,0.
+            self.priority=self.performance.explicit
+            faceless_portrait.camera(p,bounds,self.hand_steps,elapsed,now-self.animation_start,
+                                     self.voice_light,self.motion,self.effects,take)
+        elif self.procedural:
             p.setRenderHint(QPainter.Antialiasing)
             track = self.track if self.motion and self.phase=='speaking' else None
             seconds=now-self.animation_start
@@ -470,13 +565,18 @@ class PersonStage(QWidget):
         elif not self.gestures.covers_stage(take):
             bounds=self._paint_video(p,now,w,h)
         label=self.label
+        if self.faceless and self.priority:
+            label=zero_motion.LABELS[self.performance.key]+'   ·   '+label
         presented=None
         if self.hand_steps:
             from hand_actions import hand_pose,BEAT,HOLD,LIFT,Hands
             frame=hand_pose(self.hand_steps, elapsed)
             if frame:
                 label, pose=frame
-                if self.procedural:
+                if self.faceless:
+                    faceless_portrait.hands(p,bounds,pose)
+                    painted=max(pose['left'],pose['right'])>.99
+                elif self.procedural:
                     from hand_rig import paint_hands
                     paint_hands(p,bounds,**pose)
                     painted=max(pose['left'],pose['right'])>0
@@ -505,7 +605,7 @@ class PersonStage(QWidget):
         p.setFont(QFont('Segoe UI',21,QFont.DemiBold))
         agent=AGENTS[self.call_agent]
         p.setPen(QColor(agent.tint if self.call_agent!='zero' else '#f4f4ee'))
-        p.drawText(22,h-38,agent.name)
+        p.drawText(22,h-38,'Agent Zero' if self.faceless else 'AI Person')
         p.setFont(QFont('Segoe UI',10))
         p.setPen(QColor('#d4e6dc'))
         p.drawText(23,h-16,p.fontMetrics().elidedText(label,Qt.ElideRight,max(w-46,1)))
@@ -528,7 +628,14 @@ class PersonStage(QWidget):
         # widescreen clips have generous space at the sides, so a narrower stage can trim that margin.
         filmed = (self.motion and self.original_speech and self.phase=='speaking'
                   and not self.priority and self.deck.path('speaking')==LIBRARY/'speaking.mp4')
-        picture = self.film.picture(now) if filmed else QImage()
+        live=self.live_mode and not self.priority
+        if live:
+            tint=self.effect_agent() if eye_colour(self.effect_agent()) else None
+            picture=self.rigs[False].render(self.pose,now,filmed,tint)
+            if picture.isNull():
+                self.set_live(False)
+        else:
+            picture = self.film.picture(now) if filmed else QImage()
         meta=self.deck.current.meta
         if (self.responsive and not self.deck.custom.get('idle') and
                 (not self.motion or (self.deck.current.image.isNull() and picture.isNull()))):
@@ -540,11 +647,12 @@ class PersonStage(QWidget):
                 p.drawImage(where,still)
                 return where.intersected(QRectF(self.rect()))
         image=self.deck.current.image if picture.isNull() else picture
-        close = (meta.get('portrait') if picture.isNull() else self.film.portrait and picture.width()==1056)
+        close = (meta.get('portrait') if picture.isNull() else (live or self.film.portrait) and picture.width()==1056)
         sw,sh=(image.width(),image.height()) if not image.isNull() else (960,540)
         if not close and picture.isNull() and meta.get('size') and not meta.get('portrait'):
             sw,sh=meta['size']
-        scale=min(h/sh,w/(sw*(.63 if close else .73)))
+        greeting = picture.isNull() and meta.get('take') in ('hello','wave','goodbye')
+        scale=min(h/sh,w/(sw*(.94 if greeting else .63 if close else .73)))
         if close and not image.isNull() and w > sw*scale:
             # A softly lit surround for widescreen layouts, without stretching the performer.
             p.save()
@@ -561,7 +669,7 @@ class PersonStage(QWidget):
                 self._lips(p,now)
         else:
             p.drawImage(target,picture)
-        if eye_colour(self.effect_agent()):
+        if not live and eye_colour(self.effect_agent()):
             stream=self.deck.current
             if not picture.isNull():
                 key='speaking'
@@ -571,6 +679,9 @@ class PersonStage(QWidget):
                 index=round(stream.msec*.025)
                 if meta.get('shot'):
                     key='reaction/'+meta['shot']
+                    close=False
+                elif meta.get('take'):
+                    key='take/'+meta['take']
                     close=False
             else:
                 key,index='',None

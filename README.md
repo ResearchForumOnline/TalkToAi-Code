@@ -4,19 +4,36 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.15.6.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.16.0.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+
+## AI Person and Agent Zero
+
+Open **AI Person · Agent Zero** in the Studio sidebar. Pick a character at the top of the call, or say “Switch to Agent Zero” or “Switch to AI Person”. Each has a separate conversation, voice choice, tone, checklist and model selection. Changing the character stops the previous reply. You can still choose a different conversation model from the menu.
+
+* **AI Person** keeps the original live performances, face, lip sync, optional 3D avatar and imported videos. The HD camera has twelve additional close-up cuts from the 1080p originals. “Wave”, “Nod” and “Thumbs up” each play a distinct movement. Imported clips take precedence. **Video options → Ultra motion** restores the HD camera with audio-paced speech.
+* **Agent Zero** wears a black hood and black leather gloves. With **Motion** on, try “Wave, then nod”, “Thumbs up”, “Point at me”, “Shrug”, “Bow”, “Tilt your head”, “Thinking pose” or “Explain with your hands”. His wave moves the arm, wrist, shoulders and hood together. Ask “Show two fingers on your right hand and three on your left”, “Switch hands”, “Count to ten on your fingers” or “Hands down” to use the separate finger camera. Say “Stop Zero” to interrupt.
+
+**Live motion** is on by default in desktop packages. In the portrait camera, a local renderer moves the head, neck and shoulders using voice levels, pauses and reply timing. AI Person also blinks, looks around and articulates speech. Zero moves his hood and shoulders while the centre of the hood stays black. The listener uses audio levels. It has no camera view of you. Auto prefers each character's corresponding local Ollama model when installed and otherwise uses the usual hardware-based selection. Saved model choices take priority.
+
+Only deliberately requested gestures and imported performances need prepared sequences during a live call. Use **Video options → Ultra motion** for the standard portrait settings targeting 30 fps. Low power targets 15 fps. Turning **Motion** off stops playback. Wide camera, custom conversation videos and the older video engines keep their own playback. To build the live renderer from source, run `python scripts/build-person-signal.py native` with a C++ compiler before launching the app. Without that library the camera uses the older video player.
+
+Run `python studio.py --agent-zero` to launch the separate Agent Zero edition. For a Windows build, run `./store/build-payload.ps1 -BuildName 9.7.0-zero -AgentZero` in the normal Windows build environment. Its settings and call histories live under `TalkToAiCode-AgentZero` in the local application data directory. It reads installed voice engine locations on first use. The standard edition keeps its own profile.
+
+The separate edition starts with [Agent Zero](https://huggingface.co/shafire/Agent-Zero-GGUF) for the hooded character and Studio, and [AI Person Agent Zero](https://huggingface.co/shafire/AI-Person-Agent-Zero-GGUF) for the original character. The local Ollama tags are `agent-zero:iq4-xs` and `ai-person-agent-zero:iq4-xs`. Weights are separate. If a tag is unavailable, open **Models** or pick **Auto**. Studio starts at **Max** effort in this profile. In calls, **Deep dive** requests more detail and **Quick chat** skips extra review.
+
+For some questions, Agent Zero does an extra local check. It can propose an expression for exact rational arithmetic or a dependency map for a topological sort. The result depends on whether the model interpreted the problem correctly. Always check the inputs for important decisions.
 
 ## AppImage updates in 9.6.6
 
 Download this Linux x86-64 AppImage once if you have 9.6.5 or earlier. In **About & updates**, choose **Check GitHub for updates** for future stable releases. Select **Download & verify AppImage**, then **Replace AppImage and quit**. Reopen the same path. The app verifies the GitHub URL, SHA-256, length and image header. GitHub and the publisher remain trusted.
 
-The previous image stays alongside it with a versioned backup suffix. Keep it for recovery. Use a private, writable folder with hard-link support. If you use a shared or read-only location, download the new AppImage manually instead. [Release details](store/RELEASE_NOTES_1.15.6.0.md).
+The previous image stays alongside it with a versioned backup suffix. Keep it for recovery. Use a private, writable folder with hard-link support. If you use a shared or read-only location, download the new AppImage manually instead. [Release details](store/RELEASE_NOTES_1.16.0.0.md).
 
 ## Run Muse Q locally in 9.6.6
 
 Open **Models → Recommended** and choose **Install Muse Q Q4_K_M** for the middle size. [SpectraMind Q - Muse Glimmer 1.5 30B](https://huggingface.co/shafire/SpectraMind-Q-Muse-Glimmer-1.5-30B-GGUF) is also available in Q3_K_M for lower memory use and Q5_K_M for higher weight precision. Each button installs a single standalone text GGUF and checks its length and SHA-256 at a pinned Hugging Face revision.
 
-Already downloaded a GGUF? Choose **Use an existing Muse Q** for that size to verify and reuse it. [See setup and reasoning settings](store/RELEASE_NOTES_1.15.6.0.md).
+Already downloaded a GGUF? Choose **Use an existing Muse Q** for that size to verify and reuse it. [See setup and reasoning settings](store/RELEASE_NOTES_1.16.0.0.md).
 
 On an RTX 3050 with 8 GB of VRAM and 32 GB of system RAM, Q4 answered 35 of 64 short questions exactly. The earlier Qwen4 version answered 32. [Read the paired comparison and its limits](https://doi.org/10.5281/zenodo.25402902).
 
@@ -64,9 +81,9 @@ Use private fields for keys. Astra supports Low through Max effort. API use is b
 
 **Check a click.** The browser and Windows computer tools can click once and look for a new label, such as “Saved”. The agent can see whether the input was sent and whether the expected result appeared. Search the mini browser’s Reader with **Ctrl+F**, **F3** and **Shift+F3**.
 
-**No model wait for a wave.** Direct requests to wave, nod or dance use the built-in video player. Type or say "Wave then hold up one finger and dance". Interrupt with "Stop Zero" or a new request. A small live indicator shows microphone activity during listening.
+**Direct controls.** Type or say “Wave, then nod” with either character. The original AI Person can also dance. Say “Stop Zero” to interrupt. A small meter shows microphone activity while you speak.
 
-**Give Zero directions.** Say “Raise your left arm then your right arm”, “Count to five on your fingers” or “Show two fingers on your right hand and four on your left”. Try “Now the other hand” after a single-hand pose. Choose **Call tools → Hands and counting** to try it without a mic. Zero faces you, so his left is on your right. The 1056 × 792 portrait camera uses recorded performances paced to speech. The default video camera switches to a wider performance for finger counts. The shoulder, elbow and sleeve are recorded together. A locally animated glove follows the tracked wrist. For two hands the second sleeve is mirrored, with independent fingers. The optional procedural portrait has illustrated arms. Try **Playful** or **Quick chat** for a different conversation style.
+**Give hand directions.** Say “Raise your left arm then your right arm” or “Count to five on your fingers”. Try “Now the other hand” after a single-hand pose. Choose **Hands** to try it without a mic. The character’s left is on your right. AI Person uses a wider recorded shot with a tracked wrist. Agent Zero moves in for a close-up and uses separate black leather glove poses. Both can show a different count on each hand.
 
 **Choose a call agent.** Tap a name above the portrait or say “Switch to the Mardy agent”. Zero, Friendly, Happy, Angry, Mardy, Sad, Insane, Calm and Curious share the same conversation and model. A small tag identifies each reply. Try “Count to ten on your fingers”, “Switch hands” or “Effects off”. Automatic effects include Angry’s red eyes and Sad’s rain. Eye positions are prepared from the supplied footage at build time, without accessing your camera. Imported clips keep their own eyes.
 
@@ -76,13 +93,13 @@ Use private fields for keys. Astra supports Low through Max effort. API use is b
 
 **During a call.** AI Person warms the selected model as the call opens, sends clear speech straight to the conversation, and checks for repeated replies before speaking. The model label shows the time to first text. Try “show me a tool” for a local clock and hardware report. Auto can choose an installed 9B model on an 8 GB GPU. Your Studio model is selected separately.
 
-**Search from AI Person.** Say or type “Zero, search the web for Python release notes.” Zero uses Studio’s preferred web search settings and adds clickable sources to the conversation. For an animated alternative to the filmed performances, turn on **Video options → Use 3D avatar**. The portrait uses CPU rendering and moves its lips in time with Zero’s voice.
+**Search during a call.** Ask either character to search for Python release notes. The call uses Studio’s preferred web search settings and adds clickable sources to the conversation. The original AI Person also has a **Video options → Use 3D avatar** setting with CPU rendering and speech animation.
 
 **Explore Quantum Zero.** Open **Quantum Zero** in the sidebar for a separate chat with evidence-focused reasoning. Ask it to double-check a conclusion for a second model pass. **Advanced** has a local evidence-graph checker and examples for Bell, GHZ and rotation circuits. Select **Quantum Math** in another chat to use the same reasoning guidance.
 
-**Call Zero in AI Person.** His [local agent profile](assets/zero-avatar/agent.json) describes his male voice, video avatar and conversational reactions. Each turn includes the microphone, motion and available gesture settings. Fourteen video performances cover listening, thinking, speaking, greetings, gestures and expressions. Ask “Wave, then hold up one finger,” “Look mardy,” or “Show me a dance.” The footage plays locally. Before each phrase plays, Zero matches its recorded voice to a sequence of intact frames of the actor. The mouth follows syllables and brief pauses while the eyes and head move with it. Between phrases he returns to listening. A microphone meter shows when your voice is reaching the call. Video options also offers an alternative renderer. Ask Zero to draw an image or create a 3D scene in Blender to open the brief in Studio. Your call ends when Studio takes over, and the new task shows progress and saved files. You can also type during a call, switch motion off or resume the conversation later. [Watch Zero speak in close-up](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.2.10/Zero-9.2.10-speaking-closeup.mp4)
+**Call the original AI Person.** The [original profile](assets/zero-avatar/agent.json) describes his voice and camera. Fourteen wide performances and the additional HD cuts cover greetings, conversation and reactions. The actor’s mouth follows syllables and pauses while the head and eyes keep moving. For new HD cuts from the licensed 1080p masters, see [the preparation script](scripts/prepare-call-takes.py). The [separate hooded profile](zero_character.py) uses an independent [motion player](zero_motion.py).
 
-Open **Call options → Set up local voice and microphone models** for English live captions, Whisper recognition and Kokoro voices. Zero offers three British male voices: Fable, George and Lewis. Natural prefers Fable when installed. With hands-free interruption enabled, say "Stop Zero", pause for the microphone, then ask your next question. You can also use the Interrupt button. AI Person Auto can use an installed Qwen3.5 9B or Qwen3 8B on an 8 GB GPU. You can choose **Natural** or **Fast** yourself. Under **Video options**, you can import a performance or install MuseTalk for speech-generated mouth movement on a compatible NVIDIA GPU. The included videos and speech animation work on CPU.
+Open **Call options → Set up local voice and microphone models** for English live captions, Whisper recognition and Kokoro voices. In **Call options → Speaking voice**, choose Fable, George or Lewis. When available, the original character defaults to Fable through Automatic and Agent Zero prefers George. Voice selections are saved separately. With hands-free interruption enabled, say “Stop Zero”, pause for the microphone, then ask your next question.
 
 Generated media shows its rendering checkpoint below the preview, with workflow and seed details on hover. In Quantum Zero, **Advanced → Show live backend status** retrieves public IonQ telemetry.
 
@@ -106,9 +123,9 @@ Use **New session in folder…** to work on a different drive. **Memory** shows 
 
 | System | Download | Install and open |
 | --- | --- | --- |
-| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.6/TalkToAi-Code-9.6.6-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. |
-| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.6/TalkToAi-Code-9.6.6-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
-| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.6/TalkToAi-Code-9.6.6-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.6.6/TalkToAi-Code-9.6.6-Linux-x86_64.tar.gz) | Make the AppImage executable and open it, or extract the archive and run `./install.sh` for an applications-menu entry. The binaries require glibc 2.35 or newer. |
+| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.7.0/TalkToAi-Code-9.7.0-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. |
+| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.7.0/TalkToAi-Code-9.7.0-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
+| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.7.0/TalkToAi-Code-9.7.0-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.7.0/TalkToAi-Code-9.7.0-Linux-x86_64.tar.gz) | Make the AppImage executable and open it, or extract the archive and run `./install.sh` for an applications-menu entry. The binaries require glibc 2.35 or newer. |
 
 For smaller local models, install [Ollama](https://ollama.com/download) if you do not have it. TalkToAi reuses installed models and can set up Ollama on Windows. Choose **Models → Recommended → Install OpenZero 1.7B** to get started with about 1.1 GB of weights. If Qwen3.6 35B A3B already appears under **Installed Ollama**, select it without downloading again.
 

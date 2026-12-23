@@ -83,12 +83,13 @@ from effort import LEVELS as EFFORT_LEVELS, PROFILES as EFFORT_PROFILES, DEFAULT
 from chat_web import lookup_chat_web
 from quantum_math import quantum_reply
 from evidence_graph import EXAMPLE as EVIDENCE_EXAMPLE, evidence_reply
+from zero_character import CALL_MODELS, ZERO_MODEL, zero_model
 
 
 def local_model_name(model):
     names={DEFAULT_LOCAL_MODEL.casefold():'OpenZero 1.7B', QWEN_LOCAL_MODEL.casefold():'Qwen3.6 35B A3B',
            QWEN4_MODEL:QWEN4_LABEL, **{key: item[0] for key, item in EDITIONS.items()}}
-    return names.get(str(model).casefold(),model)
+    return names.get(str(model).casefold(),CALL_MODELS.get(model,model))
 
 
 WORKSPACE_IDS = ('chat', 'code', 'quantum')
@@ -111,7 +112,11 @@ def conversation_prose(content):
     return '\n'.join(lines).strip(),False
 
 SOURCE = Path(__file__).resolve().parent
+ZERO_EDITION = not STORE_PACKAGE and ('--agent-zero' in sys.argv or
+                (getattr(sys, 'frozen', False) and (SOURCE/'agent-zero.local').is_file()))
 STATE = state_dir(STORE_PACKAGE)
+if ZERO_EDITION:
+    STATE = STATE.with_name('TalkToAiCode-AgentZero')
 HOME = desktop_home(SOURCE, STATE)
 STATE.mkdir(parents=True, exist_ok=True)
 SESSION = STATE / 'studio.json'
@@ -218,7 +223,7 @@ class Studio(QMainWindow):
         super().__init__()
         self.config_path = STATE / 'config.json'
         self.session_path = SESSION
-        self.setWindowTitle('TalkToAi Code · '+VERSION)
+        self.setWindowTitle('TalkToAi Code · '+VERSION+(' · Agent Zero' if ZERO_EDITION else ''))
         self.resize(1480, 930)
         self.setMinimumSize(1100, 700)
         self.bus = Bus()
@@ -295,6 +300,18 @@ class Studio(QMainWindow):
             'auto_open_results': True,
         }
         self.config_write_lock=threading.RLock()
+        if ZERO_EDITION:
+            self.config.update(preferred_route='local', local_model=ZERO_MODEL, effort='max')
+            # Use the installed voice engine paths without sharing conversations,
+            # provider accounts, project settings or mutable files with Studio.
+            import voice_engines
+            if not voice_engines.settings_path(STATE).exists():
+                engines = voice_engines.settings(state_dir(False))
+                if engines:
+                    try:
+                        voice_engines.configure(STATE, engines)
+                    except OSError:
+                        pass
         try:
             self.config.update(json.loads((HOME / 'config.json').read_text(encoding='utf-8-sig')))
         except (OSError, ValueError):
@@ -447,8 +464,8 @@ class Studio(QMainWindow):
         for button in (self.chat_space,self.code_space,self.quantum_space):
             button.setObjectName('workspace');button.setCheckable(True)
         self.code_space.setChecked(True)
-        self.person_button = self.button('☎  AI Person · Zero', self.open_person, side)
-        self.person_button.setToolTip('Call Zero locally with voice, live facial expressions and a saved conversation.')
+        self.person_button = self.button('☎  AI Person · Agent Zero', self.open_person, side)
+        self.person_button.setToolTip('Choose the original AI Person or faceless Agent Zero for a local voice or video call.')
         self.new_button = self.button('+  New code task', self.new_task, side)
         self.project_button = self.button('New session in folder…', self.choose_project, side)
         self.project_button.setToolTip('Choose a drive and working folder for a new conversation')
@@ -1431,6 +1448,8 @@ class Studio(QMainWindow):
         self.code_actions.setVisible(kind=='code')
         self.quantum_actions.setVisible(is_quantum)
         self.zero_avatar.set_agent_name('Quantum Zero' if is_quantum else 'Agent Zero')
+        self.zero_avatar.portrait.set_faceless(not is_quantum and
+            (ZERO_EDITION or zero_model(self.config.get('local_model'))))
         self.partial=''; self.current_file=None; self.editor.clear(); self.output.clear()
         self.prompt.setPlainText(self.task.get('draft',''))
         self.task.setdefault('artifacts',[]);self.task.setdefault('activity',[]);self.refresh_artifacts()
@@ -1486,6 +1505,7 @@ class Studio(QMainWindow):
             self.voice.stop('')
         if self.person is None:
             self.person = PersonPage(STATE, self, motion=self.config.get('zero_avatar_motion', True) is not False,
+                                     zero_edition=ZERO_EDITION,
                                      native_profile=lambda cancel,notify,model=QWEN4_MODEL:self.qwen4_profile(cancel,notify,model),
                                      native_ready=lambda model=QWEN4_MODEL:bool(installed_weights(self._qwen4_folder(model), model)),
                                      native_default=self.config.get('local_large_model', DEFAULT_LOCAL_LARGE_MODEL),
@@ -5317,6 +5337,8 @@ if __name__=='__main__':
             QLocalServer.removeServer(instance_name)
             if not instance.listen(instance_name):raise RuntimeError('Cannot create desktop instance channel.')
     window=Studio()
+    if ZERO_EDITION and '--tray' not in sys.argv:
+        window.open_person()
     if '--tray' not in sys.argv or not window.tray:window.show()
     if instance:
         def activate():

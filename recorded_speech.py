@@ -204,11 +204,11 @@ class RecordedSpeech:
         except (OSError, TypeError, KeyError, ValueError):
             pass
 
-    def playback(self, track, now):
+    def playback(self, track, now, *, live=False):
         self.clear_queue()
         self.poses = articulation(track) if track and self.camera and self.camera.positions else b''
         self.motion = (track.motion or movement(track)) if (
-            track and self.camera and self.camera.surface and (track.motion or self.portrait)) else ()
+            track and self.camera and self.camera.surface and (track.motion or self.portrait or live)) else ()
         self.interval = track.interval if track else .04
         if self.motion:
             # Keep the camera alive when the next phrase is still buffering.
@@ -223,6 +223,9 @@ class RecordedSpeech:
         if track is None:
             if self.path:
                 self.stopped = now
+            self.path = ()
+        elif live:
+            self.started = now
             self.path = ()
         elif self.openness:
             plan = track.film_plan or plan_frames(track, self.openness, self.fps)

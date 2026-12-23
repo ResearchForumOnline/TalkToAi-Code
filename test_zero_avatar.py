@@ -119,13 +119,13 @@ class LivePersonTests(unittest.TestCase):
                 self.assertEqual(sum(button.isChecked() for button in page.agent_buttons.values()),1)
             page.submit('Zero, switch to the angry agent.')
             self.assertEqual(page.stage.call_agent,'angry')
-            self.assertIn('Zero · Angry',page.transcript.toPlainText())
+            self.assertIn('AI Person · Angry',page.transcript.toPlainText())
             page.submit('Effects off')
             page.submit('Mardy agent')
             self.assertFalse(page.stage.effects)
             self.assertEqual(page.stage.call_agent,'mardy')
             self.assertEqual(page.history[-1]['call_agent'],'mardy')
-            self.assertIn('Zero · Angry',page.transcript.toPlainText())
+            self.assertIn('AI Person · Angry',page.transcript.toPlainText())
             restored=PersonPage(folder,motion=False)
             self.addCleanup(restored.close)
             self.assertEqual(restored.choice.currentData(),selected)
@@ -318,7 +318,7 @@ class LivePersonTests(unittest.TestCase):
             page._live_words('speaking','Speaking')
             page.part='An answer that has not been spoken yet.'
             page.draw_transcript()
-            self.assertEqual(page.caption.text(),'Zero · The words currently playing.')
+            self.assertEqual(page.caption.text(),'AI Person · The words currently playing.')
             page.part=''
             page.voice.output.current=None
             page._live_words('ready','Ready')
@@ -444,7 +444,7 @@ class LivePersonTests(unittest.TestCase):
             self.assertIn('couldn’t verify', emit.call_args.args[1]['content'])
             lookup.reset_mock()
             stop = Event()
-            model.side_effect = lambda *_: (stop.set() or 'fixture', True, {})
+            model.side_effect = lambda *_, **kwargs: (stop.set() or 'fixture', True, {})
             reply(Path('.'), [{'role': 'user', 'content': 'Search the web for my private file'}],
                   'auto', stop, emit)
             lookup.assert_not_called()
@@ -606,6 +606,7 @@ class LivePersonTests(unittest.TestCase):
         from person_video import actions_for, LIBRARY
         import json, time
         stage = PersonStage(tempfile.gettempdir(),motion=False)
+        stage.set_live(False)  # Explicitly exercise the fallback video deck.
         self.addCleanup(stage.close)
         for key in ('idle','wave','one','dance','happy','sad','angry','mardy','thinking','clarify','speaking','hello','goodbye','nod'):
             self.assertTrue(stage.deck.available(key),key)
@@ -636,7 +637,7 @@ class LivePersonTests(unittest.TestCase):
         player = stage.deck.performance.player
         wait_for(lambda: stage.deck.current.key=='wave' and stage.deck.performance.fresh
                  and player.isSeekable() and player.duration() > 0)
-        # Verify the entire ten-second clip, including the actual end-of-media
+        # Verify the whole gesture, including the actual end-of-media
         # event. Seeking to the last few frames can race decoder startup.
         wait_for(lambda: stage.deck.current.key=='one',timeout=15)
         wait_for(lambda: stage.deck.performance.fresh and stage.deck.performance.msec<4000)

@@ -350,11 +350,17 @@ def smoke(destination):
         from person_audio import native_analyser
         from PySide6.QtTest import QTest
         video_stage=PersonStage(Path(destination).parent)
+        video_stage.set_live(False)
         video_stage.show()
         deadline=time.monotonic()+12
         while video_stage.deck.idle.msec<160 and time.monotonic()<deadline:
             QTest.qWait(30)
         result['zero_performance_video']=video_stage.deck.idle.msec>=160 and not video_stage.deck.idle.image.isNull()
+        from person_video import TAKES
+        from call_effects import _take_eyes
+        result['ai_person_hd_gestures'] = all(
+            (TAKES/(key+'.mp4')).is_file() and _take_eyes().get(key)
+            for key in ('wave','nod','thumbs','one','goodbye','hello','clarify','shrug','happy','mardy','angry','sad'))
         if not result['zero_performance_video']:
             player = video_stage.deck.idle.player
             result['zero_video_diagnostic'] = {'available':player.isAvailable(), 'status':player.mediaStatus().name,
@@ -408,6 +414,33 @@ def smoke(destination):
                                  len(count)==10 and count[5]==Hands(1,5) and not raised.isNull() and
                                  filmed_hands is not None and filmed_hands.width()==1080 and
                                  not video_stage.hand_steps and raised != video_stage.grab().toImage())
+        from faceless_portrait import artwork
+        video_stage.set_faceless(True)
+        video_stage.show_hands(poses)
+        video_stage.hand_started=time.monotonic()-1
+        closeup=video_stage.grab().toImage()
+        black=closeup.pixelColor(closeup.width()//2,closeup.height()//3)
+        result['faceless_agent_zero'] = (not artwork().isNull() and artwork('agent-zero-hands.png').hasAlphaChannel()
+            and not video_stage.deck.enabled and video_stage.presented_hand == Hands(4,2)
+            and closeup!=raised and max(black.red(),black.green(),black.blue()) < 8)
+        import zero_motion
+        video_stage.interrupt()
+        video_stage.perform(['wave'])
+        first=video_stage.grab().toImage()
+        video_stage.performance.start=time.monotonic()-1.25
+        waved=video_stage.grab().toImage()
+        result['faceless_motion'] = (video_stage.waving and not video_stage.hand_steps and first!=waved
+            and all(zero_motion.available(key) for key in zero_motion.SEQUENCES)
+            and not zero_motion.frame('sweep',.5).isNull())
+        video_stage.interrupt()
+        video_stage.set_live(True)
+        result['live_motion']=True
+        for hood in (False,True):
+            video_stage.set_faceless(hood)
+            rig=video_stage.rigs[hood]
+            a=rig.render((0.,)*14,0.)
+            b=rig.render((.073,-.05,.028)+(0.,)*11,.5)
+            result['live_motion'] &= (video_stage.live_mode and not a.isNull() and not b.isNull() and a!=b)
         video_stage.close()
         result['zero_paired_hands'] = _check_hand_video()
         if os.name=='nt':
@@ -729,6 +762,10 @@ def smoke(destination):
         result['passed'] = result['passed'] and result.get('zero_portrait',False) and result.get('zero_gloves',False)
         result['passed'] = result['passed'] and result.get('zero_paired_hands',False)
         result['passed'] = result['passed'] and result.get('zero_call_effects',False)
+        result['passed'] = result['passed'] and result.get('faceless_agent_zero',False)
+        result['passed'] = result['passed'] and result.get('faceless_motion',False)
+        result['passed'] = result['passed'] and result.get('live_motion',False)
+        result['passed'] = result['passed'] and result.get('ai_person_hd_gestures',False)
         result['passed'] = result['passed'] and result.get('zero_responsive_call',False)
         result['passed'] = result['passed'] and all(result.get(key) for key in
             ('guided_connections','astra_api','ionq_compare'))

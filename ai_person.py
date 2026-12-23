@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFrame, QHBox
                                QPushButton, QSplitter, QTextBrowser, QVBoxLayout, QWidget, QFileDialog, QInputDialog, QMenu, QToolButton)
 from PySide6.QtWidgets import QListWidget, QListWidgetItem
 from live_voice import LiveVoice
+import zero_motion
 import task_checklist
 import connection_requests
 from call_agents import AGENTS, agent_key, requested_agent
@@ -28,16 +29,18 @@ from person_stage import MOODS, PersonStage
 from person_video import GESTURES, actions_for, import_clip, imported
 from session_store import atomic_write
 from voice_call_bar import CallBar
+from zero_character import (CALL_MODELS, IDENTITY, NAMES, ORIGINAL, PERSON_MODEL, ZERO, ZERO_MODEL,
+                            introduction, requested_character, review_needed)
 
 
 AGENT_PROFILE = Path(__file__).resolve().parent/'assets'/'zero-avatar'/'agent.json'
-_ZERO_ADDRESS = re.compile(r'^\s*(?:(?:hi|hey|hello)\s+)?(?:agent )?zero\b[\s,:!–—-]+', re.I)
+_ZERO_ADDRESS = re.compile(r'^\s*(?:(?:hi|hey|hello)\s+)?(?:(?:agent )?zero|ai person)\b[\s,:!–—-]+', re.I)
 _PERSON_CAPABILITIES = re.compile(
-    r"(?:(?:who|what) are you|what(?:'s| is) your name|what can you do|"
+    r"(?:(?:who|what|who and what) are you|what(?:'s| is) your name|what can you do|"
     r"(?:can you|are you able to) (?:search|browse) the (?:web|internet)|"
     r"do you have (?:web|internet) access)[.!?]*", re.I,
 )
-_PERSON_INTRO = ('I’m Zero, the AI person in TalkToAi Code. We can bounce ideas around or work through a problem together. '
+_PERSON_INTRO = ('I’m the original AI person in TalkToAi Code. We can bounce ideas around or work through a problem together. '
                  'Ask me to check a GitHub build or search the web and I’ll show the sources here.')
 
 CALL_STYLES = {
@@ -118,8 +121,12 @@ def _call_tools(body, history, stop, emit, github_context):
         return summary
     return None
 
-def person_prompt():
+def person_prompt(character=ORIGINAL):
     profile = json.loads(AGENT_PROFILE.read_text(encoding='utf-8'))
+    if character == ZERO:
+        profile['identity'] = IDENTITY
+        profile['performance'] = ('Use only the silent cues explicitly available this turn. '
+                                  'Never pretend to see the caller or report an unconfirmed gesture.')
     return '\n'.join(profile[field] for field in ('identity','conversation','performance','awareness'))
 MOOD_WORDS = {'happy':r'happy|joyful|delighted|beam', 'smile':r'smile|smiling', 'sad':r'sad|sorrowful|downcast',
               'angry':r'angry|furious|cross', 'mardy':r'mardy|sulky|grumpy|pout', 'curious':r'curious|inquisitive',
@@ -149,18 +156,22 @@ class Direction:
         match = re.match(r'^\[(?:(?:look|looks|looking|act|feel)\s+)?([a-z]+)\]\s*', value, re.I)
         if match:
             cue = match[1].lower()
-            if cue in MOODS or cue in GESTURES:
+            if cue in MOODS or cue in GESTURES or cue in zero_motion.LABELS:
                 return cue, value[match.end():]
         return None, self.buffer
 
 
-def pick_model(choice, records, hardware, residency, *, qwen4_ready=False):
+def pick_model(choice, records, hardware, residency, *, qwen4_ready=False, character=ORIGINAL):
     from routing import matching_model
     from runtime_diagnostics import resident_model
-    if choice in EDITIONS:
+    if choice in EDITIONS or choice in CALL_MODELS:
         return choice
     if choice in (DEFAULT_LOCAL_MODEL,QWEN_LOCAL_MODEL,QWEN4_MODEL,'qwen3.5:9b','qwen3:8b'):
         return choice
+    if choice == 'auto':
+        preferred = ZERO_MODEL if character == ZERO else PERSON_MODEL
+        if any(record['name']==preferred for record in records):
+            return preferred
     vram = max((int(g.get('vram_bytes') or 0) for g in hardware.get('gpus', [])), default=0)
     unified = hardware.get('unified_memory') and (hardware.get('ram_bytes') or 0)>=48*1024**3
     if qwen4_ready and (vram>=32*1024**3 or unified):
@@ -179,7 +190,7 @@ def pick_model(choice, records, hardware, residency, *, qwen4_ready=False):
     return matching_model(names, DEFAULT_LOCAL_MODEL) or min(names, key=lambda n: next((r.get('size') or 10**15 for r in records if r['name']==n), 10**15), default=DEFAULT_LOCAL_MODEL)
 
 
-def installed_choice(state, choice, qwen4_ready=False, native_default=DEFAULT_LOCAL_LARGE_MODEL):
+def installed_choice(state, choice, qwen4_ready=False, native_default=DEFAULT_LOCAL_LARGE_MODEL, *, character=ORIGINAL):
     from hardware_probe import cached
     from routing import LOCAL_PORT, installed_model_records, matching_model
     from runtime_diagnostics import running_probe, resident_model
@@ -190,7 +201,7 @@ def installed_choice(state, choice, qwen4_ready=False, native_default=DEFAULT_LO
     except ConnectionError:
         records = []
     residency = running_probe(LOCAL_PORT) if records else {}
-    model = pick_model(choice, records, cached(state), residency, qwen4_ready=qwen4_ready)
+    model = pick_model(choice, records, cached(state), residency, qwen4_ready=qwen4_ready,character=character)
     if choice == 'auto' and model == QWEN4_MODEL:
         model = native_default
     if model in NATIVE_QWEN_MODELS:
@@ -198,11 +209,12 @@ def installed_choice(state, choice, qwen4_ready=False, native_default=DEFAULT_LO
     return model, matching_model([r['name'] for r in records], model), resident_model(residency, model) or {}
 
 
-def preload(state, choice, stop, native_ready=False, native_default=DEFAULT_LOCAL_LARGE_MODEL, native_profile=None):
+def preload(state, choice, stop, native_ready=False, native_default=DEFAULT_LOCAL_LARGE_MODEL, native_profile=None,
+            character=ORIGINAL):
     from agent_core import stream_chat
     from routing import LOCAL_PORT
     try:
-        model, installed, resident = installed_choice(state, choice, native_ready, native_default)
+        model, installed, resident = installed_choice(state, choice, native_ready, native_default,character=character)
         if not installed or stop.is_set():
             return
         if model in NATIVE_QWEN_MODELS:
@@ -216,9 +228,9 @@ def preload(state, choice, stop, native_ready=False, native_default=DEFAULT_LOCA
         # Empty loads can finish before the first prompt has exercised the
         # GPU. Prime the shared prefix with a single local token. Never send
         # caller content to warm-up or speak its output.
-        payload = {'model':model, 'messages':[{'role':'system','content':person_prompt()},
+        payload = {'model':model, 'messages':[{'role':'system','content':person_prompt(character)},
                    {'role':'user','content':'Reply with OK.'}], 'think':False, 'stream':True,
-                   'keep_alive':'5m', 'options':{'num_ctx':4096, 'num_predict':1}}
+                   'keep_alive':'5m', 'options':{'num_ctx':8192 if model in CALL_MODELS else 4096, 'num_predict':1}}
         for event in stream_chat(f'http://127.0.0.1:{LOCAL_PORT}',payload,stop,local_only=True):
             if stop.is_set():
                 return
@@ -237,7 +249,7 @@ _TOOL_DEMO = re.compile(
 
 
 def _words(text):
-    text = re.sub(r'^\s*\[(' + '|'.join((*MOODS, *GESTURES)) + r')\]\s*', '', text, flags=re.I)
+    text = re.sub(r'^\s*\[(' + '|'.join((*MOODS, *GESTURES, *zero_motion.LABELS)) + r')\]\s*', '', text, flags=re.I)
     return ' '.join(re.findall(r'\w+', text.casefold()))
 
 
@@ -328,7 +340,7 @@ def _device_demo(state):
     return f'I checked the local clock. It reads {local_time}.' + (f' The device report lists {details}.' if details else '')
 
 
-def reply(state, history, choice, stop, emit, *, native_profile=None, native_ready=False, performance_note='', call_style='natural', call_agent='zero',
+def reply(state, history, choice, stop, emit, *, native_profile=None, native_ready=False, performance_note='', call_style='natural', call_agent='zero', character=ORIGINAL,
           browser_name='auto', search_engine='auto', native_default=DEFAULT_LOCAL_LARGE_MODEL, warm_done=None, github_context=('', '')):
     question=history[-1]['content']
     if stop.is_set():
@@ -342,6 +354,10 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
             body = _ZERO_ADDRESS.sub('', question).strip()
             history = [*history[:-1], dict(history[-1], content=question)]
     agent = AGENTS[agent_key(call_agent)]
+    faceless = character == ZERO
+    if faceless and (intro := introduction(body)):
+        emit('message', {'role':'assistant', 'content':intro})
+        return
     local_result = neutral_greeting(question)
     if local_result and agent.prompt:
         local_result = agent.greeting
@@ -371,8 +387,11 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
         elapsed = prior_turn.get('first_text_seconds')
         local_result = (f'The first words of my last reply took {elapsed:.1f} seconds. ' if isinstance(elapsed,(int,float)) else '')
         local_result += 'I can keep the next answer short. Auto in the call’s model menu can choose a smaller local model for faster replies.'
-    if local_result == _PERSON_INTRO and agent.prompt:
-        local_result += f' You’ve picked my {agent.name} personality.'
+    if local_result == _PERSON_INTRO:
+        if faceless:
+            local_result = 'I’m Agent Zero. I can search public sources and show you the links here.'
+        if agent.prompt:
+            local_result += f' You’ve picked my {agent.name} personality.'
     if local_result is not None:
         emit('message', {'role': 'assistant', 'content': local_result})
         return
@@ -410,13 +429,13 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
         history = [*history[:-1], dict(history[-1], _chat_web=evidence)]
         emit('sources', [{'title': source['title'], 'url': source['url']} for source in evidence['sources']])
         emit('status', 'Public sources found. Preparing a reply…')
-    model, installed, resident = installed_choice(state, choice, native_ready, native_default)
+    model, installed, resident = installed_choice(state, choice, native_ready, native_default,character=character)
     if stop.is_set():
         return
     emit('model', model)
     from model_identity import identity_question, route_identity
     if identity_question(body):
-        identity = route_identity('Zero', model, 'local_large' if model in NATIVE_QWEN_MODELS else 'local')
+        identity = route_identity(NAMES[character], model, 'local_large' if model in NATIVE_QWEN_MODELS else 'local')
         if not installed:
             identity += ' This model still needs setup in Models.'
         emit('message', {'role':'assistant', 'content': identity})
@@ -430,6 +449,7 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
             return
     style = call_style if call_style in CALL_STYLES else 'natural'
     detailed = style == 'deep' or bool(re.search(r'\b(?:detail(?:ed)?|in depth|step by step|think (?:deeply|hard)|at length)\b', body, re.I))
+    check = faceless and style != 'quick' and (detailed or review_needed(body))
     url = f'http://127.0.0.1:{LOCAL_PORT}'
     if model in NATIVE_QWEN_MODELS:
         if not native_profile:
@@ -442,6 +462,8 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
         send = lambda endpoint, payload, cancel: stream_provider(profile, payload, cancel, provider_messages)
     else:
         if not installed:
+            if model in CALL_MODELS:
+                raise ValueError(f'{model} is unavailable in local Ollama. Check Models or choose Auto for this character.')
             ensure_local_model(model, emit=emit, cancel=stop, allow_default_download=model == DEFAULT_LOCAL_MODEL)
         send = partial(stream_chat, local_only=True)
     if stop.is_set():
@@ -449,17 +471,32 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
 
     def stream(endpoint, payload, cancel):
         options = dict(payload['options'])
-        if not detailed:
+        if model in CALL_MODELS:
+            # Keep the KV allocation stable when a chat alternates between quick and checked turns.
+            options['num_ctx'] = 8192
+        if faceless:
+            options.update(temperature=min(options.get('temperature', .7), 0. if check else .25))
+        if not detailed and not check:
             options.update(num_predict=min(options['num_predict'], 88 if style=='quick' else 168), reasoning_effort='off')
         return send(endpoint, dict(payload, options=options), cancel)
 
-    performance = {'num_ctx':8192 if detailed else 4096, 'resident_context':resident.get('context_length'),
+    performance = {'num_ctx':8192 if detailed or check else 4096, 'resident_context':resident.get('context_length'),
                    'show_sources_separately':True, 'show_thinking':False, 'ollama_keep_alive':'5m'}
-    prompt = person_prompt() + '\n' + performance_note + '\n' + CALL_STYLES['deep' if detailed else style][1]
+    if faceless:
+        performance.update(zero_call=True, zero_review=check)
+        if check:
+            performance['effort'] = 'max'
+    prompt = person_prompt(character) + '\n' + performance_note + '\n' + CALL_STYLES['deep' if detailed else style][1]
+    if faceless:
+        prompt += ('\nGive the final answer directly. Check arithmetic, dependencies and exceptions. '
+                   'Respect the requested format exactly. Do not recite your process or use stage directions.')
+    elif model in CALL_MODELS:
+        prompt += ('\nThe original AI Person is on camera with visible facial expressions. '
+                   'This call uses the original character. Follow the actual camera and motion settings.')
     if agent.prompt:
         prompt += (f'\nThe caller chose your {agent.name} personality. ' + agent.prompt +
-                   ' Stay Zero. Preserve the actual model identity, available tools and observed results.')
-    if not detailed:
+                   ' Preserve the selected character, actual model identity, available tools and observed results.')
+    if not detailed and not check:
         prompt += ('\nStart with a short complete sentence I can speak immediately. '
                    'For casual chat, keep this turn under thirty words. Respond in character. '
                    'Skip catchphrases, lists of options, emoji and commentary about your rules. '
@@ -500,7 +537,8 @@ class PersonPage(QWidget):
     setupVideo = Signal()
 
     def __init__(self, state, parent=None, *, motion=True, native_profile=None, native_ready=None, native_release=None,
-                 create_in_studio=None, web_settings=None, native_default=DEFAULT_LOCAL_LARGE_MODEL, github_context=None, code_draft=None, connections=None):
+                 create_in_studio=None, web_settings=None, native_default=DEFAULT_LOCAL_LARGE_MODEL, github_context=None, code_draft=None, connections=None,
+                 zero_edition=False):
         super().__init__(parent)
         self.state = Path(state)
         self.native_default = native_default if native_default in NATIVE_QWEN_MODELS else DEFAULT_LOCAL_LARGE_MODEL
@@ -512,7 +550,16 @@ class PersonPage(QWidget):
         self.connections=connections
         self.github_context = github_context or (lambda: ('', ''))
         self.turn_repo = ''
-        self.file = self.state/'ai-person'/'conversation.json'
+        self._restoring = False
+        self.zero_edition = zero_edition
+        self._initial_motion = motion
+        self.character_file = self.state/'ai-person'/'active-character.txt'
+        try:
+            selected = self.character_file.read_text(encoding='utf-8').strip()
+        except (OSError, UnicodeError):
+            selected = ZERO if zero_edition else ORIGINAL
+        self.character = selected if selected in NAMES else ORIGINAL
+        self.file = self._conversation_file()
         self.todo=task_checklist.restore_call(self.state)
         self.history = []
         self.serial = 0
@@ -558,9 +605,26 @@ class PersonPage(QWidget):
         back = QPushButton('‹  Studio')
         back.clicked.connect(self.back)
         header.addWidget(back)
-        heading = QLabel('AI Person')
-        heading.setStyleSheet('font-size:25px;font-weight:650;padding-left:12px;')
-        header.addWidget(heading, 1)
+        from call_motion import portrait
+        from faceless_portrait import artwork
+        self.character_group = QButtonGroup(self)
+        self.character_buttons = {}
+        for key, label in NAMES.items():
+            button = QPushButton(label)
+            button.setCheckable(True)
+            button.setAccessibleName('Call character · '+label)
+            button.setToolTip('Faceless hood, black leather gloves and Agent Zero' if key == ZERO
+                              else 'Original AI Person with filmed and 3D expressions')
+            photo = artwork().copy(470,0,732,680) if key == ZERO else portrait('zero')
+            button.setIcon(QIcon(QPixmap.fromImage(photo)))
+            button.setIconSize(QSize(36,32))
+            button.setStyleSheet('QPushButton{padding:4px 13px;font-size:15px;font-weight:600;}'
+                                 'QPushButton:checked{background:#1d414c;border-color:#8ce5cd;color:#edfffb;}')
+            self.character_group.addButton(button)
+            self.character_buttons[key] = button
+            header.addWidget(button)
+            button.clicked.connect(lambda checked=False, k=key:self.set_character(k))
+        header.addStretch(1)
         self.focus_video = QPushButton('Focus video')
         self.focus_video.setCheckable(True)
         self.focus_video.setToolTip('Hide the conversation while keeping captions and call controls.')
@@ -570,17 +634,23 @@ class PersonPage(QWidget):
         self.hand_entry = None
         self.shown_hands = None
         self.style_choice.setAccessibleName('Call style')
-        self.style_choice.setToolTip('Change how Zero answers. You can also say “Keep it short” or “Be more playful”.')
+        self.style_choice.setToolTip('Change the reply style. Say “Keep it short” or “Be more playful”.')
         for key,(label,_) in CALL_STYLES.items():
             self.style_choice.addItem(label,key)
         header.addWidget(self.style_choice)
         self.choice = QComboBox()
+        self.choice.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.choice.setMinimumContentsLength(18)
+        self.choice.setMinimumWidth(198)
+        self.choice.setMaximumWidth(330)
         self.choice.setAccessibleName('Conversation model')
         self.choice.setToolTip('Auto chooses a local model for this computer. A selected model stays pinned for calls.')
         for title, model in [('Auto · responsive local calls', 'auto'), ('OpenZero 1.7B',DEFAULT_LOCAL_MODEL),
                              ('Qwen3.5 9B','qwen3.5:9b'), ('Qwen3 8B','qwen3:8b'),
                              (QWEN4_LABEL+' · Original',QWEN4_MODEL),('Qwen3.6 35B A3B',QWEN_LOCAL_MODEL)]:
             self.choice.addItem(title, model)
+        for tag, label in CALL_MODELS.items():
+            self.choice.addItem(label, tag)
         for key, (label, *_) in EDITIONS.items():
             self.choice.addItem(label, key)
         header.addWidget(self.choice)
@@ -590,12 +660,11 @@ class PersonPage(QWidget):
         outer.addLayout(header)
         strip=QHBoxLayout()
         strip.setSpacing(5)
-        strip.addWidget(QLabel('Agent'))
+        strip.addWidget(QLabel('Tone'))
         self.agent_group=QButtonGroup(self)
         self.agent_buttons={}
-        from call_motion import portrait
         for key,agent in AGENTS.items():
-            button=QPushButton(agent.name)
+            button=QPushButton('Default' if key=='zero' else agent.name)
             photo=portrait(key)
             if not photo.isNull():
                 button.setIcon(QIcon(QPixmap.fromImage(photo)))
@@ -634,7 +703,8 @@ class PersonPage(QWidget):
         self.caption.hide()
         video.addWidget(self.caption)
         controls = QHBoxLayout()
-        controls.addWidget(QLabel('Expression'))
+        self.expression_label = QLabel('Expression')
+        controls.addWidget(self.expression_label)
         self.mood = QComboBox()
         self.mood.setAccessibleName('Facial expression')
         self.mood.addItem('Automatic','auto')
@@ -650,10 +720,15 @@ class PersonPage(QWidget):
         self.video_menu.aboutToShow.connect(self._video_menu)
         self.videos.setMenu(self.video_menu)
         controls.addWidget(self.videos)
+        self.wave_button = QToolButton()
+        self.wave_button.setText('Wave')
+        self.wave_button.setToolTip('Wave to the caller with your right hand')
+        self.wave_button.clicked.connect(lambda:self.submit('Wave'))
+        controls.addWidget(self.wave_button)
         self.hand_button=QToolButton()
         self.hand_button.setText('Hands')
         self.hand_button.setAccessibleName('Hands and counting')
-        self.hand_button.setToolTip('Show fingers, count or switch hands. Left and right are Zero’s own.')
+        self.hand_button.setToolTip('Show fingers, count or switch hands. Left and right are the character’s own.')
         self.hand_button.setPopupMode(QToolButton.InstantPopup)
         self.hands_menu=QMenu('Hands and counting',self.hand_button)
         self.hand_button.setMenu(self.hands_menu)
@@ -714,8 +789,6 @@ class PersonPage(QWidget):
         side.addWidget(self.items)
         self.transcript = QTextBrowser()
         self.transcript.setOpenExternalLinks(True)
-        self.transcript.setAccessibleName('Conversation with Zero')
-        self.transcript.setPlaceholderText('Your conversation with Zero appears here.')
         self.transcript.setStyleSheet('QTextBrowser { background:#101c24; border-radius:10px; padding:12px; }')
         side.addWidget(self.transcript,1)
         self.notice = QLabel()
@@ -730,8 +803,6 @@ class PersonPage(QWidget):
         side.addWidget(self.retry_button)
         compose = QHBoxLayout()
         self.input = QLineEdit()
-        self.input.setPlaceholderText('Message Zero or ask to search the web…')
-        self.input.setAccessibleName('Message Zero')
         self.send_button = QPushButton('Send')
         self.input.returnPressed.connect(self.send_input)
         self.send_button.clicked.connect(self.send_input)
@@ -760,7 +831,7 @@ class PersonPage(QWidget):
         self.stage.engineStatus.connect(self.controls.status.setToolTip)
         self.voice.interruptRequested.connect(self.cancel_reply)
         self.voice.warning.connect(self.warn)
-        self.load()
+        self._restore_character()
         self.effects.toggled.connect(self.stage.set_effects)
         self.effects.toggled.connect(self.save)
         self.captions.toggled.connect(self.save)
@@ -775,6 +846,78 @@ class PersonPage(QWidget):
 
     def _pace(self):
         self.voice.capture.turn_pause={'quick':.38,'deep':.72}.get(self.style_choice.currentData(),.50)
+
+    def _conversation_file(self):
+        filename = 'agent-zero.json' if self.character == ZERO else 'conversation.json'
+        return self.state/'ai-person'/filename
+
+    @property
+    def speaker(self):
+        return NAMES[self.character]
+
+    def _restore_character(self):
+        from call_motion import portrait
+        self._restoring = True
+        try:
+            faceless = self.character == ZERO
+            self.character_buttons[self.character].setChecked(True)
+            self.stage.set_faceless(faceless)
+            self.expression_label.setVisible(not faceless)
+            self.mood.setVisible(not faceless)
+            self.videos.setToolTip('Ultra motion, gestures and lighting' if faceless else 'Camera and performance settings')
+            self.mood.setCurrentIndex(0)
+            self.effects.setToolTip('Voice-responsive rim lighting' if faceless else 'Match the selected tone with video effects.')
+            for key, button in self.agent_buttons.items():
+                button.setIcon(QIcon() if faceless else QIcon(QPixmap.fromImage(portrait(key))))
+                button.setToolTip(AGENTS[key].name+' delivery' if faceless else AGENTS[key].description)
+            self.controls.title = 'Call '+self.speaker
+            if not self.voice.active:
+                self.controls.show_state('ready','Ready to call')
+                self.stage.status('ready','Ready to call')
+            self.input.setPlaceholderText('Message '+self.speaker+' or ask to search the web…')
+            self.input.setAccessibleName('Message '+self.speaker)
+            self.transcript.setAccessibleName('Conversation with '+self.speaker)
+            self.transcript.setPlaceholderText('Your conversation with '+self.speaker+' appears here.')
+            self.file = self._conversation_file()
+            self.load()
+            self.wave_button.setVisible(faceless or self.stage.filmed)
+            self._pace()
+        finally:
+            self._restoring = False
+
+    def set_character(self, key):
+        if key not in NAMES or key == self.character:
+            return
+        # Invalidate callbacks before placing any messages in the other chat.
+        if self.voice.responding:
+            self.voice.interrupt()
+        self.cancel_reply()
+        if self.preload_stop:
+            self.preload_stop.set()
+            self.preload_stop = self.preload_done = None
+        self.wait_clock.stop()
+        self._release_call_model()
+        self.save()
+        self.character = key
+        self.history = []
+        self.last_hands = self.hand_entry = self.shown_hands = None
+        self.hand_picker.hide()
+        self.explicit = self.voice_entry = self.turn_model_label = None
+        self.direction = Direction()
+        self.actions = []
+        self.retry_text = ''
+        self.retry_button.hide()
+        self.info.setText('On this device')
+        self.warn('')
+        self._restore_character()
+        self.draw_transcript()
+        self.save()
+        if self.voice.active:
+            if self.voice.output.warm_preference != self.voice.output.preference:
+                self.voice.output.stop(close=True)
+                self.voice.output.warm()
+            self.warm_model()
+        self.input.setFocus()
 
     def _list_title(self):
         rows=(task_checklist.saved(self.todo) or {}).get('steps',[])
@@ -868,9 +1011,9 @@ class PersonPage(QWidget):
     def _build_hands_menu(self):
         hands=self.hands_menu
         self.hand_menus=[hands]
-        hands.setToolTip('Animated gestures use Zero’s left and right, facing you.')
+        hands.setToolTip('The character faces you. Their right hand appears on your left.')
         for side in ('left','right','both'):
-            title = 'Both hands' if side == 'both' else f'Zero’s {side} hand'
+            title = 'Both hands' if side == 'both' else f'{side.title()} hand'
             menu = hands.addMenu(title)
             self.hand_menus.append(menu)
             for n in range(6):
@@ -946,13 +1089,73 @@ class PersonPage(QWidget):
             self.voice.feed('Maybe. Blue balloons, five red flowers, and a really big smile.')
             self.voice.finish()
 
+    def _ultra_motion(self):
+        self.motion.setChecked(True)
+        if self.stage.faceless:
+            self.effects.setChecked(True)
+        else:
+            self.stage.set_procedural(False)
+            self.wave_button.show()
+            self.stage.set_original_speech(True)
+            self.stage.set_close_camera(True)
+        self.stage.set_responsive(True)
+        self.stage.set_live(True)
+        self.stage.set_low_power(False)
+        self.save()
+
+    def _live_option(self):
+        option = self.video_menu.addAction('Live motion · follow the conversation')
+        option.setCheckable(True)
+        option.setEnabled(self.stage.rigs[self.stage.faceless].available)
+        option.setChecked(self.stage.live_motion and option.isEnabled())
+        option.toggled.connect(self.stage.set_live)
+        option.toggled.connect(self.save)
+
     def _video_menu(self):
         self.video_menu.clear()
+        if self.stage.faceless:
+            ultra = self.video_menu.addAction('Ultra motion · 30 fps', self._ultra_motion)
+            ultra.setCheckable(True)
+            ultra.setChecked(self.stage.live_mode and self.stage.effects and self.stage.responsive
+                             and not self.stage.low_power)
+            self._live_option()
+            self.video_menu.addSeparator()
+            reactions = self.video_menu.addAction('React to speech and listening')
+            reactions.setCheckable(True)
+            reactions.setChecked(self.stage.responsive)
+            reactions.toggled.connect(self.stage.set_responsive)
+            reactions.toggled.connect(self.save)
+            light = self.video_menu.addAction('Voice-responsive lighting')
+            light.setCheckable(True)
+            light.setChecked(self.effects.isChecked())
+            light.toggled.connect(self.effects.setChecked)
+            economy = self.video_menu.addAction('Low power · 15 fps')
+            economy.setCheckable(True)
+            economy.setChecked(self.stage.low_power)
+            economy.toggled.connect(self.stage.set_low_power)
+            economy.toggled.connect(self.save)
+            self.video_menu.addSeparator()
+            for key, title in zero_motion.LABELS.items():
+                action = self.video_menu.addAction(title, partial(self.submit, title))
+                action.setEnabled(zero_motion.available(key))
+            self.video_menu.addAction('Count to ten', lambda:self.submit('Count to ten on your fingers'))
+            return
         procedural = self.video_menu.addAction('Use 3D avatar')
         procedural.setCheckable(True)
         procedural.setChecked(self.stage.procedural)
         procedural.toggled.connect(self.stage.set_procedural)
+        procedural.toggled.connect(self.wave_button.setHidden)
         procedural.toggled.connect(self.save)
+        ultra = self.video_menu.addAction('Ultra motion · HD video and timed speech', self._ultra_motion)
+        ultra.setCheckable(True)
+        ultra.setChecked(self.stage.live_mode and self.stage.filmed and self.stage.original_speech
+                         and self.stage.close_camera and self.stage.responsive and not self.stage.low_power)
+        self._live_option()
+        gestures = self.video_menu.addMenu('Gestures')
+        gestures.setEnabled(self.stage.filmed)
+        for title in ('Wave','Nod','Thumbs up','Shrug','Dance'):
+            gestures.addAction(title, partial(self.submit, title))
+        self.video_menu.addSeparator()
         camera=self.video_menu.addAction('Portrait camera · closer HD framing')
         camera.setCheckable(True)
         camera.setChecked(self.stage.close_camera)
@@ -1011,7 +1214,7 @@ class PersonPage(QWidget):
     def choose_clip(self):
         self.leave()
         roles=list(GESTURES)
-        label,ok=QInputDialog.getItem(self,'Performance video','When should Zero play this clip?',list(GESTURES.values()),0,False)
+        label,ok=QInputDialog.getItem(self,'Performance video','When should AI Person play this clip?',list(GESTURES.values()),0,False)
         if not ok:
             return
         path,_=QFileDialog.getOpenFileName(self,'Choose a performance video','','Video (*.mp4 *.webm *.mov *.m4v)')
@@ -1036,21 +1239,23 @@ class PersonPage(QWidget):
         if error:
             return
         self.stage.deck.custom=imported(self.state)
+        self.stage.set_live(self.stage.live_motion)
         self.stage.mouths.pop(key,None)
-        if self.stage.isVisible() and self.stage.motion:
+        if self.stage.isVisible() and self.stage.motion and self.stage.filmed:
             self.stage.deck.start()
             if key!='idle':
                 self.stage.perform([key])
 
     def load(self):
         try:
-            data = json.loads(self.file.read_text(encoding='utf-8'))
+            data = json.loads(self.file.read_text(encoding='utf-8')) if self.file.exists() else {'messages':[]}
             if not isinstance(data,dict) or not isinstance(data.get('messages'),list):
                 raise ValueError('Invalid conversation')
             self.history = [m for m in data['messages'] if isinstance(m,dict) and m.get('role') in ('user','assistant') and isinstance(m.get('content'),str)]
             self.todo=task_checklist.restore_call(self.state,data.get('todo'))
             self._show_items()
-            self.choice.setCurrentIndex(max(0,self.choice.findData(data.get('model','auto'))))
+            default = (ZERO_MODEL if self.character == ZERO else PERSON_MODEL) if self.zero_edition else 'auto'
+            self.choice.setCurrentIndex(max(0,self.choice.findData(data.get('model',default))))
             self.style_choice.setCurrentIndex(max(0,self.style_choice.findData(data.get('call_style','natural'))))
             self.set_agent(data.get('call_agent'),restore=True)
             self.effects.setChecked(data.get('effects', True) is not False)
@@ -1058,14 +1263,14 @@ class PersonPage(QWidget):
             self.controls.headset.setChecked(data.get('headphones') is True)
             self.captions.setChecked(data.get('captions', True) is not False)
             for action in self.controls.voices.actions():
-                if action.data()==data.get('voice','auto'):
+                if action.data()==data.get('voice','bm_george' if self.character==ZERO else 'auto'):
                     action.setChecked(True)
                     self.voice.output.preference = action.data()
-            if isinstance(data.get('motion'), bool):
-                self.motion.setChecked(data['motion'])
+            self.motion.setChecked(data['motion'] if isinstance(data.get('motion'), bool) else self._initial_motion)
             self.stage.set_low_power(data.get('low_power') is True)
             self.stage.set_close_camera(data.get('close_camera', True) is not False)
             self.stage.set_responsive(data.get('responsive', True) is not False)
+            self.stage.set_live(data.get('live_motion', True) is not False)
             self.stage.set_lip_offset(data.get('lip_offset_ms'))
             self.stage.use_live_gpu(data.get('live_gpu',True) is not False)
             self.stage.set_original_speech(data.get('original_speech',True) is not False)
@@ -1075,18 +1280,24 @@ class PersonPage(QWidget):
         except (OSError, ValueError, UnicodeError):
             self.warn('The saved conversation could not be read. The previous file will be kept.')
             if self.file.is_file():
-                self.file = self.file.with_name(f'conversation-recovered-{time.time_ns()}.json')
+                self.file = self.file.with_name(f'{self.file.stem}-recovered-{time.time_ns()}.json')
 
     def save(self, *_):
+        if self._restoring:
+            return
         data = dict(messages=self.history,model=self.choice.currentData(),call_style=self.style_choice.currentData(),
                     captions=self.captions.isChecked(),headphones=self.controls.headset.isChecked(),
                     voice=self.voice.output.preference,motion=self.motion.isChecked(),live_gpu=self.stage.live_gpu,
                     original_speech=self.stage.original_speech,procedural=self.stage.procedural,low_power=self.stage.low_power,
                     close_camera=self.stage.close_camera,call_agent=self.stage.call_agent,effects=self.effects.isChecked(),
                     responsive=self.stage.responsive,lip_offset_ms=self.stage.film.offset_ms,
+                    live_motion=self.stage.live_motion,
                     todo=(task_checklist.saved(self.todo) or {}).get('steps',[]))
         try:
             atomic_write(self.file,json.dumps(data,ensure_ascii=False).encode('utf-8'))
+            if getattr(self,'_saved_character',None) != self.character:
+                atomic_write(self.character_file, self.character.encode('utf-8'))
+                self._saved_character = self.character
         except OSError as exc:
             self.warn('Could not save this conversation. '+str(exc))
 
@@ -1103,7 +1314,7 @@ class PersonPage(QWidget):
         self.hand_picker.hide()
         if self.history:
             try:
-                self.file.rename(self.file.with_name(f'conversation-{time.time_ns()}.json'))
+                self.file.rename(self.file.with_name(f'{self.file.stem}-{time.time_ns()}.json'))
             except OSError as exc:
                 self.warn('Could not archive the previous conversation. '+str(exc))
                 return
@@ -1112,7 +1323,7 @@ class PersonPage(QWidget):
         self._show_items()
         self.retry_text=''
         self.retry_button.hide()
-        self.file = self.state/'ai-person'/'conversation.json'
+        self.file = self._conversation_file()
         self.input.clear()
         self.info.setText('On this device')
         self.focus_video.setChecked(False)
@@ -1132,13 +1343,14 @@ class PersonPage(QWidget):
         self.loading_started=time.monotonic()
         self.wait_clock.start()
         choice, stop, default = self.choice.currentData(), self.preload_stop, self.native_default
+        character = self.character
         self.info.setText('Warming up the call model… You can start talking now.')
         def warm():
             model=None
             try:
                 ready = self._native_available(default if choice == 'auto' else choice)
                 model=preload(self.state, choice, stop, ready, default,
-                              self._acquire_native if self.native_profile else None)
+                              self._acquire_native if self.native_profile else None,character=character)
             except (OSError, ValueError, RuntimeError, InterruptedError):
                 pass
             finally:
@@ -1162,8 +1374,12 @@ class PersonPage(QWidget):
             self.voice.start()
             if self.stage.motion:
                 self.stage.warm_video()
+                if self.stage.faceless or (self.stage.filmed and self.stage.deck.portrait):
+                    self.stage.perform(['hello'])
 
     def _model_changed(self):
+        if self._restoring:
+            return
         self.info.setText('On this device')
         if self.preload_stop:
             self.preload_stop.set()
@@ -1212,7 +1428,7 @@ class PersonPage(QWidget):
         if phase == 'listening' and label.startswith('You · '):
             self.live_caption = label
         elif phase == 'speaking' and self.voice.output.current:
-            self.live_caption = 'Zero · ' + self.voice.output.current[1]
+            self.live_caption = self.speaker+' · ' + self.voice.output.current[1]
         elif phase != 'waiting_audio' or not self.voice.responding:
             self.live_caption = ''
         self._show_caption()
@@ -1220,7 +1436,7 @@ class PersonPage(QWidget):
     def _show_caption(self):
         latest = self.history[-1] if self.history else {}
         caption = self.part or latest.get('content', '')
-        prefix = 'Zero' if self.part or latest.get('role') == 'assistant' else 'You'
+        prefix = self.speaker if self.part or latest.get('role') == 'assistant' else 'You'
         tail = caption[-190:].split(' ', 1)[-1] if len(caption) > 190 else caption
         text = self.live_caption or (prefix + ' · ' + tail if tail else '')
         self.caption.setText(text if len(text)<=210 else text[:6]+'… '+text[-194:])
@@ -1231,6 +1447,14 @@ class PersonPage(QWidget):
         from hand_actions import (Hands, hand_sequence, sequence_reference, missed_gesture, hand_clarification,
                                   keep_requested, last_missed_pose)
         body = _ZERO_ADDRESS.sub('',text).strip(' ,.!?')
+        if character := requested_character(body):
+            self.set_character(character)
+            self.info.setText(NAMES[character]+' selected')
+            if self.voice.active and not self.voice.responding:
+                self.voice.begin_reply()
+                self.voice.feed(NAMES[character]+' here.')
+                self.voice.finish()
+            return True
         from person_video import local_performance
         previous = self.last_hands
         playing = self.stage.hand_steps
@@ -1240,8 +1464,10 @@ class PersonPage(QWidget):
         if missed and previous is None:
             previous=last_missed_pose(self.history)
         poses = (previous,) if missed and previous else hand_sequence(body, previous)
-        cue = () if poses or self.stage.procedural else local_performance(text)
-        if cue and not all(self.stage.deck.available(k) for k in cue):
+        cue = () if poses or (self.stage.procedural and not self.stage.faceless) else local_performance(text)
+        if self.stage.faceless and not poses:
+            cue = zero_motion.direction(text) or cue
+        if cue and self.stage.filmed and not all(self.stage.deck.available(k) for k in cue):
             cue = ()
         clarify='' if poses or cue else hand_clarification(body)
         keep=missed or keep_requested(body) or (self.stage.keep_pose and bool(playing) and
@@ -1271,17 +1497,20 @@ class PersonPage(QWidget):
             self.focus_video.setChecked(False)
         elif selected:
             self.set_agent(selected)
-            answer=AGENTS[selected].greeting
+            answer='Back to my usual tone.' if selected=='zero' else AGENTS[selected].greeting
         elif effect:
             self.effects.setChecked(effect[1].lower()=='on')
             answer='Effects on.' if self.effects.isChecked() else 'Effects off.'
         elif cue:
             self.last_hands=None
-            if not self.stage.motion:
+            if self.stage.faceless and any(k not in zero_motion.LABELS for k in cue):
+                answer='That sequence is unavailable for Agent Zero. Try “Wave, then nod” or open Video options.'
+            elif not self.stage.motion:
                 answer='Turn on Motion to see recorded gestures.'
             else:
                 accepted=self.stage.perform(cue)
-                answer=('Playing · '+' → '.join(GESTURES[k] for k in accepted)
+                titles=zero_motion.LABELS if self.stage.faceless else GESTURES
+                answer=('Playing · '+' → '.join(titles[k] for k in accepted)
                         if accepted else 'The video player is not ready. Try enabling Motion again.')
         elif poses:
             if poses == (Hands(),):
@@ -1408,7 +1637,7 @@ class PersonPage(QWidget):
         if task_checklist.call_plan(self.todo,_ZERO_ADDRESS.sub('',text)):
             self._show_items()
         from hand_actions import invites_demo, mixed_gesture
-        self.explicit = requested_mood(text)
+        self.explicit = None if self.stage.faceless else requested_mood(text)
         self.select_expression()
         alongside=mixed_gesture(text)
         self.invited_demo=bool(self.stage.motion and not alongside and invites_demo(text))
@@ -1416,9 +1645,11 @@ class PersonPage(QWidget):
         # Do not play a partial match from a longer finger instruction.
         actions=self.actions=[a for a in actions_for(text) if a not in ('one','two','three','four','five')]
         from person_stage import MOOD_CLIPS
-        gestures=[key for key in GESTURES if not self.stage.procedural
+        gestures=[key for key in GESTURES if self.stage.filmed
                   and key not in ('idle','thinking','speaking','hello','goodbye','clarify') and self.stage.deck.available(key)]
         moods=[key for key in MOODS if self.stage.procedural or key=='neutral' or MOOD_CLIPS.get(key,key) in gestures]
+        if self.stage.faceless:
+            gestures, moods = [k for k in zero_motion.LABELS if zero_motion.available(k)], []
         performance_note = ('Voice call is active.' if self.voice.active else 'This turn is typed. Voice call is off.')
         if self.create_in_studio:
             performance_note += ' A direct request for an image, video or Blender 3D scene opens a creation task in Studio.'
@@ -1444,6 +1675,13 @@ class PersonPage(QWidget):
             self.stage.show_hands(alongside)
             performance_note+=(' Hand animation requested locally. Answer the rest of the question '
                                'without narrating the gesture or claiming it was visible.')
+        elif self.stage.faceless:
+            actual=self.stage.perform(actions) if actions and self.stage.motion else []
+            if actual:
+                performance_note += ' The app started these actions: '+', '.join(actual)+'.'
+            elif actions:
+                performance_note += ' The requested action was unavailable.'
+            performance_note += ' No face or lip sync. Do not invent actions outside the list.'
         elif self.stage.procedural and set(actions)-{'hello','goodbye'}:
             performance_note += ' The 3D portrait performs facial expressions. Filmed mode is needed for body gestures.'
             self.warn('Switch off the 3D avatar in Video options for filmed gestures.')
@@ -1459,6 +1697,7 @@ class PersonPage(QWidget):
         self.part = ''
         self.sources = []
         call_agent = self.turn_agent = self.stage.call_agent
+        character = self.character
         if self.history and self.history[-1].get('failed') and self.history[-1].get('content')==text:
             self.history[-1].pop('failed',None)
         else:
@@ -1494,7 +1733,7 @@ class PersonPage(QWidget):
                 ready = self._native_available(self.native_default if selection == 'auto' else selection)
                 reply(self.state,history,selection,stop,publish,native_profile=self._acquire_native if self.native_profile else None,
                       native_ready=ready,native_default=self.native_default,warm_done=warm_done,performance_note=performance_note,
-                      github_context=github_context,call_style=call_style,call_agent=call_agent,**web_settings)
+                      github_context=github_context,call_style=call_style,call_agent=call_agent,character=character,**web_settings)
             except Exception as exc:
                 if not stop.is_set():
                     events.event.emit(serial,'error',str(exc) or type(exc).__name__)
@@ -1506,7 +1745,9 @@ class PersonPage(QWidget):
     def take(self, mood, content):
         if (mood and not self.explicit and not self.actions and not self.stage.hand_steps
                 and self.mood.currentData()=='auto'):
-            if mood in MOODS:
+            if self.stage.live_mode:
+                self.stage.expression(mood,brief=True)
+            elif mood in MOODS:
                 self.stage.expression(mood,brief=True)
             elif self.stage.motion and mood in ('one','two','three','four','five'):
                 from hand_actions import hand_sequence
@@ -1514,7 +1755,9 @@ class PersonPage(QWidget):
                 self.last_hands=poses[-1]
                 self.stage.show_hands(poses)
                 self.invited_demo=False
-            elif self.stage.motion and mood not in ('speaking','hello','goodbye','clarify','thinking','idle') and self.stage.deck.available(mood):
+            elif self.stage.motion and self.stage.faceless and mood in zero_motion.LABELS:
+                self.stage.perform([mood],brief=True)
+            elif self.stage.motion and self.stage.filmed and mood not in ('speaking','hello','goodbye','clarify','thinking','idle') and self.stage.deck.available(mood):
                 self.stage.perform([mood],brief=True)
         if content:
             if self.first_text_seconds is None and self.turn_started is not None:
@@ -1542,7 +1785,7 @@ class PersonPage(QWidget):
                 self.take(*self.direction.feed(data.get('content',''),final=True))
             self.take(*self.direction.feed('',final=True))
         elif kind=='model':
-            title = {DEFAULT_LOCAL_MODEL:'OpenZero 1.7B',QWEN_LOCAL_MODEL:'Qwen3.6 35B A3B',QWEN4_MODEL:QWEN4_LABEL, **{k:v[0] for k,v in EDITIONS.items()}}.get(data,data)
+            title = {DEFAULT_LOCAL_MODEL:'OpenZero 1.7B',QWEN_LOCAL_MODEL:'Qwen3.6 35B A3B',QWEN4_MODEL:QWEN4_LABEL, **CALL_MODELS, **{k:v[0] for k,v in EDITIONS.items()}}.get(data,data)
             self.turn_model_label = title
             self.info.setText('On this device  ·  '+title)
         elif kind=='model_wait':
@@ -1637,6 +1880,8 @@ class PersonPage(QWidget):
         self.cancel_reply()
         self.info.setText('On this device')
         self.voice.end()
+        if self.stage.faceless:
+            self.stage.interrupt()
         self.stage.neural.close()
         self.stage.playback(None)
         self._release_call_model()
@@ -1670,7 +1915,7 @@ class PersonPage(QWidget):
         html = []
         for entry in entries:
             mine = entry['role']=='user'
-            title, color = ('You','#acdacf') if mine else ('Zero','#e4bb82')
+            title, color = ('You','#acdacf') if mine else (self.speaker,'#e4bb82')
             key=agent_key(entry.get('call_agent'))
             if not mine and key!='zero':
                 title += ' · '+AGENTS[key].name

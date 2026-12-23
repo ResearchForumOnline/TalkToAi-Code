@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$BuildName = '9.6.6', [string]$OutputDirectory = '', [string]$AssetCollection = '')
+param([string]$BuildName = '9.7.0', [string]$OutputDirectory = '', [string]$AssetCollection = '', [switch]$AgentZero)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($BuildName -notmatch '^\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+)?$') { throw 'BuildName must identify the source release.' }
@@ -9,6 +9,13 @@ $destination = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) 
 $payload = Join-Path $destination 'TalkToAiCode'
 if (Test-Path -LiteralPath $payload) { throw 'Store payload already exists. Preserve and review it before building again.' }
 $samples = @()
+# Some Windows Python distributions load a bundled CA distrust list on
+# every SSLContext creation, including the local model library at startup.
+$distrust = python -c "import pathlib,ssl; print(pathlib.Path(ssl.__file__).with_name('codex-rejected-cas.pem'))"
+if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the Python SSL runtime.' }
+if (Test-Path -LiteralPath $distrust -PathType Leaf) {
+    $samples += '--add-data', ($distrust + ';.')
+}
 $samples += '--add-data', ((Join-Path $root 'assets\zero-video') + ';assets/zero-video')
 $samples += '--add-data', ((Join-Path $root 'scripts\person-video-worker.py') + ';scripts')
 $samples += '--add-data', ((Join-Path $root 'scripts\call-voice-windows.ps1') + ';scripts')
@@ -29,6 +36,9 @@ $samples += '--add-data', ((Join-Path $root 'assets\store\talktoai-code-icon-mas
 $samples += '--icon', (Join-Path $root 'assets\store\agent-zero.ico')
 python -m PyInstaller --noconfirm --noconsole --name TalkToAiCode --manifest (Join-Path $root 'store\TalkToAiCode.manifest') --collect-all playwright --collect-submodules pywinauto --hidden-import api_router --hidden-import attachment_ingest --hidden-import anthropic_stream --hidden-import activity_bar --hidden-import auto_tune --hidden-import cpp_tools --hidden-import effort --hidden-import engine_install --hidden-import file_draft --hidden-import hardware_probe --hidden-import scene_kit --hidden-import scene_lint --exclude-module numpy --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets --distpath $destination --workpath $work --specpath $work @samples (Join-Path $root 'studio.py')
 if ($LASTEXITCODE -ne 0) { throw 'Store executable build failed.' }
+if ($AgentZero) {
+    Set-Content -LiteralPath (Join-Path $payload '_internal\agent-zero.local') -Value $BuildName -Encoding ascii
+}
 python (Join-Path $root 'scripts\package-project-python.py') $payload
 if ($LASTEXITCODE -ne 0) { throw 'Project Python packaging failed.' }
 python (Join-Path $root 'scripts\package-runtime-notices.py') $payload

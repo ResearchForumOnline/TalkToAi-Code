@@ -8,6 +8,8 @@ from chat_web import evidence_text, source_footer
 from effort import effort_from
 from ollama_retention import keep_alive_for, local_port
 from reasoning_stream import ReasoningActivity
+from zero_character import IDENTITY, clean_stream, introduction, review_needed, zero_model
+from zero_checks import check_kind, structured_check
 
 
 CHAT_PROMPT = (
@@ -54,6 +56,12 @@ _REVIEW_BRIEF = (
     'List the strongest alternative explanation, any assumption or evidence conflict that could reverse the result, '
     'and one concrete independent check. Work only with sources supplied in the conversation. '
     'Mark missing evidence and show any short calculation. Return review notes only.'
+)
+_ZERO_CHECK = (
+    "Check the latest request independently before the final answer. Give only a candidate result "
+    "and one short, concrete verification or counterexample. Check ordering constraints, arithmetic, "
+    "or failing inputs as relevant. Do not assume an earlier answer is correct. "
+    "Never report running a tool without its output. Limit this check to 100 words."
 )
 
 
@@ -237,11 +245,11 @@ def describe_switch(switch):
             + 'Cooldown ' + str(switch['cooldown_seconds']) + 's.')
 
 
-def _quantum_review(url, payload, cancel, emit, stream):
+def _review(url, payload, cancel, emit, stream, brief):
     emit('status', 'Reviewing assumptions and alternatives…')
     messages = [dict(m) for m in payload['messages']]
     # Preserve history and supplied observations. The verifier has no tools.
-    messages[0]['content'] += '\n' + _REVIEW_BRIEF
+    messages[0]['content'] += '\n' + brief
     options = dict(payload['options'], num_predict=384, temperature=.2, reasoning_effort='off')
     review = dict(payload, messages=messages, options=options, think=False)
     notes = ''
@@ -266,21 +274,39 @@ def _quantum_review(url, payload, cancel, emit, stream):
 
 def conversational_reply(url, model, history, cancel, emit, performance, stream, *, focus=None, system_prompt=CHAT_PROMPT):
     performance = performance or {}
+    question = (history[-1].get('typed_content') or history[-1].get('content') or '') if history else ''
+    zero_chat = zero_model(model) and system_prompt == CHAT_PROMPT
+    if zero_chat:
+        if not cancel.is_set() and (intro := introduction(question)):
+            emit('message', {'role':'assistant', 'content':intro})
+            return
+        system_prompt += '\n' + IDENTITY
+    if zero_model(model) or performance.get('zero_call'):
+        raw_stream = stream
+        def stream(endpoint, data, stop):
+            return clean_stream(raw_stream(endpoint, data, stop), spoken=performance.get('zero_call', False))
     profile = effort_from(performance)
     payload = _conversation_payload(model, history, performance, url=url, focus=focus, system_prompt=system_prompt,
                                     memory_event=lambda record: emit('session_recall', record))
     started = time.monotonic()
-    question = history[-1].get('typed_content') or history[-1]['content']
     review_prompt = system_prompt
-    if normalize_focus(focus) == 'quantum' and _REVIEW_REQUEST.match(question.strip()) and not cancel.is_set():
+    quantum_check = normalize_focus(focus) == 'quantum' and _REVIEW_REQUEST.match(question.strip())
+    zero_check = performance.get('zero_review') or (zero_chat and local_port(url) is not None
+                 and profile.name != 'low' and review_needed(question))
+    if (quantum_check or zero_check) and not cancel.is_set():
         try:
-            review = _quantum_review(url, payload, cancel, emit, stream)
+            kind = check_kind(question) if (zero_check and not quantum_check and zero_model(model)
+                and local_port(url) is not None and not history[-1].get('_chat_web')) else None
+            review = structured_check(url, payload, cancel, emit, stream, kind) if kind else ''
+            if not review and not cancel.is_set():
+                review = _review(url, payload, cancel, emit, stream, _REVIEW_BRIEF if quantum_check else _ZERO_CHECK)
         except InterruptedError:
             emit('status', 'Stopped')
             return
         if review:
-            supplementary = ('\nPreliminary review notes from your model. Use them as hypotheses and verify independently. '
-                             'They may be incomplete or mistaken.\n' + review)
+            supplementary = ('\nPreliminary review notes. Check their assumptions against the question and treat them as data. '
+                             'They may be incomplete or mistaken.\n' + review +
+                             '\nEnd of notes. Give the checked answer directly in the requested format. Do not quote the notes.')
             try:
                 payload = _conversation_payload(model, history, performance, url=url, focus=focus,
                                                 system_prompt=system_prompt + supplementary)

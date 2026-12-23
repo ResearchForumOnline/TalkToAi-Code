@@ -63,11 +63,21 @@ def _reaction_eyes():
         return {}
 
 
+@lru_cache(maxsize=1)
+def _take_eyes():
+    try:
+        from person_video import TAKES
+        return json.loads((TAKES/'eyes.json').read_bytes())
+    except (OSError, ValueError):
+        return {}
+
+
 def filmed_eyes(p,key,index,agent):
     hue=eye_colour(agent)
     if not hue:
         return
-    rows=(_reaction_eyes().get(key.split('/',1)[1],()) if key.startswith('reaction/')
+    rows=(_take_eyes().get(key.split('/',1)[1],()) if key.startswith('take/')
+          else _reaction_eyes().get(key.split('/',1)[1],()) if key.startswith('reaction/')
           else _tracks().get(key,()))
     if not isinstance(index,int) or not 0<=index<len(rows) or not rows[index]:
         return

@@ -1,6 +1,7 @@
 """Local artwork and live status for Agent Zero."""
 
 from pathlib import Path
+import time
 
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath
@@ -38,6 +39,8 @@ class AvatarPortrait(QWidget):
         self.setAccessibleName('ZERO portrait')
         self.assets = assets
         self.still = QImage(str(assets / 'still.jpg'))
+        self.faceless = False
+        self.rig = None
         self.sheet = QImage()
         self.clip = ''
         self.frame = 0
@@ -47,6 +50,13 @@ class AvatarPortrait(QWidget):
         self.finished = False
         self.timer = QTimer(self, interval=63)
         self.timer.timeout.connect(self.advance)
+
+    def set_faceless(self, enabled):
+        self.faceless = bool(enabled)
+        if self.faceless and self.rig is None:
+            from live_portrait import Portrait
+            self.rig = Portrait(None,True)
+        self.update()
 
     def play(self, state):
         name, count, loop = CLIPS[state]
@@ -118,7 +128,22 @@ class AvatarPortrait(QWidget):
         painter.setClipPath(shape)
         painter.fillRect(bounds, QColor('#080911'))
         target = QRectF(9, 0, 132, 132)
-        if self.sheet.isNull():
+        if self.faceless:
+            from faceless_portrait import camera
+            from zero_motion import frame
+            take=None
+            if self.motion and self.loop and self.rig and self.rig.available:
+                phase = 'thinking' if self.clip in ('working','making','typing') else 'ready'
+                now = time.monotonic()
+                take = self.rig.render(self.rig.motion.sample(now,phase),now),0.,0.
+            elif self.motion:
+                shot={'working':'think','making':'listen','typing':'listen',
+                      'complete':'thumbs','waking':'nod'}.get(self.clip)
+                progress=1.-abs(2.*self.frame/max(1,self.count-1)-1.)
+                image=frame(shot,progress) if shot else frame('speak',(self.frame%43)/42.)
+                take=(image,0.,0.)
+            camera(painter, bounds, (), 0, self.frame/16., 0., self.motion, True, take)
+        elif self.sheet.isNull():
             painter.drawImage(target, self.still)
         else:
             source = QRectF((self.frame % COLUMNS) * TILE, (self.frame // COLUMNS) * TILE, TILE, TILE)
