@@ -185,33 +185,34 @@ def _offline_scene_checklist_smoke(folder):
     return triangles > 0 and triangles == check_glb(model_bytes)['triangles']
 
 
-def _check_hand_video():
+def _check_live_hands():
     """Exercise the installed call screen and actual rendered pixels, offline."""
     import hashlib
     from unittest.mock import patch
     from PySide6.QtTest import QTest
     from ai_person import PersonPage
-    from gesture_performance import render,sample
-    from hand_actions import Hands,hand_sequence
+    from live_gestures import ArmSurface, Gestures
+    from hand_actions import Hands,hand_sequence,hand_pose
 
-    # Compare each glove in isolation at the same frame. Every count must
-    # look different, and changing one hand must leave the other alone.
-    seen=[{},{}]
-    for right in range(6):
-        for left in range(6):
-            poses=hand_sequence(f'Hold up {right} fingers on one hand and {left} fingers on the other')
-            if poses!=(Hands(left,right),):
-                return False
-            frame=render(sample(poses,1.2),'zero')
-            if frame.isNull() or frame.width()!=1080:
-                return False
-            for side,(x,n) in enumerate(((0,right),(700,left))):
-                region=frame.copy(x,0,380,510)
-                digest=hashlib.sha256(region.constBits()).digest()
-                if seen[side].setdefault(n,digest)!=digest:
+    surface=ArmSurface()
+    for hood in (False, True):
+        seen=[{},{}]
+        for right in range(6):
+            for left in range(6):
+                poses=hand_sequence(f'Hold up {right} fingers on one hand and {left} fingers on the other')
+                if poses!=(Hands(left,right),):
                     return False
-    if any(len(set(hand.values()))!=6 for hand in seen):
-        return False
+                targets=hand_pose(poses,1.2)[1]
+                arms=Gestures(42).sample(1.2,1.36,(0.,)*14,targets)[1]
+                if not surface.draw(arms,hood):
+                    return False
+                for side,(x,n) in enumerate(((0,right),(578,left))):
+                    region=surface.layer.copy(x,0,510,570)
+                    digest=hashlib.sha256(region.constBits()).digest()
+                    if seen[side].setdefault(n,digest)!=digest:
+                        return False
+        if any(len(set(hand.values()))!=6 for hand in seen):
+            return False
     with tempfile.TemporaryDirectory() as folder, patch('ai_person.reply') as model:
         page=PersonPage(folder,motion=True)
         try:
@@ -308,7 +309,7 @@ def smoke(destination):
     server=None;browser=None
     try:
         from PySide6.QtWidgets import QApplication
-        from zero_avatar import CLIPS, ZeroAvatar
+        from zero_avatar import STATES, ZeroAvatar
         qt_app = QApplication.instance() or QApplication([])
         from connection_center import ConnectionCenter, astra_profile
         from connection_requests import request as connection_request, private_draft
@@ -332,117 +333,85 @@ def smoke(destination):
             result['ionq_compare']='qpu.test · 1.0 min' in _format_backends([sample_qpu],24).splitlines()[1]
             panel.close()
             owner.deleteLater()
-        avatar = ZeroAvatar()
+        from PySide6.QtTest import QTest
+        from person_stage import PersonStage
+        from person_audio import native_analyser, SpeechTrack
+        from live_gestures import LABELS, direction
+        from call_effects import _tracks
+        from call_motion import AGENTS, portrait as agent_portrait
+        from hand_actions import Hands, hand_sequence
+        import sys
+        assets=Path(__file__).resolve().parent/'assets'
+        result['no_call_clips']=not getattr(sys,'frozen',False) or not any(
+            f.suffix.lower() in ('.mp4','.frames','.mov','.avi','.webm') or
+            f.name in ('idle.jpg','waking.jpg','complete.jpg','making.jpg','typing.jpg','working.jpg')
+            for folder in ('zero-video','zero-avatar') for f in (assets/folder).rglob('*'))
+        avatar=ZeroAvatar()
         avatar.show()
         qt_app.processEvents()
-        avatar_checks = []
-        for state in CLIPS:
-            avatar.display(state, state)
-            portrait = avatar.portrait
-            before = portrait.grab().toImage()
-            for _ in range(4):
-                portrait.advance()
-            avatar_checks.append(not portrait.still.isNull() and not portrait.sheet.isNull()
-                                 and before != portrait.grab().toImage())
+        for state in STATES:
+            avatar.display(state,state)
+        before=avatar.portrait.grab().toImage()
+        QTest.qWait(190)
+        result['zero_live_avatar']=avatar.portrait.ready and before!=avatar.portrait.grab().toImage()
         avatar.close()
-        result['zero_live_avatar'] = all(avatar_checks)
-        from person_stage import PersonStage
-        from person_audio import native_analyser
-        from PySide6.QtTest import QTest
-        video_stage=PersonStage(Path(destination).parent)
-        video_stage.set_live(False)
-        video_stage.show()
-        deadline=time.monotonic()+12
-        while video_stage.deck.idle.msec<160 and time.monotonic()<deadline:
-            QTest.qWait(30)
-        result['zero_performance_video']=video_stage.deck.idle.msec>=160 and not video_stage.deck.idle.image.isNull()
-        from person_video import TAKES
-        from call_effects import _take_eyes
-        result['ai_person_hd_gestures'] = all(
-            (TAKES/(key+'.mp4')).is_file() and _take_eyes().get(key)
-            for key in ('wave','nod','thumbs','one','goodbye','hello','clarify','shrug','happy','mardy','angry','sad'))
-        if not result['zero_performance_video']:
-            player = video_stage.deck.idle.player
-            result['zero_video_diagnostic'] = {'available':player.isAvailable(), 'status':player.mediaStatus().name,
-                                               'error':player.errorString(), 'position_ms':player.position()}
+        stage=PersonStage(Path(destination).parent)
+        stage.resize(864,648)
+        stage.show()
+        qt_app.processEvents()
+        stage.timer.stop()
         result['zero_native_audio']=native_analyser() is not None
-        # Check the actual packaged camera and rendered hands, including lazy
-        # imports that a standalone installer could otherwise leave behind.
-        from hand_actions import Hands, hand_sequence
-        from call_effects import _tracks
-        from person_audio import SpeechTrack
-        frame = video_stage.deck.idle.image
-        video_stage.film.playback(SpeechTrack((('wide',.6),)*12,.04),0.)
-        spoken = video_stage.film.picture(.16)
-        result['zero_portrait'] = all((image.width(),image.height())==(1056,792)
-                                      for image in (frame,spoken))
-        # Require the software renderer, its camera measurements and the
-        # actual photographic textures in each distributed app.
-        camera = video_stage.film.camera
-        result['zero_speech_surface'] = False
-        if camera and camera.surface:
-            source = camera.read(1,None)
-            shut = camera.surface.draw(source,1,[0,1]+[0]*14)
-            opened = camera.surface.draw(source,1,[0]*4+[1]+[0]*11)
-            result['zero_speech_surface'] = bool(
-                video_stage.film.motion and shut and opened
-                and shut.copy(415,345,185,70) != opened.copy(415,345,185,70)
-                and shut.copy(490,435,60,45) != opened.copy(490,435,60,45)
-                and shut.copy(380,180,255,85) == opened.copy(380,180,255,85))
-        from call_motion import AGENTS, portrait as agent_portrait
-        from person_video import SHOTS, REACTIONS
-        tracks = json.loads((REACTIONS/'eyes.json').read_bytes())
-        result['zero_responsive_call'] = bool(
-            video_stage.film.poses and len(video_stage.film.camera.positions) == 250
-            and set(SHOTS) == set(tracks)
-            and all(tracks[s] and (REACTIONS/(s+'.mp4')).is_file() for s in SHOTS)
-            and all(not agent_portrait(key).isNull() for key in AGENTS))
-        video_stage.film.playback(None,.48)
-        poses = hand_sequence('Show four fingers on your left hand and two on your right')
-        video_stage.call_agent='angry'
-        result['zero_call_effects'] = (video_stage.effect_agent()=='angry' and
-                                       len(_tracks().get('portrait/idle',[]))==250 and
-                                       len(_tracks().get('portrait/speaking',[]))==250)
-        video_stage.show_hands(poses)
-        video_stage.hand_started = time.monotonic()-1
-        raised = video_stage.grab().toImage()
-        filmed_hands = video_stage.gestures.image
-        video_stage.interrupt()
-        count = hand_sequence('Show me your fingers from one to ten')
-        pair = hand_sequence('Now I want to see two fingers, put two fingers up.')
-        result['zero_gloves'] = (poses==(Hands(4,2),) and pair==(Hands(None,2),) and
-                                 len(count)==10 and count[5]==Hands(1,5) and not raised.isNull() and
-                                 filmed_hands is not None and filmed_hands.width()==1080 and
-                                 not video_stage.hand_steps and raised != video_stage.grab().toImage())
-        from faceless_portrait import artwork
-        video_stage.set_faceless(True)
-        video_stage.show_hands(poses)
-        video_stage.hand_started=time.monotonic()-1
-        closeup=video_stage.grab().toImage()
-        black=closeup.pixelColor(closeup.width()//2,closeup.height()//3)
-        result['faceless_agent_zero'] = (not artwork().isNull() and artwork('agent-zero-hands.png').hasAlphaChannel()
-            and not video_stage.deck.enabled and video_stage.presented_hand == Hands(4,2)
-            and closeup!=raised and max(black.red(),black.green(),black.blue()) < 8)
-        import zero_motion
-        video_stage.interrupt()
-        video_stage.perform(['wave'])
-        first=video_stage.grab().toImage()
-        video_stage.performance.start=time.monotonic()-1.25
-        waved=video_stage.grab().toImage()
-        result['faceless_motion'] = (video_stage.waving and not video_stage.hand_steps and first!=waved
-            and all(zero_motion.available(key) for key in zero_motion.SEQUENCES)
-            and not zero_motion.frame('sweep',.5).isNull())
-        video_stage.interrupt()
-        video_stage.set_live(True)
+        stage.playback(SpeechTrack((('wide',.6),)*12,.04))
+        camera=stage.film
+        source=camera.read(1)
+        result['zero_portrait']=(source.width(),source.height())==(1056,792)
+        result['zero_speech_surface']=False
+        if camera.surface:
+            shut=camera.surface.draw(source,1,[0,1]+[0]*14)
+            opened=camera.surface.draw(source,1,[0]*4+[1]+[0]*11)
+            result['zero_speech_surface']=bool(camera.motion and shut and opened
+                and shut.copy(415,345,185,70)!=opened.copy(415,345,185,70)
+                and shut.copy(490,435,60,45)!=opened.copy(490,435,60,45)
+                and shut.copy(380,180,255,85)==opened.copy(380,180,255,85))
+        stage.playback(None)
+        stage.call_agent='angry'
+        result['zero_call_effects']=stage.effect_agent()=='angry' and len(_tracks().get('portrait/speaking',()))==250
+        result['zero_responsive_call']=all(not agent_portrait(key).isNull() for key in AGENTS)
         result['live_motion']=True
+        result['ai_person_hd_gestures']=all(direction(label)==(key,) for key,label in LABELS.items())
+        poses=hand_sequence('Show four fingers on your left hand and two on your right')
+        result['zero_gloves']=poses==(Hands(4,2),)
         for hood in (False,True):
-            video_stage.set_faceless(hood)
-            rig=video_stage.rigs[hood]
+            stage.set_faceless(hood)
+            rig=stage.rigs[hood]
             a=rig.render((0.,)*14,0.)
             b=rig.render((.073,-.05,.028)+(0.,)*11,.5)
-            result['live_motion'] &= (video_stage.live_mode and not a.isNull() and not b.isNull() and a!=b)
-        video_stage.close()
-        result['zero_paired_hands'] = _check_hand_video()
+            result['live_motion'] &= stage.live_mode and not a.isNull() and not b.isNull() and a!=b
+            stage.status('listening','Listening')
+            stage.input_level(.05)
+            stage.listen_cue()
+            stage.show_hands(poses)
+            stage.hand_started=time.monotonic()-1.
+            closeup=stage.grab().toImage()
+            result['zero_responsive_call'] &= rig.motion.active
+            result['zero_gloves'] &= stage.presented_hand==Hands(4,2) and stage.gestures.layer.width()==1088
+            if hood:
+                black=closeup.pixelColor(closeup.width()//2,closeup.height()//3)
+                result['faceless_agent_zero']=max(black.getRgb()[:3])<8
+            stage.perform(['wave'])
+            stage.performance.transition=None
+            stage.performance.start=time.monotonic()-1.1
+            stage.grab()
+            first=stage.gestures.layer.copy()
+            stage.performance.start=time.monotonic()-1.45
+            stage.grab()
+            changed=stage.waving and not first.isNull() and first!=stage.gestures.layer
+            result['ai_person_hd_gestures'] &= changed
+            if hood:
+                result['faceless_motion']=changed
+            stage.interrupt()
+        stage.close()
+        result['zero_paired_hands']=_check_live_hands()
         if os.name=='nt':
             import pywinauto
             result['computer_dependency']=pywinauto.__version__
@@ -758,7 +727,7 @@ def smoke(destination):
         if 'blender_scene_reopened' in result:
             result['passed'] = result['passed'] and result['blender_scene_reopened']
         result['passed'] = result['passed'] and result.get('zero_live_avatar', False)
-        result['passed'] = result['passed'] and result.get('zero_performance_video',False)
+        result['passed'] = result['passed'] and result.get('no_call_clips',False)
         result['passed'] = result['passed'] and result.get('zero_portrait',False) and result.get('zero_gloves',False)
         result['passed'] = result['passed'] and result.get('zero_paired_hands',False)
         result['passed'] = result['passed'] and result.get('zero_call_effects',False)

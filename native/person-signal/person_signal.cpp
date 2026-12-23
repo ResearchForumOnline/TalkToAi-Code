@@ -12,6 +12,7 @@
 
 #include "face_surface.h"
 #include "live_portrait.h"
+#include "live_hands.h"
 
 template <typename T> static T read_sample(const unsigned char* data) {
     T value;

@@ -93,19 +93,20 @@ def _renderer():
 
 
 class SpeechSurface:
-    def __init__(self,folder,source,offsets):
+    def __init__(self,folder,source=None,offsets=None):
         self.render=_renderer()
         if not self.render:
             raise ValueError('Native facial animation unavailable')
         raw=(folder/'speech-camera.json').read_bytes()
         rows=json.loads(raw)
-        if (len(rows)!=len(offsets)-1 or len(rows)!=250 or any(
+        if ((offsets is not None and len(rows)!=len(offsets)-1) or len(rows)!=250 or any(
             len(row)!=9 or not all(math.isfinite(v) and abs(v)<1200 for v in row)
             or not 400<row[0]<660 or not 250<row[1]<410
             or not all(abs(v)<1.25 for v in row[2:8]) or not 0<=row[-1]<=25 for row in rows)):
             raise ValueError('Invalid facial animation data')
         self.cameras=[_float_buffer(row) for row in rows]
         self.source=source
+        self.materials=folder/'facial-materials'
         self.offsets=offsets
         self.textures=None
         self.geometry=None
@@ -118,8 +119,11 @@ class SpeechSurface:
         vertices=[]
         for row in _MEASUREMENTS:
             i=row[0]
-            a,b=self.offsets[i:i+2]
-            im=QImage.fromData(self.source[a:b],'JPEG')
+            if self.source is None:
+                im=QImage(str(self.materials/f'{i}.jpg'))
+            else:
+                a,b=self.offsets[i:i+2]
+                im=QImage.fromData(self.source[a:b],'JPEG')
             if (im.width(),im.height())!=(1056,792):
                 raise ValueError('Missing facial texture')
             camera=self.rows[i]

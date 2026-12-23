@@ -1,0 +1,463 @@
+// Skinned finger, palm, wrist and sleeve geometry for the live call.
+// Model units are millimetres in the hand and frame heights in the room.
+// +z faces the caller. Both hands share one depth buffer, including on claps.
+#include <algorithm>
+
+namespace live_hands {
+constexpr int W=1088, H=800, sides=14;
+constexpr float pi=3.14159265f;
+struct V {
+    float x,y,z;
+    V operator+(V b)const{return {x+b.x,y+b.y,z+b.z};}
+    V operator-(V b)const{return {x-b.x,y-b.y,z-b.z};}
+    V operator*(float s)const{return {x*s,y*s,z*s};}
+    float dot(V b)const{return x*b.x+y*b.y+z*b.z;}
+    V cross(V b)const{return {y*b.z-z*b.y,z*b.x-x*b.z,x*b.y-y*b.x};}
+    V unit()const{return *this*(1.f/std::sqrt(std::max(1e-12f,dot(*this))));}
+};
+inline float sat(float f){return std::max(0.f,std::min(f,1.f));}
+inline float lerp(float a,float b,float t){return a+(b-a)*t;}
+inline V along(V a,V b,float t){return a+(b-a)*t;}
+inline float sq(float x){return x*x;}
+inline float bell(float x){return sq(std::max(0.f,1.f-x*x));}
+inline int byte(float x){return std::max(0,std::min(255,int(x+.5f)));}
+inline uint32_t rgb(float r,float g,float b){
+    return 0xff000000u | (byte(r)<<16) | (byte(g)<<8) | byte(b);
+}
+struct Vertex {
+    float x,y,z,u,v,m,s,r,seam;
+    Vertex operator-(const Vertex& b)const{
+        return {x-b.x,y-b.y,z-b.z,u-b.u,v-b.v,m-b.m,s-b.s,r-b.r,seam-b.seam};
+    }
+};
+enum Material { SKIN, LEATHER, JACKET, CLOTH, CUFF, BAND };
+struct Scene {
+    uint32_t *pixels;
+    float *depth;
+    const uint32_t *atlas;
+    const uint32_t *coat;
+    bool hood;
+    int x0,x1,y0;
+    Vertex shade(V a,V n,float u,float v,float ao,Material mat,float seam=0)const{
+        // A large neutral softbox, warm bounce and two grazing lights.
+        float l=n.dot({-.37f,.55f,.748f}), glint=sat(n.dot({-.219f,.288f,.932f}));
+        float rim=sq(sat(std::fabs(n.x)*.86f+.22f*n.y-.28f*n.z));
+        float f=1.f/(1.f-a.z/3.45f);
+        float x=W*.5f+H*a.x*f, y=H*(.52f-(a.y-.48f)*f);
+        float m,s;
+        if(mat==SKIN){
+            m=(.56f+.41f*sat(.80f*l+.25f)+.045f*n.y)*ao;
+            s=(11.f*std::pow(glint,27.f)+5.f*sq(sat(n.z)))*ao;
+            rim*=38;
+        } else {
+            float gloss=std::pow(glint,mat==CLOTH?14.f:29.f);
+            float strip=std::pow(sat(n.dot({.63f,.29f,.719f})),43.f);
+            if(mat==LEATHER){
+                m=(.32f+.57f*sat(l*.74f+.32f))*ao;
+                s=(25.f*gloss+18.f*strip)*ao;
+                rim*=93;
+            } else if(mat==CUFF){
+                m=(.47f+.49f*sat(l*.72f+.31f))*ao*216.f;
+                s=12.f*gloss; rim*=32;
+            } else {
+                m=(.37f+.63f*sat(.69f*l+.27f))*ao*(mat==JACKET?29.f:mat==BAND?12.f:24.f);
+                s=(mat==JACKET?50.f:mat==BAND?24.f:12.f)*(gloss+.54f*strip)*ao;
+                rim*=mat==CLOTH?86:50;
+            }
+        }
+        return {x,y,a.z,u,v,m,s,rim*ao,seam};
+    }
+    // UVs stay attached to the skin. Ridges, flexion creases and highlights
+    // follow the changing normals of each section around the joint.
+    void triangle(const Vertex &a,const Vertex &b,const Vertex &c,Material mat){
+        const Vertex d=b-a,e=c-a;
+        float area=d.x*e.y-d.y*e.x;
+        if(std::fabs(area)<.001f)return;
+        float inv=1.f/area;
+        int left=std::max(0,int(std::min({a.x,b.x,c.x})));
+        int right=std::min(W-1,int(std::max({a.x,b.x,c.x})));
+        int top=std::max(0,int(std::min({a.y,b.y,c.y})));
+        int last=std::min(H-1,int(std::max({a.y,b.y,c.y})));
+        if(top>last||left>right)return;
+        x0=std::min(left,x0);x1=std::max(right,x1);y0=std::min(top,y0);
+        for(int y=top;y<=last;y++){
+            float Y=y+.5f-a.y;
+            float i=((left+.5f-a.x)*e.y-Y*e.x)*inv;
+            float j=(Y*d.x-(left+.5f-a.x)*d.y)*inv;
+            for(int x=left;x<=right;x++,i+=e.y*inv,j-=d.y*inv){
+                if(i<-.0002f||j<-.0002f||i+j>1.0002f)continue;
+                int k=y*W+x;
+                float z=a.z+d.z*i+e.z*j;
+                float gap=z-depth[k];
+                if(gap<0)continue;
+                depth[k]=z;
+                float m=a.m+d.m*i+e.m*j;
+                float s=a.s+d.s*i+e.s*j;
+                float edge=a.r+d.r*i+e.r*j;
+                float u=a.u+d.u*i+e.u*j;
+                float v=a.v+d.v*i+e.v*j;
+                float red,green,blue;
+                if(mat==SKIN||mat==LEATHER){
+                    uint32_t colour=live_portrait::tex(atlas,1122,1402,u,v);
+                    // Keep seams inside their UV islands at the thumb saddle
+                    // and finger webs, even with the fist completely closed.
+                    int cr=(colour>>16)&255,cb=colour&255;
+                    if(mat==SKIN&&cr-cb<22)colour=live_portrait::tex(atlas,1122,1402,230+std::fmod(u,43.f),358+std::fmod(v,40.f));
+                    if(mat==LEATHER&&cr>104)colour=live_portrait::mix(colour,0xff35363bu,unsigned(256*sat((cr-104.f)/24.f)));
+                    float join=sat(a.seam+d.seam*i+e.seam*j);
+                    colour=live_portrait::mix(colour,mat==SKIN?0xffda9881u:0xff2c2e36u,unsigned(240*join));
+                    red=float((colour>>16)&255)*m; green=float((colour>>8)&255)*m;
+                    blue=float(colour&255)*m;
+                    if(mat==SKIN){
+                        // Warm the shadows, fall off toward the sides of the digits.
+                        red*=1.025f; green*=.954f; blue*=.958f;
+                    }
+                }else if(mat==JACKET||mat==CLOTH){
+                    uint32_t cloth=live_portrait::tex(coat,1254,1254,u,v);
+                    float light=m*(mat==JACKET?.029f:.044f);
+                    red=2+((cloth>>16)&255)*light;
+                    green=3+((cloth>>8)&255)*light;
+                    blue=(mat==JACKET?4.f:7.f)+(cloth&255)*light;
+                    s*=.54f;
+                }else{
+                    float grain=float((int(13*u)^int(17*v))&7)*.52f-1.8f;
+                    red=m*.88f+grain;green=m*.92f+grain;blue=m+grain;
+                }
+                if(hood){
+                    bool violet=x<W/2;
+                    red+=edge*(violet?.61f:.16f);
+                    green+=edge*(violet?.17f:.54f);
+                    blue+=edge;
+                }else{
+                    bool warm=x>=W/2;
+                    red+=edge*(warm?1.f:.33f);
+                    green+=edge*(warm?.64f:.82f);
+                    blue+=edge*(warm?.31f:.97f);
+                }
+                uint32_t lit=rgb(red+s,green+s,blue+s*1.035f);
+                if(gap<.011f&&(mat==SKIN||mat==LEATHER))
+                    lit=live_portrait::mix(lit,pixels[k],unsigned(158*(1-gap/.011f)));
+                pixels[k]=lit;
+            }
+        }
+    }
+    struct Strip {
+        Scene& scene;
+        Material material;
+        int row=0;
+        Vertex rings[2][sides+1];
+        Strip(Scene &scene, Material mat):scene(scene),material(mat){}
+        void point(int i, Vertex a){rings[row%2][i]=a;}
+        void finish(){
+            if(row){
+                auto *a=rings[1-row%2],*b=rings[row%2];
+                for(int k=0;k<sides;k++){
+                    scene.triangle(a[k],b[k],b[k+1],material);
+                    scene.triangle(a[k],b[k+1],a[k+1],material);
+                }
+            }
+            row++;
+        }
+    };
+    // Sparse screen-space contact shadows at depth discontinuities. Use a
+    // low-resolution occlusion mask to soften the shadow cast onto the coat.
+    // Premultiplied coverage filter, including transparent silhouettes.
+    static uint32_t blur(uint32_t a,uint32_t b,uint32_t c){
+        const uint32_t m=0x00ff00ffu;
+        uint32_t rb=(a&m)+2*(b&m)+(c&m)+0x00020002u;
+        uint32_t ga=((a>>8)&m)+2*((b>>8)&m)+((c>>8)&m)+0x00020002u;
+        return ((rb>>2)&m)|(((ga>>2)&m)<<8);
+    }
+    void finish(){
+        if(x1<x0)return;
+        int first=std::max(0,(y0-18)&~7);
+        int left=std::max(0,(x0-18)&~7),right=std::min(W,(x1+32)&~7);
+        const int stride=W/8;
+        float mask[(H/8+2)*(stride+2)]={};
+        for(int y=first;y<H;y+=8){
+            for(int x=left;x<right;x+=8){
+                int area=0;
+                for(int b=0;b<8;b+=2)for(int a=0;a<8;a+=2)
+                    area+=pixels[(y+b)*W+x+a]!=0;
+                mask[(1+y/8)*(stride+2)+1+x/8]=area*(1.f/16);
+            }
+        }
+        for(int y=first;y<H;y++){
+            float fy=(y%8)*.125f;
+            for(int x=left;x<right;x++){
+                int i=y*W+x;
+                if(!pixels[i]){
+                    int a=(y/8)*(stride+2)+x/8,b=a+stride+2;
+                    float f=(x%8)*.125f;
+                    float sh=lerp(lerp(mask[a],mask[a+1],f),lerp(mask[b],mask[b+1],f),fy);
+                    pixels[i]=uint32_t(sh*60)<<24;
+                }else if(x>5&&x<W-6&&y>6&&y<H-6){
+                    float z=depth[i]+.012f;
+                    int cover=(depth[i-4]>z)+(depth[i+4]>z)+(depth[i-5*W]>z)+(depth[i+5*W]>z);
+                    if(cover)pixels[i]=live_portrait::mix(pixels[i],0xff000000,cover*27);
+                }
+            }
+        }
+        for(int y=first;y<H;y++){
+            int i=y*W+left;
+            auto prev=pixels[i];
+            for(int x=left;x<right-1;x++,i++){
+                auto centre=pixels[i];
+                pixels[i]=blur(prev,centre,pixels[i+1]);
+                prev=centre;
+            }
+        }
+        // Keep the original scanline so the filter is symmetric in y.
+        uint32_t prev[W];
+        std::memcpy(prev,pixels+first*W,W*sizeof(uint32_t));
+        for(int y=first;y<H-1;y++){
+            auto *row=pixels+y*W;
+            for(int x=left;x<right;x++){
+                auto centre=row[x];
+                row[x]=blur(prev[x],centre,row[x+W]);
+                prev[x]=centre;
+            }
+        }
+    }
+};
+
+struct Hand {
+    Scene& scene;
+    const float* p;
+    float mirror,scale;
+    V wrist,X,Y,Z,fore;
+    Material mat;
+    // Signals: lift, projected x/y, depth, deviation, flexion, pronation,
+    // fan, four finger extensions, thumb extension, thumbs up and pointing.
+    Hand(Scene& s,const float* signals,float side):scene(s),p(signals),mirror(side),
+        scale(s.hood?.00173f:.00190f),mat(s.hood?LEATHER:SKIN){
+        float z=p[3],f=1-z/3.45f;
+        wrist={-p[1]*side*f,.48f+(p[2]-.48f)*f,z};
+        float c=std::cos(p[4]),r=std::sin(p[4]);
+        V right={side*c,-r,0},up={side*r,c,0},front={0,0,1};
+        X=right*std::cos(p[6])+front*std::sin(p[6]);
+        V normal=front*std::cos(p[6])-right*std::sin(p[6]);
+        Y=up*std::cos(p[5])+normal*std::sin(p[5]);
+        Z=normal*std::cos(p[5])-up*std::sin(p[5]);
+    }
+    V rotate(V v)const{return X*v.x+Y*v.y+Z*v.z;}
+    V world(V v)const{return wrist+rotate(v)*scale;}
+    void palm(bool back){
+        Scene::Strip strip(scene,mat);
+        // Heel, metacarpal arch and tapered webbing. Palm pads fade into
+        // the thumb saddle and individual knuckles at the distal crease.
+        static const float widths[]={30,29.5f,30,34,39,42,44,44,44,44,43,42,40,34,21,.1f};
+        static const float heights[]={-32,-14,0,10,21,33,45,55,66,76,83,89,93,97,101,103};
+        static const float thick[]={21,20,18,18,19,20,20,19,18,16,15,14,12,9,5,.2f};
+        for(int j=0;j<16;j++){
+            float y=heights[j],cx=-4.7f*sat(y/48)+8*sat((y-82)/21);
+            for(int i=0;i<=sides;i++){
+                float t=pi*(float(i)/sides-.5f);
+                float a=std::sin(t),b=std::cos(t)*(back?-1:1);
+                float x=cx+widths[j]*a;
+                float pad=bell((x-22)/30)*bell((y-38)/42);
+                float outer=bell((x+29)/24)*bell((y-49)/39);
+                float thickness=thick[j]+(back?0:7*pad+4*outer-3*bell((y-66)/25));
+                float z=b*thickness-2.2f*sat(y/28);
+                float slope=j==0?0:(thick[j-1]-thick[j])/(y-heights[j-1]);
+                V n=V{a*.58f+(back?0:.19f*(x-22)/23*pad),slope,b}.unit();
+                float u=back?859-x*2.47f:250+x*2.52f;
+                float v=552-y*2.72f+(scene.hood?701:0);
+                float shadow=1.f-(1-p[12])*.28f*pad-(1-p[9])*.28f*bell((y-66)/41);
+                V pos=world({x,y,z}),normal=rotate(n);
+                if(y<21){
+                    float blend=sat((21-y)/42);
+                    V axis=fore*(-1);
+                    V lateral=(X-axis*X.dot(axis)).unit();
+                    V dorsal=lateral.cross(axis)*mirror;
+                    if(dorsal.dot(Z)<0){lateral=lateral*(-1);dorsal=dorsal*(-1);}
+                    V root=wrist+(lateral*x+axis*y+dorsal*z)*scale;
+                    pos=along(pos,root,blend);
+                    normal=along(normal,(lateral*a+dorsal*b).unit(),blend).unit();
+                }
+                strip.point(i,scene.shade(pos,normal,u,v,back?1:shadow,mat,sq(sq(a))));
+            }
+            strip.finish();
+        }
+    }
+    struct Path {
+        V point[4];
+        float radius[4];
+        float u0,v0,u1,v1;
+        V at(float t)const{
+            // Short Hermite arcs round the joints, without shortening the
+            // distal phalanx or flattening a curled fingertip.
+            int i=std::min(2,int(t));
+            float f=t-i;
+            V a=point[i],b=point[i+1];
+            V left=i?(b-point[i-1])*.5f:b-a;
+            V right=i<2?(point[i+2]-a)*.5f:b-a;
+            return along(a,b,f*f*(3-2*f))+left*(f*sq(1-f))-right*(sq(f)*(1-f));
+        }
+    };
+    void digit(const Path &path,bool thumb,bool back,float flex){
+        Scene::Strip strip(scene,mat);
+        V tangent=(path.point[3]-path.point[2]).unit();
+        V side=thumb?V{-.68f,.74f,.0f}:V{1,0,0};
+        float previousRadius=0;
+        const float uvx=path.u1-path.u0,uvy=path.v1-path.v0;
+        float inv=1/std::sqrt(uvx*uvx+uvy*uvy);
+        float lengths[3],cumulative[4]={};
+        for(int j=0;j<3;j++){
+            V d=path.point[j+1]-path.point[j];
+            lengths[j]=std::sqrt(d.dot(d));
+            cumulative[j+1]=cumulative[j]+lengths[j];
+        }
+        for(int step=0;step<=25;step++){
+            float t=std::min(3.f,step/7.f);
+            int j=std::min(2,int(t));
+            float f=t-j;
+            V dir=(path.at(std::min(3.f,t+.11f))-path.at(std::max(0.f,t-.11f))).unit();
+            // Parallel transport avoids twisting the material around bent joints.
+            side=(side-dir*side.dot(dir)).unit();
+            V out=side.cross(dir).unit()*(thumb?-1.f:1.f);
+            float tip=std::max(0,step-21)*pi*.125f;
+            float cap=std::sin(tip)*path.radius[3];
+            V centre=path.at(t)+tangent*cap;
+            float r=lerp(path.radius[j],path.radius[j+1],f);
+            float joints=bell((t-1)/.24f)+bell((t-2)/.24f);
+            r*=1+.047f*joints+.034f*bell((t-2.72f)/.32f);
+            float dr=step?(previousRadius-r)*.15f:0.f;
+            previousRadius=r;
+            float along=(cumulative[j]+lengths[j]*f+cap)/(cumulative[3]+path.radius[3]);
+            for(int i=0;i<=sides;i++){
+                float angle=pi*(float(i)/sides-.5f);
+                float a=std::sin(angle),b=std::cos(angle)*(back?-1:1);
+                float h=std::cos(tip);
+                V radial=side*a+out*b;
+                float soft=1.f-.09f*joints*sat(b);
+                V pos=centre+(side*a+out*(b*soft))*(h*r);
+                V normal=(radial*h+dir*(std::sin(tip)+dr*h)).unit();
+                float width=(thumb?17.f:std::min(22.5f,2.27f*r))*a*h;
+                float u=lerp(path.u0,path.u1,along)-width*uvy*inv*(back?-1.f:1.f)*(thumb?-1.f:1.f);
+                float v=lerp(path.v0,path.v1,along)+width*uvx*inv*(back?-1.f:1.f)*(thumb?-1.f:1.f);
+                float ao=(.985f+.015f*sat(t*2))*(1-.085f*joints*(back?.3f:1.f));
+                if(!thumb && !back)ao*=1.f-.25f*flex*sat(t);
+                strip.point(i,scene.shade(world(pos),rotate(normal),u,v+(scene.hood?701:0),ao,mat,sq(a)));
+            }
+            strip.finish();
+        }
+    }
+    void fingers(){
+        // MCP origin, abduction, girth, bone lengths. Radial to ulnar.
+        static const float ray[4][7]={
+            {28.8f,91,.155f,10.9f,39,23,15},
+            {6.2f,94,.024f,11.35f,43,26,17},
+            {-16.2f,91,-.123f,10.75f,40,24,15},
+            {-36.4f,82,-.30f,9.35f,31,18,13}};
+        static const float maps[2][4][4]={
+            {{332,267,357,57},{260,259,267,16},{198,270,187,46},{140,297,91,128}},
+            {{774,267,744,55},{847,260,840,17},{913,271,919,51},{971,302,1011,134}}};
+        for(int k=0;k<4;k++){
+            const float *r=ray[k];
+            float open=p[8+k],curl=1-open;
+            Path path;
+            path.point[0]={r[0],r[1],-2.6f};
+            float spread=r[2]*p[7]*open+(.022f*k-.033f)*curl;
+            float bend=.026f+curl*(1.49f+.019f*k)+(k==0?p[14]*.37f:0);
+            for(int j=0;j<3;j++){
+                if(j==1)bend+=.036f+1.59f*sat(curl*1.09f);
+                if(j==2)bend+=.018f+1.12f*curl*curl;
+                V bone={std::sin(spread)*std::cos(bend),std::cos(spread)*std::cos(bend),std::sin(bend)};
+                path.point[j+1]=path.point[j]+bone*r[4+j];
+            }
+            for(int j=0;j<4;j++)path.radius[j]=r[3]*(1.f-.064f*j+(scene.hood?.036f:0));
+            for(int b=0;b<2;b++){
+                const float* q=maps[b][k];
+                path.u0=q[0];path.v0=q[1];path.u1=q[2];path.v1=q[3];
+                digit(path,false,b,curl);
+            }
+        }
+        float up=p[13],t=1-p[12];
+        Path thumb;
+        thumb.point[0]={16,22,3};
+        thumb.point[1]=along(along({43,44,7},{41,45,28},t),{48,39,8},up);
+        thumb.point[2]=along(along({62,67,8},{29,65,44},t),{77,49,8},up);
+        thumb.point[3]=along(along({79,84,8},{5,73,51},t),{101,62,6},up);
+        thumb.radius[0]=19; thumb.radius[1]=15;thumb.radius[2]=12.1f;thumb.radius[3]=10.8f;
+        for(int b=0;b<2;b++){
+            // Opposition turns the nail toward the viewer.
+            bool nail=t>.52f?!b:b;
+            thumb.u0=nail?738:381;thumb.v0=440;thumb.u1=nail?613:507;thumb.v1=309;
+            digit(thumb,true,b,t);
+        }
+    }
+    void forearm(){
+        // Solve the two-bone chain in the shoulder/wrist plane. The elbow
+        // pole is below and outside the chest, even when the palms meet.
+        V shoulder={-.348f*mirror,.306f+.029f*p[0],.012f};
+        V delta=wrist-shoulder;
+        float d=std::sqrt(delta.dot(delta));
+        V chord=delta.unit();
+        V pole={-.32f*mirror,-1.f,.23f};
+        V down=(pole-chord*pole.dot(chord)).unit();
+        float lower=.56f,upper=.635f;
+        float arm=(upper*upper-lower*lower+d*d)/(2*std::max(d,.001f));
+        V elbow=shoulder+chord*arm+down*std::sqrt(std::max(.001f,upper*upper-arm*arm));
+        V axis=(elbow-wrist).unit();
+        fore=axis;
+        V side=axis.cross({0,0,1}).unit();
+        V front=side.cross(axis);
+        // Blend wrist flexion into a small forearm socket, then shirt and coat.
+        for(int layer=1;layer<3;layer++){
+            Material kind=layer==2?(scene.hood?CLOTH:JACKET):scene.hood?CUFF:BAND;
+            Scene::Strip strip(scene,kind);
+            int steps=layer==2?44:7;
+            for(int j=0;j<=steps;j++){
+                float t=float(j)/steps;
+                float length=layer==2?.061f+t*.54f:.033f+t*.067f;
+                float r=layer==2?.085f+.041f*t:.069f+.012f*t;
+                if(layer<2 && scene.hood)r*=.937f;
+                if(j==0)r=layer==1?.019f:.066f;
+                for(int i=0;i<=sides;i++){
+                    float angle=2*pi*i/sides;
+                    float x=std::sin(angle),z=std::cos(angle);
+                    V radial=side*x+front*z;
+                    float fold=(t+.062f*x+.038f*z+.016f*std::sin(14*t))*22;
+                    float ridge=layer==2?.0028f*(std::sin(fold)+.46f*std::sin(2.3f*fold)):.001f*std::cos(angle*4);
+                    float bevel=j==1?.0022f:0.f;
+                    V n=(radial-axis*(layer==2?.42f*std::cos(fold):.025f)).unit();
+                    if(!j && layer)n=(radial-axis*.83f).unit();
+                    V pos=wrist+axis*length+radial*(r+ridge+bevel);
+                    float ao=(j==0?.16f:1.f)*(layer==2?.86f+.14f*std::sin(fold):1.f);
+                    float u=(scene.hood?941.f:313.f)+299*x*mirror;
+                    float v=9.f+t*1239.f;
+                    strip.point(i,scene.shade(pos,n,u,v,ao,kind));
+                }
+                strip.finish();
+            }
+        }
+    }
+    void render(){
+        forearm();
+        palm(false);palm(true);
+        fingers();
+    }
+};
+}
+
+EXPORT int zero_live_arms(uint32_t* dst,float* depth,int width,int height,
+                          const uint32_t* tex,int texW,int texH,const uint32_t* coat,int coatW,int coatH,
+                          int hood,const float* pose,int n){
+    using namespace live_hands;
+    if(!dst||!depth||!tex||!pose||n!=30||width!=W||height!=H||texW!=1122||texH!=1402
+       || !coat||coatW!=1254||coatH!=1254)return 0;
+    for(int i=0;i<n;i++){
+        if(!std::isfinite(pose[i])||std::fabs(pose[i])>3.2f)return 0;
+        int k=i%15;
+        if((k==0||k>=8)&&(pose[i]<0||pose[i]>1))return 0;
+        if(k==3&&(pose[i]<.1f||pose[i]>.94f))return 0;
+    }
+    std::memset(dst,0,sizeof(uint32_t)*W*H);
+    std::fill(depth,depth+W*H,-2.f);
+    Scene renderer{dst,depth,tex,coat,hood!=0,W,0,H};
+    if(pose[0]>.001f)Hand(renderer,pose,1.f).render();
+    if(pose[15]>.001f)Hand(renderer,pose+15,-1.f).render();
+    renderer.finish();
+    return 1;
+}

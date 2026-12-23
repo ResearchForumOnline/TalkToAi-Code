@@ -24,7 +24,7 @@ from person_video import local_performance
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from zero_avatar import ASSETS, CLIPS, ZeroAvatar
+from zero_avatar import ASSETS, STATES, ZeroAvatar
 
 
 class ZeroAvatarTests(unittest.TestCase):
@@ -42,13 +42,13 @@ class ZeroAvatarTests(unittest.TestCase):
     def test_assets_decode_and_visible_frames_change(self):
         avatar = self.widget()
         portrait = avatar.portrait
-        for state in CLIPS:
+        for state in STATES:
             avatar.display(state, state)
-            self.assertFalse(portrait.sheet.isNull(), state)
+            self.assertTrue(portrait.ready, state)
         avatar.display('working', 'Waiting for the model')
         start = portrait.grab().toImage()
         QTest.qWait(220)
-        self.assertGreater(portrait.frame, 0)
+        self.assertTrue(portrait.timer.isActive())
         self.assertNotEqual(start, portrait.grab().toImage())
         avatar.hide()
         self.assertFalse(portrait.timer.isActive())
@@ -57,7 +57,7 @@ class ZeroAvatarTests(unittest.TestCase):
         avatar = self.widget()
         avatar.begin('conversation')
         self.assertEqual(avatar.state, 'waking')
-        avatar.next_clip()
+        avatar.next_state()
         self.assertEqual(avatar.state, 'connecting')
         avatar.event_received('route', {})
         avatar.event_received('delta', 'First streamed token')
@@ -74,7 +74,7 @@ class ZeroAvatarTests(unittest.TestCase):
         self.assertIn('1m 05s', avatar.status.text())
         avatar.finish('Task complete')
         self.assertEqual(avatar.state, 'complete')
-        avatar.next_clip()
+        avatar.next_state()
         self.assertEqual(avatar.state, 'idle')
         avatar.begin('model')
         avatar.event_received('error', 'A provider error')
@@ -226,7 +226,7 @@ class LivePersonTests(unittest.TestCase):
                     self.assertEqual(page.stage.hand_steps,(Hands(2),))
                     page.stage.hand_started=time.monotonic()-1
                     left=page.stage.grab().toImage()
-                    self.assertFalse(page.stage.gestures.image.isNull())
+                    self.assertFalse(page.stage.gestures.layer.isNull())
                     hear('Now the other hand')
                     self.assertEqual(page.stage.hand_steps,(Hands(None,2),))
                     page.stage.hand_started=time.monotonic()-1
@@ -474,7 +474,7 @@ class LivePersonTests(unittest.TestCase):
             self.assertIn('Qwen <v2> · First text in 1.5s',page.transcript.toPlainText())
             page._video_menu()
             next(a for a in page.video_menu.actions() if a.text().startswith('Low power')).trigger()
-            self.assertTrue(page.stage.deck.low_power)
+            self.assertTrue(page.stage.low_power)
             restored=PersonPage(directory,motion=False)
             self.addCleanup(restored.close)
             self.assertEqual(restored.stage.timer.interval(),67)
@@ -601,76 +601,26 @@ class LivePersonTests(unittest.TestCase):
                 emma.touch()
                 self.assertIn(voice_backend(root, True)[0], ('sapi', 'system'))
 
-    def test_real_videos_decode_and_gestures_play_in_order(self):
+    def test_continuous_gestures_in_order(self):
         from person_stage import PersonStage
-        from person_video import actions_for, LIBRARY
-        import json, time
-        stage = PersonStage(tempfile.gettempdir(),motion=False)
-        stage.set_live(False)  # Explicitly exercise the fallback video deck.
+        stage=PersonStage(None)
         self.addCleanup(stage.close)
-        for key in ('idle','wave','one','dance','happy','sad','angry','mardy','thinking','clarify','speaking','hello','goodbye','nod'):
-            self.assertTrue(stage.deck.available(key),key)
-            meta=json.loads((LIBRARY/(key+'.json')).read_text())
-            self.assertEqual(len(meta['frames']),250,key)
-            self.assertEqual(len(meta['keys']),8,key)
-            self.assertGreater(sum(m is not None for m in meta['frames']),220,key)
-            self.assertFalse(stage._bank(key)[0][1].isNull(),key)
-        self.assertEqual(actions_for('Could you wave then hold up one finger and dance?'),['wave','one','dance'])
-        self.assertEqual(actions_for('Goodbye, Zero!'),['goodbye'])
-        self.assertEqual(actions_for('What does dance mean?'),[])
         stage.show()
         self.app.processEvents()
-        self.assertFalse(stage.timer.isActive())
-        stage.set_motion(True)
-        self.assertTrue(stage.timer.isActive())
-        def wait_for(predicate,timeout=8):
-            deadline=time.monotonic()+timeout
-            while not predicate() and time.monotonic()<deadline:
-                QTest.qWait(20)
-            self.assertTrue(predicate())
-        wait_for(lambda: stage.deck.idle.msec>140)
-        initial=stage.deck.idle.image
-        self.assertEqual((initial.width(),initial.height()),(1056,792))
-        QTest.qWait(280)
-        self.assertNotEqual(initial,stage.deck.idle.image)
-        self.assertEqual(stage.perform(['wave','one']),['wave','one'])
-        player = stage.deck.performance.player
-        wait_for(lambda: stage.deck.current.key=='wave' and stage.deck.performance.fresh
-                 and player.isSeekable() and player.duration() > 0)
-        # Verify the whole gesture, including the actual end-of-media
-        # event. Seeking to the last few frames can race decoder startup.
-        wait_for(lambda: stage.deck.current.key=='one',timeout=15)
-        wait_for(lambda: stage.deck.performance.fresh and stage.deck.performance.msec<4000)
-        self.assertFalse(stage.deck.current.image.isNull())
-        changes = []
-        stage.deck.changed.connect(lambda: changes.append(stage.deck.current is stage.deck.idle))
-        for key in ('sad', 'sad', 'happy', 'dance'):
-            frame = stage.deck.current.image
-            self.assertEqual(stage.perform([key]), [key])
-            self.assertIs(stage.deck.current, stage.deck.performance)
-            if not stage.deck.current.fresh:
-                self.assertEqual(stage.deck.current.image, frame)
-                self.assertIsNone(stage.deck.face_matrix())
-            wait_for(lambda: stage.deck.performance.fresh and stage.deck.performance.msec > 80)
-        self.assertTrue(changes)
-        self.assertNotIn(True, changes)
+        stage.perform(['wave','one','dance'])
+        stage.performance.start=time.monotonic()-1.
+        stage.grab()
+        self.assertEqual(stage.performance.key,'wave')
+        self.assertEqual(stage.arms[0],1.)
+        stage.performance.start=time.monotonic()-4.1
+        stage.grab()
+        self.assertEqual(stage.performance.key,'one')
+        self.assertEqual(stage.arms[8:13],(1.,0.,0.,0.,0.))
+        stage.performance.start=time.monotonic()-4.3
+        stage.grab()
+        self.assertEqual(stage.performance.key,'dance')
         stage.interrupt()
-        self.assertIs(stage.deck.current, stage.deck.idle)
-        stage.status('speaking','Speaking')
-        self.assertFalse(stage.deck.performance.key)
-        from person_audio import SpeechTrack
-        stage.playback(SpeechTrack((('wide', .6),) * 20, .04))
-        self.assertTrue(stage.film.path)
-        self.assertEqual(stage.film.picture(time.monotonic()).width(),1056)
-        stage.set_low_power(True)
-        self.assertEqual(stage.film.picture(time.monotonic()).width(),960)
-        self.assertFalse(stage.deck.portrait)
-        stage.set_low_power(False)
-        self.assertTrue(stage.deck.portrait)
-        self.assertFalse(stage.deck.performance.key)
-        stage.status('waiting_audio','Preparing speech…')
-        stage.playback(None)
-        self.assertIs(stage.deck.current,stage.deck.idle)
+        self.assertFalse(stage.priority)
         stage.hide()
         self.assertFalse(stage.timer.isActive())
 
@@ -1029,15 +979,15 @@ class PerformanceTests(unittest.TestCase):
                 page.show()
                 self.app.processEvents()
                 page.submit('Wave then hold up one finger and dance')
-                self.assertEqual(page.stage.deck.performance.key,'wave')
-                self.assertEqual(list(page.stage.deck.upcoming),['one','dance'])
+                self.assertEqual(page.stage.performance.key,'wave')
+                self.assertEqual(list(page.stage.performance.queue),['one','dance'])
                 page.submit('Stop Zero')
                 self.assertFalse(page.stage.priority)
-                self.assertFalse(page.stage.deck.upcoming)
+                self.assertFalse(page.stage.performance.queue)
                 page.submit('Show 2 fingers on your right hand and 4 on your left')
                 page.stage.hand_started=time.monotonic()-1
                 page.stage.grab()
-                self.assertFalse(page.stage.gestures.image.isNull())
+                self.assertFalse(page.stage.gestures.layer.isNull())
                 page.submit('Hands down')
                 self.assertFalse(page.stage.hand_steps)
                 page.stage.status('listening','Listening')
@@ -1181,12 +1131,11 @@ class HandInteractionTests(unittest.TestCase):
                 page.submit('Stop Zero')
                 self.assertFalse(stage.hand_steps)
             stage.set_procedural(False)
-            with patch('gesture_performance.render',side_effect=OSError('unavailable')):
-                stage.gestures.last=None
+            with patch.object(stage.gestures,'draw',return_value=False) as missing:
                 page.submit('Hold up 2 fingers on each hand')
                 stage.hand_started=time.monotonic()-1
                 stage.grab()
-                self.assertIsNone(stage.gestures.image)
+                missing.assert_called_once()
                 self.assertEqual(stage.presented_hand,Hands(2,2))
             model.assert_not_called()
 
@@ -1222,14 +1171,14 @@ class HandInteractionTests(unittest.TestCase):
             self.assertEqual(page.history[-1]['content'],'Rain is falling.')
 
     def test_frozen_app_hand_acceptance(self):
-        from release_checks import _check_hand_video
-        self.assertTrue(_check_hand_video())
+        from release_checks import _check_live_hands
+        self.assertTrue(_check_live_hands())
 
     def test_delayed_paints_never_skip_the_requested_number(self):
         page=self.page()
         stage=page.stage
         page.submit('Count to five on your fingers')
-        with patch.object(stage,'_paint_video',wraps=stage._paint_video) as background:
+        with patch('gesture_performance.render') as background:
             for n in range(1,6):
                 # Simulate a busy UI thread waking after several intervals.
                 stage.hand_started-=10
@@ -1274,7 +1223,7 @@ class HandInteractionTests(unittest.TestCase):
             page.submit('Now four')
             self.assertEqual(stage.hand_steps,(Hands(expected.right,expected.left),))
 
-    def test_interruption_does_not_let_a_stale_reply_reclaim_the_hands(self):
+    def test_gesture_keeps_current_speech_and_stop_invalidates_stale_reply(self):
         page=self.page()
         with patch.object(page.voice,'listen'),patch('ai_person.reply') as model:
             page.voice.active=True
@@ -1282,8 +1231,11 @@ class HandInteractionTests(unittest.TestCase):
             page.voice.begin_reply()
             old=page.serial
             page.submit('Two fingers on one hand and three on the other hand')
-            page._event(old,'delta','[one] Earlier response')
             self.assertEqual(page.stage.hand_steps,(Hands(3,2),))
+            self.assertTrue(page.voice.responding)
+            page.submit('Stop Zero')
+            page._event(old,'delta','[one] Earlier response')
+            self.assertFalse(page.stage.hand_steps)
             self.assertFalse(page.voice.responding)
             self.assertNotIn('Earlier response',page.part)
             page.submit('Hands down')

@@ -84,8 +84,8 @@ class LiveStage(unittest.TestCase):
         for hood in (False,True):
             stage.set_faceless(hood)
             self.assertTrue(stage.live_mode)
-            self.assertFalse(stage.deck.idle.player.isPlaying())
-            with patch.object(stage.film,'picture') as clip, patch.object(stage.performance,'sample') as film:
+            self.assertFalse(hasattr(stage,'deck'))
+            with patch('recorded_speech.RecordedSpeech.picture') as clip, patch('zero_motion.frame') as film:
                 stage.status('listening','Listening')
                 stage.listen_cue()
                 stage.input_level(.05)
@@ -94,7 +94,7 @@ class LiveStage(unittest.TestCase):
                 stage.status('speaking','Speaking')
                 stage.playback(track)
                 stage.grab()
-                self.assertFalse(stage.film.path)
+                self.assertFalse(hasattr(stage.film,'path'))
                 self.assertFalse(stage.rigs[hood].motion.active)
                 clip.assert_not_called()
                 film.assert_not_called()
@@ -133,10 +133,7 @@ class LiveStage(unittest.TestCase):
         stage.set_motion(False)
         self.assertFalse(stage.timer.isActive())
         stage.set_motion(True)
-        stage.set_close_camera(False)
-        self.assertFalse(stage.live_mode)
-        stage.set_close_camera(True)
         self.assertTrue(stage.live_mode)
-        self.assertFalse(stage.deck.idle.player.isPlaying())
-        stage.deck.custom['idle']='custom'
-        self.assertFalse(stage.live_mode)
+        stage.set_responsive(False)
+        self.assertTrue(stage.live_mode)
+        self.assertFalse(stage.responsive)

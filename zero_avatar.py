@@ -10,18 +10,7 @@ from activity_bar import describe_tool
 
 
 ASSETS = Path(__file__).resolve().parent / 'assets' / 'zero-avatar'
-TILE = 180
-COLUMNS = 12
-CLIPS = {
-    'idle': ('idle', 128, True),
-    'waking': ('waking', 32, False),
-    'connecting': ('idle', 128, True),
-    'working': ('working', 128, True),
-    'typing': ('typing', 128, True),
-    'waiting': ('idle', 128, True),
-    'making': ('making', 128, True),
-    'complete': ('complete', 80, False),
-}
+STATES = ('idle','waking','connecting','working','typing','waiting','making','complete')
 BUILD_TOOLS = {
     'write_file', 'write_file_checked', 'edit_file', 'apply_patch', 'build_native',
     'blender_scene', 'create_project', 'generate_image', 'generate_video',
@@ -29,7 +18,7 @@ BUILD_TOOLS = {
 
 
 class AvatarPortrait(QWidget):
-    """Play a small sheet of image frames without a system media codec."""
+    """Use the same gaze and breathing controller as the call window."""
 
     ended = Signal()
 
@@ -40,57 +29,33 @@ class AvatarPortrait(QWidget):
         self.assets = assets
         self.still = QImage(str(assets / 'still.jpg'))
         self.faceless = False
-        self.rig = None
-        self.sheet = QImage()
-        self.clip = ''
-        self.frame = 0
-        self.count = 0
-        self.loop = False
+        self.rigs = {}
+        self.ready = (assets / 'facial-materials' / '1.jpg').is_file()
+        self.state = ''
+        self.started = 0.
         self.motion = True
-        self.finished = False
-        self.timer = QTimer(self, interval=63)
+        self.timer = QTimer(self, interval=67)
         self.timer.timeout.connect(self.advance)
 
     def set_faceless(self, enabled):
         self.faceless = bool(enabled)
-        if self.faceless and self.rig is None:
-            from live_portrait import Portrait
-            self.rig = Portrait(None,True)
-        self.update()
-
-    def play(self, state):
-        name, count, loop = CLIPS[state]
-        if name == self.clip and not self.finished:
-            return
-        self.clip = name
-        self.count = count
-        self.loop = loop
-        self.frame = 0
-        self.finished = False
-        self.sheet = QImage()
-        if self.motion:
-            self.load_sheet()
         self.sync_playback()
         self.update()
 
-    def load_sheet(self):
-        sheet = QImage(str(self.assets / (self.clip + '.jpg')))
-        expected_height = ((self.count + COLUMNS - 1) // COLUMNS) * TILE
-        if sheet.width() == COLUMNS * TILE and sheet.height() == expected_height:
-            self.sheet = sheet
+    def play(self, state):
+        if state != self.state:
+            self.state = state
+            self.started = time.monotonic()
+        self.sync_playback()
+        self.update()
 
     def set_motion(self, enabled):
         self.motion = enabled
-        if enabled and self.clip and self.sheet.isNull():
-            self.load_sheet()
-        elif not enabled:
-            self.sheet = QImage()
         self.sync_playback()
         self.update()
 
     def sync_playback(self):
-        if (self.motion and self.isVisible() and not self.window().isMinimized()
-                and not self.sheet.isNull() and not self.finished):
+        if self.ready and self.motion and self.isVisible() and not self.window().isMinimized():
             if not self.timer.isActive():
                 self.timer.start()
         else:
@@ -108,15 +73,9 @@ class AvatarPortrait(QWidget):
         if self.window().isMinimized():
             self.timer.stop()
             return
-        self.frame += 1
-        if self.frame == self.count:
-            if self.loop:
-                self.frame = 0
-            else:
-                self.finished = True
-                self.timer.stop()
-                self.ended.emit()
-                return
+        duration = {'waking':1.1,'complete':2.2}.get(self.state)
+        if duration and time.monotonic()-self.started > duration:
+            self.ended.emit()
         self.update()
 
     def paintEvent(self, event):
@@ -127,27 +86,31 @@ class AvatarPortrait(QWidget):
         shape.addRoundedRect(bounds, 10, 10)
         painter.setClipPath(shape)
         painter.fillRect(bounds, QColor('#080911'))
-        target = QRectF(9, 0, 132, 132)
+        from live_portrait import Portrait, LiveSpeech
+        from math import sin,pi
+        now = time.monotonic()
+        elapsed = now-self.started if self.motion else 0.
+        picture = QImage()
+        if self.ready:
+            if self.faceless not in self.rigs:
+                self.rigs[self.faceless] = Portrait(None if self.faceless else LiveSpeech(),self.faceless)
+            rig = self.rigs[self.faceless]
+            phase = 'thinking' if self.state in ('working','making','typing') else 'ready'
+            pose = list(rig.motion.sample(now,phase)) if self.motion else [0.]*14
+            if self.state in ('waking','complete') and elapsed<1.:
+                pose[1] -= .094*sin(pi*elapsed)**2
+                pose[13] += .5*sin(pi*elapsed)**2
+            picture = rig.render(pose,now)
         if self.faceless:
-            from faceless_portrait import camera
-            from zero_motion import frame
-            take=None
-            if self.motion and self.loop and self.rig and self.rig.available:
-                phase = 'thinking' if self.clip in ('working','making','typing') else 'ready'
-                now = time.monotonic()
-                take = self.rig.render(self.rig.motion.sample(now,phase),now),0.,0.
-            elif self.motion:
-                shot={'working':'think','making':'listen','typing':'listen',
-                      'complete':'thumbs','waking':'nod'}.get(self.clip)
-                progress=1.-abs(2.*self.frame/max(1,self.count-1)-1.)
-                image=frame(shot,progress) if shot else frame('speak',(self.frame%43)/42.)
-                take=(image,0.,0.)
-            camera(painter, bounds, (), 0, self.frame/16., 0., self.motion, True, take)
-        elif self.sheet.isNull():
-            painter.drawImage(target, self.still)
+            from faceless_portrait import camera,artwork
+            camera(painter,bounds,artwork() if picture.isNull() else picture,elapsed,0.,self.motion,True)
+        elif not picture.isNull():
+            w = bounds.height()*picture.width()/picture.height()
+            painter.drawImage(QRectF((bounds.width()-w)/2,0,w,bounds.height()),picture)
         else:
-            source = QRectF((self.frame % COLUMNS) * TILE, (self.frame // COLUMNS) * TILE, TILE, TILE)
-            painter.drawImage(target, self.sheet, source)
+            painter.drawImage(QRectF(9,0,132,132),self.still)
+            if self.ready and self.motion:
+                painter.fillRect(bounds,QColor(112,142,255,int(9+8*sin(elapsed*3))))
         shade = QLinearGradient(0, 0, self.width(), 0)
         shade.setColorAt(0, QColor('#080911'))
         shade.setColorAt(.16, QColor(8, 9, 17, 0))
@@ -175,7 +138,7 @@ class ZeroAvatar(QFrame):
         row.setContentsMargins(6, 5, 15, 5)
         row.setSpacing(18)
         self.portrait = AvatarPortrait(assets, self)
-        self.portrait.ended.connect(self.next_clip)
+        self.portrait.ended.connect(self.next_state)
         row.addWidget(self.portrait)
         copy = QVBoxLayout()
         copy.setContentsMargins(0, 6, 0, 6)
@@ -209,7 +172,7 @@ class ZeroAvatar(QFrame):
         self.portrait.set_motion(enabled)
         self.motion_button.setText('Pause motion' if enabled else 'Enable motion')
         if not enabled and self.state in ('waking', 'complete'):
-            self.next_clip()
+            self.next_state()
 
     def toggle_motion(self):
         enabled = not self.portrait.motion
@@ -220,10 +183,10 @@ class ZeroAvatar(QFrame):
         self.state, self.label = state, label
         self.status.setText(label)
         self.portrait.play(state)
-        if state in ('waking', 'complete') and (not self.portrait.motion or self.portrait.sheet.isNull()):
-            self.next_clip()
+        if state in ('waking', 'complete') and (not self.portrait.motion or not self.portrait.ready):
+            self.next_state()
 
-    def next_clip(self):
+    def next_state(self):
         if self.state == 'waking':
             self.display(self.after_wake, self.label)
         elif self.state == 'complete':

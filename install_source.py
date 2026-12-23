@@ -16,12 +16,21 @@ for source in ROOT.glob('*.py'):
     shutil.copy2(source,target/source.name)
 shutil.copy2(ROOT/'requirements-runtime.txt',target/'requirements-runtime.txt')
 shutil.copy2(ROOT / 'assets/store/talktoai-code-icon-master.png', target / 'app-icon.png')
-avatar_source = ROOT / 'assets' / 'zero-avatar'
-if avatar_source.is_dir():
-    shutil.copytree(avatar_source, target / 'assets' / 'zero-avatar', dirs_exist_ok=True)
-video_source = ROOT / 'assets' / 'zero-video'
-if video_source.is_dir():
-    shutil.copytree(video_source, target / 'assets' / 'zero-video', dirs_exist_ok=True)
+for folder,names in {
+    'zero-avatar':('agent.json','agent-zero.png','hand-materials.png','sleeve-materials.png','still.jpg','speech-camera.json'),
+    'zero-video':('call-portraits.png','eye-cues.json'),
+}.items():
+    dst=target/'assets'/folder
+    dst.mkdir(parents=True,exist_ok=True)
+    for name in names:
+        shutil.copy2(ROOT/'assets'/folder/name,dst/name)
+textures=Path('assets/zero-avatar/facial-materials')
+shutil.copytree(ROOT/textures,target/textures,dirs_exist_ok=True)
+suffix='.dll' if sys.platform=='win32' else '.dylib' if sys.platform=='darwin' else '.so'
+library=Path('native')/('person_signal'+suffix)
+if (ROOT/library).is_file():
+    (target/library).parent.mkdir(exist_ok=True)
+    shutil.copy2(ROOT/library,target/library)
 for worker in ('person-video-worker.py', 'media-voice-worker.py'):
     source = ROOT / 'scripts' / worker
     if source.is_file():

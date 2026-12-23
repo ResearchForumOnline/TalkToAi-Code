@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFrame, QHBox
                                QPushButton, QSplitter, QTextBrowser, QVBoxLayout, QWidget, QFileDialog, QInputDialog, QMenu, QToolButton)
 from PySide6.QtWidgets import QListWidget, QListWidgetItem
 from live_voice import LiveVoice
-import zero_motion
+import live_gestures
 import task_checklist
 import connection_requests
 from call_agents import AGENTS, agent_key, requested_agent
@@ -26,7 +26,7 @@ from model_library import DEFAULT_LOCAL_LARGE_MODEL
 from quantum_math import quantum_reply
 from evidence_graph import evidence_reply
 from person_stage import MOODS, PersonStage
-from person_video import GESTURES, actions_for, import_clip, imported
+from person_video import GESTURES, actions_for
 from session_store import atomic_write
 from voice_call_bar import CallBar
 from zero_character import (CALL_MODELS, IDENTITY, NAMES, ORIGINAL, PERSON_MODEL, ZERO, ZERO_MODEL,
@@ -153,10 +153,10 @@ class Direction:
         if not final and (not value or (value.startswith('[') and ']' not in value and len(value)<23)):
             return None, ''
         self.complete = True
-        match = re.match(r'^\[(?:(?:look|looks|looking|act|feel)\s+)?([a-z]+)\]\s*', value, re.I)
+        match = re.match(r'^\[(?:(?:look|looks|looking|act|feel)\s+)?([a-z_]+)\]\s*', value, re.I)
         if match:
             cue = match[1].lower()
-            if cue in MOODS or cue in GESTURES or cue in zero_motion.LABELS:
+            if cue in MOODS or cue in GESTURES or cue in live_gestures.LABELS:
                 return cue, value[match.end():]
         return None, self.buffer
 
@@ -249,7 +249,7 @@ _TOOL_DEMO = re.compile(
 
 
 def _words(text):
-    text = re.sub(r'^\s*\[(' + '|'.join((*MOODS, *GESTURES, *zero_motion.LABELS)) + r')\]\s*', '', text, flags=re.I)
+    text = re.sub(r'^\s*\[(' + '|'.join((*MOODS, *GESTURES, *live_gestures.LABELS)) + r')\]\s*', '', text, flags=re.I)
     return ' '.join(re.findall(r'\w+', text.casefold()))
 
 
@@ -527,7 +527,6 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
 class _Events(QObject):
     event = Signal(int, str, object)
     warmed = Signal(object,object)
-    imported = Signal(str, str)
 
 
 class PersonPage(QWidget):
@@ -589,7 +588,6 @@ class PersonPage(QWidget):
         self.events = _Events(self)
         self.events.event.connect(self._event, Qt.QueuedConnection)
         self.events.warmed.connect(self._warmed, Qt.QueuedConnection)
-        self.events.imported.connect(self._clip_imported, Qt.QueuedConnection)
         self.flush = QTimer(self)
         self.flush.setSingleShot(True)
         self.flush.setInterval(65)
@@ -614,7 +612,7 @@ class PersonPage(QWidget):
             button.setCheckable(True)
             button.setAccessibleName('Call character · '+label)
             button.setToolTip('Faceless hood, black leather gloves and Agent Zero' if key == ZERO
-                              else 'Original AI Person with filmed and 3D expressions')
+                              else 'Original AI Person with live expressions and articulated hands')
             photo = artwork().copy(470,0,732,680) if key == ZERO else portrait('zero')
             button.setIcon(QIcon(QPixmap.fromImage(photo)))
             button.setIconSize(QSize(36,32))
@@ -716,7 +714,7 @@ class PersonPage(QWidget):
         self.videos.setText('Video options')
         self.videos.setPopupMode(QToolButton.InstantPopup)
         self.video_menu=QMenu(self.videos)
-        self.speech_menu=QMenu('Lip sync · filmed speech',self.videos)
+        self.speech_menu=QMenu('Lip sync · live speech',self.videos)
         self.video_menu.aboutToShow.connect(self._video_menu)
         self.videos.setMenu(self.video_menu)
         controls.addWidget(self.videos)
@@ -824,11 +822,7 @@ class PersonPage(QWidget):
         self.voice.utterance.connect(self.submit)
         self.voice.playback.connect(self.stage.playback)
         self.voice.output.started.connect(self._voice_ready)
-        self.voice.word.connect(self.stage.word)
-        self.voice.output.prepared.connect(self.stage.prepare)
-        self.voice.output.ready_for_playback = self.stage.neural.ready_for_audio
         self.stage.warning.connect(self.warn)
-        self.stage.engineStatus.connect(self.controls.status.setToolTip)
         self.voice.interruptRequested.connect(self.cancel_reply)
         self.voice.warning.connect(self.warn)
         self._restore_character()
@@ -864,7 +858,7 @@ class PersonPage(QWidget):
             self.stage.set_faceless(faceless)
             self.expression_label.setVisible(not faceless)
             self.mood.setVisible(not faceless)
-            self.videos.setToolTip('Ultra motion, gestures and lighting' if faceless else 'Camera and performance settings')
+            self.videos.setToolTip('Ultra motion, gestures and lighting' if faceless else 'Live gestures and speech settings')
             self.mood.setCurrentIndex(0)
             self.effects.setToolTip('Voice-responsive rim lighting' if faceless else 'Match the selected tone with video effects.')
             for key, button in self.agent_buttons.items():
@@ -880,7 +874,7 @@ class PersonPage(QWidget):
             self.transcript.setPlaceholderText('Your conversation with '+self.speaker+' appears here.')
             self.file = self._conversation_file()
             self.load()
-            self.wave_button.setVisible(faceless or self.stage.filmed)
+            self.wave_button.show()
             self._pace()
         finally:
             self._restoring = False
@@ -1096,82 +1090,48 @@ class PersonPage(QWidget):
         else:
             self.stage.set_procedural(False)
             self.wave_button.show()
-            self.stage.set_original_speech(True)
-            self.stage.set_close_camera(True)
         self.stage.set_responsive(True)
-        self.stage.set_live(True)
         self.stage.set_low_power(False)
         self.save()
 
-    def _live_option(self):
-        option = self.video_menu.addAction('Live motion · follow the conversation')
-        option.setCheckable(True)
-        option.setEnabled(self.stage.rigs[self.stage.faceless].available)
-        option.setChecked(self.stage.live_motion and option.isEnabled())
-        option.toggled.connect(self.stage.set_live)
-        option.toggled.connect(self.save)
-
     def _video_menu(self):
         self.video_menu.clear()
-        if self.stage.faceless:
-            ultra = self.video_menu.addAction('Ultra motion · 30 fps', self._ultra_motion)
-            ultra.setCheckable(True)
-            ultra.setChecked(self.stage.live_mode and self.stage.effects and self.stage.responsive
-                             and not self.stage.low_power)
-            self._live_option()
-            self.video_menu.addSeparator()
-            reactions = self.video_menu.addAction('React to speech and listening')
-            reactions.setCheckable(True)
-            reactions.setChecked(self.stage.responsive)
-            reactions.toggled.connect(self.stage.set_responsive)
-            reactions.toggled.connect(self.save)
-            light = self.video_menu.addAction('Voice-responsive lighting')
-            light.setCheckable(True)
-            light.setChecked(self.effects.isChecked())
-            light.toggled.connect(self.effects.setChecked)
-            economy = self.video_menu.addAction('Low power · 15 fps')
-            economy.setCheckable(True)
-            economy.setChecked(self.stage.low_power)
-            economy.toggled.connect(self.stage.set_low_power)
-            economy.toggled.connect(self.save)
-            self.video_menu.addSeparator()
-            for key, title in zero_motion.LABELS.items():
-                action = self.video_menu.addAction(title, partial(self.submit, title))
-                action.setEnabled(zero_motion.available(key))
-            self.video_menu.addAction('Count to ten', lambda:self.submit('Count to ten on your fingers'))
-            return
-        procedural = self.video_menu.addAction('Use 3D avatar')
-        procedural.setCheckable(True)
-        procedural.setChecked(self.stage.procedural)
-        procedural.toggled.connect(self.stage.set_procedural)
-        procedural.toggled.connect(self.wave_button.setHidden)
-        procedural.toggled.connect(self.save)
-        ultra = self.video_menu.addAction('Ultra motion · HD video and timed speech', self._ultra_motion)
+        if not self.stage.faceless:
+            procedural=self.video_menu.addAction('Use 3D avatar')
+            procedural.setCheckable(True)
+            procedural.setChecked(self.stage.procedural)
+            procedural.toggled.connect(self.stage.set_procedural)
+            procedural.toggled.connect(self.save)
+        ultra=self.video_menu.addAction('Ultra motion · live hands and voice',self._ultra_motion)
         ultra.setCheckable(True)
-        ultra.setChecked(self.stage.live_mode and self.stage.filmed and self.stage.original_speech
-                         and self.stage.close_camera and self.stage.responsive and not self.stage.low_power)
-        self._live_option()
-        gestures = self.video_menu.addMenu('Gestures')
-        gestures.setEnabled(self.stage.filmed)
-        for title in ('Wave','Nod','Thumbs up','Shrug','Dance'):
-            gestures.addAction(title, partial(self.submit, title))
-        self.video_menu.addSeparator()
-        camera=self.video_menu.addAction('Portrait camera · closer HD framing')
-        camera.setCheckable(True)
-        camera.setChecked(self.stage.close_camera)
-        camera.setToolTip('Uses the original close-up performances. Low power and GPU lip sync use wide video.')
-        camera.toggled.connect(self.stage.set_close_camera)
-        camera.toggled.connect(self.save)
-        responsive=self.video_menu.addAction('Responsive portrait · listening reactions and speech detail')
+        ultra.setChecked(self.stage.motion and self.stage.responsive and not self.stage.low_power
+                         and (self.stage.faceless or not self.stage.procedural))
+        responsive=self.video_menu.addAction('React to speech and listening')
         responsive.setCheckable(True)
         responsive.setChecked(self.stage.responsive)
         responsive.toggled.connect(self.stage.set_responsive)
         responsive.toggled.connect(self.save)
+        if self.stage.faceless:
+            light=self.video_menu.addAction('Voice-responsive lighting')
+            light.setCheckable(True)
+            light.setChecked(self.effects.isChecked())
+            light.toggled.connect(self.effects.setChecked)
+        economy=self.video_menu.addAction('Low power · 15 fps')
+        economy.setCheckable(True)
+        economy.setChecked(self.stage.low_power)
+        economy.toggled.connect(self.stage.set_low_power)
+        economy.toggled.connect(self.save)
+        self.video_menu.addSeparator()
+        menu=self.video_menu if self.stage.faceless else self.video_menu.addMenu('Gestures')
+        for key,title in live_gestures.LABELS.items():
+            menu.addAction(title,partial(self.submit,title))
+        menu.addAction('Count to ten',lambda:self.submit('Count to ten on your fingers'))
+        if self.stage.faceless:
+            return
         timing=self.speech_menu
         timing.clear()
         self.video_menu.addMenu(timing)
-        timing.setEnabled(self.stage.responsive and self.stage.original_speech and
-                          not self.stage.procedural and self.stage.motion)
+        timing.setEnabled(not self.stage.procedural and self.stage.motion)
         demo=timing.addAction('Test lip sync' if self.voice.active else 'Start a call to test lip sync',
                               self._test_speech)
         demo.setEnabled(self.voice.active and not self.stop_event and not self.voice.responding)
@@ -1182,69 +1142,6 @@ class PersonPage(QWidget):
             action.setCheckable(True)
             action.setChecked(ms==self.stage.film.offset_ms)
             action.triggered.connect(lambda _,value=ms:self._speech_timing(value))
-        economy=self.video_menu.addAction('Low power · 15 fps, pause GPU lip sync')
-        economy.setCheckable(True)
-        economy.setChecked(self.stage.low_power)
-        economy.toggled.connect(self.stage.set_low_power)
-        economy.toggled.connect(self.save)
-        self.video_menu.addSeparator()
-        original=self.video_menu.addAction('Use audio-paced filmed performance')
-        original.setCheckable(True)
-        original.setChecked(self.stage.original_speech)
-        original.toggled.connect(self.stage.set_original_speech)
-        original.toggled.connect(self.save)
-        self.video_menu.addAction('Set up local MuseTalk video…',self.setupVideo)
-        gpu=self.video_menu.addAction('Use live GPU lip sync when installed')
-        gpu.setCheckable(True)
-        gpu.setChecked(self.stage.live_gpu)
-        gpu.setEnabled(not self.stage.low_power)
-        economy.toggled.connect(gpu.setDisabled)
-        gpu.toggled.connect(self.stage.use_live_gpu)
-        gpu.toggled.connect(self.save)
-        self.video_menu.addAction('Import a performance video…',self.choose_clip)
-        if self.stage.procedural:
-            original.setEnabled(False)
-            gpu.setEnabled(False)
-            return
-        self.video_menu.addSeparator()
-        for key,title in GESTURES.items():
-            if key!='idle' and self.stage.deck.available(key):
-                self.video_menu.addAction(title,lambda checked=False,k=key:self.stage.perform([k]))
-
-    def choose_clip(self):
-        self.leave()
-        roles=list(GESTURES)
-        label,ok=QInputDialog.getItem(self,'Performance video','When should AI Person play this clip?',list(GESTURES.values()),0,False)
-        if not ok:
-            return
-        path,_=QFileDialog.getOpenFileName(self,'Choose a performance video','','Video (*.mp4 *.webm *.mov *.m4v)')
-        if not path:
-            return
-        key=roles[list(GESTURES.values()).index(label)]
-        self.videos.setEnabled(False)
-        self.warn('Importing performance video…')
-        def copy():
-            try:
-                import_clip(self.state,key,path)
-            except (OSError,ValueError) as exc:
-                self.events.imported.emit(key,str(exc))
-            else:
-                self.events.imported.emit(key,'')
-        threading.Thread(target=copy,daemon=True).start()
-
-    @Slot(str,str)
-    def _clip_imported(self,key,error):
-        self.videos.setEnabled(True)
-        self.warn(error)
-        if error:
-            return
-        self.stage.deck.custom=imported(self.state)
-        self.stage.set_live(self.stage.live_motion)
-        self.stage.mouths.pop(key,None)
-        if self.stage.isVisible() and self.stage.motion and self.stage.filmed:
-            self.stage.deck.start()
-            if key!='idle':
-                self.stage.perform([key])
 
     def load(self):
         try:
@@ -1268,12 +1165,8 @@ class PersonPage(QWidget):
                     self.voice.output.preference = action.data()
             self.motion.setChecked(data['motion'] if isinstance(data.get('motion'), bool) else self._initial_motion)
             self.stage.set_low_power(data.get('low_power') is True)
-            self.stage.set_close_camera(data.get('close_camera', True) is not False)
             self.stage.set_responsive(data.get('responsive', True) is not False)
-            self.stage.set_live(data.get('live_motion', True) is not False)
             self.stage.set_lip_offset(data.get('lip_offset_ms'))
-            self.stage.use_live_gpu(data.get('live_gpu',True) is not False)
-            self.stage.set_original_speech(data.get('original_speech',True) is not False)
             self.stage.set_procedural(data.get('procedural') is True)
         except FileNotFoundError:
             pass
@@ -1287,11 +1180,10 @@ class PersonPage(QWidget):
             return
         data = dict(messages=self.history,model=self.choice.currentData(),call_style=self.style_choice.currentData(),
                     captions=self.captions.isChecked(),headphones=self.controls.headset.isChecked(),
-                    voice=self.voice.output.preference,motion=self.motion.isChecked(),live_gpu=self.stage.live_gpu,
-                    original_speech=self.stage.original_speech,procedural=self.stage.procedural,low_power=self.stage.low_power,
-                    close_camera=self.stage.close_camera,call_agent=self.stage.call_agent,effects=self.effects.isChecked(),
+                    voice=self.voice.output.preference,motion=self.motion.isChecked(),
+                    procedural=self.stage.procedural,low_power=self.stage.low_power,
+                    call_agent=self.stage.call_agent,effects=self.effects.isChecked(),
                     responsive=self.stage.responsive,lip_offset_ms=self.stage.film.offset_ms,
-                    live_motion=self.stage.live_motion,
                     todo=(task_checklist.saved(self.todo) or {}).get('steps',[]))
         try:
             atomic_write(self.file,json.dumps(data,ensure_ascii=False).encode('utf-8'))
@@ -1373,9 +1265,7 @@ class PersonPage(QWidget):
             self.warm_model()
             self.voice.start()
             if self.stage.motion:
-                self.stage.warm_video()
-                if self.stage.faceless or (self.stage.filmed and self.stage.deck.portrait):
-                    self.stage.perform(['hello'])
+                self.stage.perform(['hello'])
 
     def _model_changed(self):
         if self._restoring:
@@ -1455,7 +1345,6 @@ class PersonPage(QWidget):
                 self.voice.feed(NAMES[character]+' here.')
                 self.voice.finish()
             return True
-        from person_video import local_performance
         previous = self.last_hands
         playing = self.stage.hand_steps
         if len(playing)>1:
@@ -1464,11 +1353,7 @@ class PersonPage(QWidget):
         if missed and previous is None:
             previous=last_missed_pose(self.history)
         poses = (previous,) if missed and previous else hand_sequence(body, previous)
-        cue = () if poses or (self.stage.procedural and not self.stage.faceless) else local_performance(text)
-        if self.stage.faceless and not poses:
-            cue = zero_motion.direction(text) or cue
-        if cue and self.stage.filmed and not all(self.stage.deck.available(k) for k in cue):
-            cue = ()
+        cue=() if poses else live_gestures.direction(text)
         clarify='' if poses or cue else hand_clarification(body)
         keep=missed or keep_requested(body) or (self.stage.keep_pose and bool(playing) and
             body.lower() in ('switch hands','swap hands','now the other hand','other hand'))
@@ -1480,6 +1365,24 @@ class PersonPage(QWidget):
         checklist=task_checklist.call_command(self.todo,body)
         if not (style or replay or stop or poses or cue or selected or effect or checklist or clarify):
             return False
+        # Gestures can be directed during a spoken or streaming reply. Keep
+        # the active voice and transcript intact, including cancellation.
+        if (cue or poses) and not stop and (self.voice.responding or self.stop_event is not None):
+            if not self.stage.motion:
+                self.info.setText('Turn on Motion to see hand gestures.')
+                return True
+            self.hand_entry=None
+            self.last_hands=None
+            if cue:
+                self.stage.perform(cue)
+            elif poses==(Hands(),):
+                self.shown_hands=None
+                self.stage.lower_hands()
+            else:
+                self.last_hands=poses[-1]
+                self.stage.show_hands(poses,keep=keep)
+                self.hand_picker.set_pose(poses[-1])
+            return True
         self.hand_entry=None
         self.voice_turn=None
         running = self.stop_event is not None or self.voice.responding or bool(self.stage.hand_steps) or self.stage.priority
@@ -1503,15 +1406,13 @@ class PersonPage(QWidget):
             answer='Effects on.' if self.effects.isChecked() else 'Effects off.'
         elif cue:
             self.last_hands=None
-            if self.stage.faceless and any(k not in zero_motion.LABELS for k in cue):
-                answer='That sequence is unavailable for Agent Zero. Try “Wave, then nod” or open Video options.'
-            elif not self.stage.motion:
-                answer='Turn on Motion to see recorded gestures.'
+            if not self.stage.motion:
+                answer='Turn on Motion to see hand gestures.'
             else:
                 accepted=self.stage.perform(cue)
-                titles=zero_motion.LABELS if self.stage.faceless else GESTURES
-                answer=('Playing · '+' → '.join(titles[k] for k in accepted)
-                        if accepted else 'The video player is not ready. Try enabling Motion again.')
+                titles={**GESTURES,**live_gestures.LABELS}
+                answer=('Playing · '+' → '.join(titles.get(k,k.title()) for k in accepted)
+                        if accepted else 'That gesture is unavailable.')
         elif poses:
             if poses == (Hands(),):
                 self.last_hands = None
@@ -1641,15 +1542,9 @@ class PersonPage(QWidget):
         self.select_expression()
         alongside=mixed_gesture(text)
         self.invited_demo=bool(self.stage.motion and not alongside and invites_demo(text))
-        # The bundled performance videos contain just one numbered clip.
-        # Do not play a partial match from a longer finger instruction.
-        actions=self.actions=[a for a in actions_for(text) if a not in ('one','two','three','four','five')]
-        from person_stage import MOOD_CLIPS
-        gestures=[key for key in GESTURES if self.stage.filmed
-                  and key not in ('idle','thinking','speaking','hello','goodbye','clarify') and self.stage.deck.available(key)]
-        moods=[key for key in MOODS if self.stage.procedural or key=='neutral' or MOOD_CLIPS.get(key,key) in gestures]
-        if self.stage.faceless:
-            gestures, moods = [k for k in zero_motion.LABELS if zero_motion.available(k)], []
+        actions=self.actions=[a for a in actions_for(text) if a not in live_gestures.NUMBERS]
+        gestures=list(live_gestures.LABELS)
+        moods=[] if self.stage.faceless else list(MOODS)
         performance_note = ('Voice call is active.' if self.voice.active else 'This turn is typed. Voice call is off.')
         if self.create_in_studio:
             performance_note += ' A direct request for an image, video or Blender 3D scene opens a creation task in Studio.'
@@ -1659,12 +1554,12 @@ class PersonPage(QWidget):
             performance_note += ' Microphone is muted.' if self.voice.muted else ' Microphone input is enabled.'
         if self.stage.motion:
             performance_note += ' Available silent cues: '+', '.join(dict.fromkeys([*moods,*gestures,'one','two','three','four','five']))+'.'
-            performance_note += (' The app animates black-gloved hands locally for direct instructions like '
+            performance_note += (' The app animates hands locally for direct instructions like '
                                  '“Raise your left arm”, “Show four fingers” and “Count to ten on your fingers”. '
                                  'Left and right are yours as you face the caller. You cannot see their hands. '
                                  'Only when invited to perform, a single initial cue [one], [two], [three], [four] or [five] raises that many fingers. '
                                  'Never describe a gesture as performed '
-                                 'without a player confirmation. For a missed request suggest the Hands menu '
+                                 'without a display confirmation. For a missed request suggest the Hands menu '
                                  'or a short direction such as “Show two fingers”.')
             if self.shown_hands and not alongside:
                 performance_note+=' Last hand pose rendered earlier in this call: '+self.shown_hands.description()+'.'
@@ -1682,17 +1577,10 @@ class PersonPage(QWidget):
             elif actions:
                 performance_note += ' The requested action was unavailable.'
             performance_note += ' No face or lip sync. Do not invent actions outside the list.'
-        elif self.stage.procedural and set(actions)-{'hello','goodbye'}:
-            performance_note += ' The 3D portrait performs facial expressions. Filmed mode is needed for body gestures.'
-            self.warn('Switch off the 3D avatar in Video options for filmed gestures.')
-        elif not self.stage.procedural and actions:
-            actual=self.stage.perform(actions,brief=actions in (['hello'],['goodbye']))
-            missing=[GESTURES[a] for a in actions if a not in actual]
+        elif actions:
+            actual=self.stage.perform(actions) if self.stage.motion else []
             if actual:
-                performance_note+=' The video player accepted these visible actions: '+', '.join(GESTURES[a] for a in actual)+'.'
-            if missing:
-                performance_note+=' The video could not perform '+', '.join(missing)+'.'
-                self.warn('Add a performance under Video options for '+', '.join(missing)+'.')
+                performance_note+=' The app started these live actions: '+', '.join(actual)+'.'
         self.direction = Direction()
         self.part = ''
         self.sources = []
@@ -1743,11 +1631,9 @@ class PersonPage(QWidget):
         threading.Thread(target=work,daemon=True).start()
 
     def take(self, mood, content):
-        if (mood and not self.explicit and not self.actions and not self.stage.hand_steps
+        if (mood and not self.explicit and not self.actions and not self.stage.hand_steps and not self.stage.priority
                 and self.mood.currentData()=='auto'):
-            if self.stage.live_mode:
-                self.stage.expression(mood,brief=True)
-            elif mood in MOODS:
+            if mood in MOODS:
                 self.stage.expression(mood,brief=True)
             elif self.stage.motion and mood in ('one','two','three','four','five'):
                 from hand_actions import hand_sequence
@@ -1755,9 +1641,7 @@ class PersonPage(QWidget):
                 self.last_hands=poses[-1]
                 self.stage.show_hands(poses)
                 self.invited_demo=False
-            elif self.stage.motion and self.stage.faceless and mood in zero_motion.LABELS:
-                self.stage.perform([mood],brief=True)
-            elif self.stage.motion and self.stage.filmed and mood not in ('speaking','hello','goodbye','clarify','thinking','idle') and self.stage.deck.available(mood):
+            elif self.stage.motion and mood in live_gestures.LABELS:
                 self.stage.perform([mood],brief=True)
         if content:
             if self.first_text_seconds is None and self.turn_started is not None:
@@ -1880,10 +1764,7 @@ class PersonPage(QWidget):
         self.cancel_reply()
         self.info.setText('On this device')
         self.voice.end()
-        if self.stage.faceless:
-            self.stage.interrupt()
-        self.stage.neural.close()
-        self.stage.playback(None)
+        self.stage.interrupt()
         self._release_call_model()
 
     def hideEvent(self, event):

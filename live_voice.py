@@ -206,8 +206,9 @@ class Renderer(threading.Thread):
                             continue
                         track = SpeechTrack.from_wav(file, text, phones=phones) if phones else SpeechTrack.from_wav(file, text)
                         if self.owner.persona and not self.cancel.is_set():
-                            from recorded_speech import prepare_film_track
-                            track = prepare_film_track(track)
+                            from dataclasses import replace
+                            from speech_motion import movement
+                            track = replace(track,motion=track.motion or movement(track))
                         if not self.cancel.is_set():
                             self.owner.rendered.emit(self, identifier, (file, track))
                 finally:

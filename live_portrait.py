@@ -7,14 +7,48 @@ import ctypes
 from functools import lru_cache
 import math
 import random
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPainter
 
 from person_audio import signal_library
+from speech_surface import SpeechSurface,jaw_path
+from speech_motion import movement
 
 
 REST = (1.,) + (0.,)*15
+
+
+class LiveSpeech:
+    """Only material references and the current utterance's articulation."""
+    def __init__(self):
+        self.art=Path(__file__).resolve().parent/'assets/zero-avatar'
+        self.camera=self
+        self.motion=self.jaw=()
+        self.offset_ms=0
+        self.started=0.
+        self.interval=.04
+        try:
+            self.surface=SpeechSurface(self.art)
+        except (OSError, ValueError, TypeError, KeyError):
+            self.surface=None
+
+    def read(self,index,unused=None):
+        if index not in (1,3):
+            raise ValueError('Expected neutral or closed eyelid material')
+        return QImage(str(self.art/'facial-materials'/f'{index}.jpg'))
+
+    def playback(self,track,now):
+        self.started=now
+        self.interval=track.interval if track else .04
+        self.motion=(track.motion or movement(track)) if track else ()
+        if self.motion:
+            tail=self.motion[-1]
+            steps=max(2,math.ceil(.16/self.interval))
+            self.motion+=tuple(tuple(a+(b-a)*i/steps for a,b in zip(tail,REST))
+                               for i in range(1,steps))+(REST,)
+        self.jaw=jaw_path(self.motion)
 
 
 def _ease(x):

@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$BuildName = '9.7.0', [string]$OutputDirectory = '', [string]$AssetCollection = '', [switch]$AgentZero)
+param([string]$BuildName = '9.7.1', [string]$OutputDirectory = '', [string]$AssetCollection = '', [switch]$AgentZero)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($BuildName -notmatch '^\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+)?$') { throw 'BuildName must identify the source release.' }
@@ -16,7 +16,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the Python SSL runtime.' }
 if (Test-Path -LiteralPath $distrust -PathType Leaf) {
     $samples += '--add-data', ($distrust + ';.')
 }
-$samples += '--add-data', ((Join-Path $root 'assets\zero-video') + ';assets/zero-video')
+foreach ($item in @('call-portraits.png','eye-cues.json')) {
+    $samples += '--add-data', ((Join-Path $root ('assets/zero-video/' + $item)) + ';assets/zero-video')
+}
 $samples += '--add-data', ((Join-Path $root 'scripts\person-video-worker.py') + ';scripts')
 $samples += '--add-data', ((Join-Path $root 'scripts\call-voice-windows.ps1') + ';scripts')
 $signalFolder = Join-Path $work 'person-native'
@@ -28,7 +30,10 @@ foreach ($relative in @('project.godot','main.gd','main.gd.uid','main.tscn','tes
     $sampleSource = Join-Path $root ('samples\score-arena\' + $relative)
     $samples += '--add-data', ($sampleSource + ';' + $folder)
 }
-$samples += '--add-data', ((Join-Path $root 'assets\zero-avatar') + ';assets/zero-avatar')
+foreach ($item in @('agent.json','agent-zero.png','hand-materials.png','sleeve-materials.png','still.jpg','speech-camera.json')) {
+    $samples += '--add-data', ((Join-Path $root ('assets/zero-avatar/' + $item)) + ';assets/zero-avatar')
+}
+$samples += '--add-data', ((Join-Path $root 'assets/zero-avatar/facial-materials') + ';assets/zero-avatar/facial-materials')
 $samples += '--add-data', ((Join-Path $root 'scripts\media-voice-worker.py') + ';scripts')
 $samples += '--add-data', ((Join-Path $root 'CITATION.cff') + ';.')
 $samples += '--add-data', ((Join-Path $root 'LICENSE') + ';.')

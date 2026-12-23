@@ -81,7 +81,7 @@ class CharacterTests(unittest.TestCase):
         page.set_character(ORIGINAL)
         self.assertTrue(page.history[-1]['interrupted'])
         self.assertEqual(page.history[-1]['content'], 'Interrupted original answer')
-        self.assertTrue(page.stage.filmed)
+        self.assertFalse(page.stage.faceless)
 
     def test_camera_never_uses_eyes_lips_or_human_clips(self):
         page = self.page(zero_edition=True)
@@ -90,30 +90,29 @@ class CharacterTests(unittest.TestCase):
         self.app.processEvents()
         stage = page.stage
         self.assertEqual(page.choice.currentData(), ZERO_MODEL)
-        self.assertFalse(stage.deck.enabled)
+        self.assertFalse(hasattr(stage,'deck'))
         page._video_menu()
         self.assertFalse(any('lip' in a.text().lower() for a in page.video_menu.actions()))
         self.assertTrue(page.mood.isHidden())
         stage.status('speaking','Speaking')
         stage.playback(SpeechTrack((('wide',.7),)*20,.04))
-        with patch.object(stage, '_paint_video') as video, patch('person_stage.filmed_eyes') as eyes, \
-                patch('person_stage.paint_portrait') as mesh, patch.object(stage.neural, 'start') as gpu:
+        with patch('zero_motion.frame') as video, patch('call_effects.filmed_eyes') as eyes, \
+                patch('person_stage.paint_portrait') as mesh, patch.object(stage.rigs[False], 'render') as human:
             for key in page.agent_buttons:
                 page.set_agent(key)
                 stage.expression('smile')
-                stage.warm_video()
                 frame = stage.grab().toImage()
                 self.assertLess(max(frame.pixelColor(frame.width()//2,frame.height()//4).getRgb()[:3]), 9)
-            for method in (video,eyes,mesh,gpu):
+            for method in (video,eyes,mesh,human):
                 method.assert_not_called()
-        self.assertFalse(stage.perform(['dance']))
+        self.assertTrue(stage.perform(['dance']))
         page.submit('Wave')
         self.assertTrue(stage.waving)
         page.submit('Hands down')
         self.assertFalse(stage.waving)
         page.set_character(ORIGINAL)
         self.assertEqual(page.choice.currentData(), PERSON_MODEL)
-        self.assertTrue(page.stage.deck.enabled)
+        self.assertFalse(page.stage.faceless)
 
     def test_whole_frame_wave_then_nod_stop_and_reduced_motion(self):
         page = self.page(zero_edition=True)
@@ -157,7 +156,7 @@ class CharacterTests(unittest.TestCase):
         self.assertFalse(stage.waving)
         self.assertFalse(page.wave_button.isHidden())
 
-    def test_original_close_gestures_use_distinct_takes_and_default_voices(self):
+    def test_original_live_gestures_and_default_voices(self):
         import person_video
         from call_effects import _take_eyes
         page = self.page(zero_edition=True)
@@ -165,42 +164,30 @@ class CharacterTests(unittest.TestCase):
         page.set_character(ORIGINAL)
         self.assertEqual(page.voice.output.preference,'auto')
         stage = page.stage
-        saved = stage.deck.camera_path('idle')
-        for key, size in {'wave':106,'nod':60,'thumbs':84,'goodbye':84,'hello':85}.items():
-            path = stage.deck.camera_path(key)
-            self.assertEqual(path,person_video.TAKES/(key+'.mp4'))
-            self.assertTrue(path.is_file())
-            self.assertEqual(len(_take_eyes()[key]),size)
+        self.assertFalse(hasattr(stage,'deck'))
         self.assertEqual(person_video.local_performance('Wave, then give me a thumbs up'), ('wave','thumbs'))
         self.assertEqual(person_video.local_performance('Wave the nod.'), ('wave','nod'))
         self.assertEqual(person_video.local_performance('Could you wave at the camera?'), ('wave',))
         self.assertFalse(person_video.local_performance('Wave the flag, then explain the code.'))
         self.assertFalse(person_video.local_performance('Why do people nod then wave?'))
         stage.set_low_power(True)
-        self.assertEqual(stage.deck.camera_path('wave'), person_video.LIBRARY/'wave.mp4')
+        self.assertEqual(stage.timer.interval(),67)
         page._ultra_motion()
-        self.assertEqual(stage.deck.camera_path('idle'),saved)
-        stage.deck.custom['wave'] = saved
-        self.assertEqual(stage.deck.camera_path('wave'),saved)
+        self.assertEqual(stage.timer.interval(),33)
         page.set_character(ZERO)
         self.assertEqual(page.voice.output.preference,'bm_george')
 
-    def test_all_gesture_buttons_and_video_frames(self):
+    def test_all_live_gesture_buttons(self):
+        import live_gestures
         page = self.page(zero_edition=True)
         page._video_menu()
         menu = {a.text():a for a in page.video_menu.actions()}
-        for key, title in zero_motion.LABELS.items():
+        for key, title in live_gestures.LABELS.items():
             self.assertTrue(menu[title].isEnabled(), title)
             menu[title].trigger()
             self.assertEqual(page.stage.performance.key, key)
             self.assertFalse(page.stage.hand_steps)
             self.assertTrue(page.call_control('Stop Zero'))
-        for key, sequence in zero_motion.SEQUENCES.items():
-            self.assertTrue(zero_motion.available(key))
-            for shot, _, start, end in sequence:
-                a,b = zero_motion.frame(shot,start),zero_motion.frame(shot,end)
-                self.assertGreaterEqual(a.width(),704)
-                self.assertFalse(b.isNull())
         self.assertFalse(zero_motion.direction('How do I wave in my game?'))
         self.assertFalse(zero_motion.direction('Wave and check this build'))
         self.assertEqual(zero_motion.direction('Can you give me a thumbs up and then take a bow?'),

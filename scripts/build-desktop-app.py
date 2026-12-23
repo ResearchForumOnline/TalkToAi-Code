@@ -61,8 +61,11 @@ def pyinstaller(target, work, icon=None):
     data = [f'{ROOT / "samples/score-arena" / name}{separator}samples/score-arena' + ('/tests' if name.startswith('tests/') else '')
             for name in SAMPLES]
     data.append(f'{ROOT / "assets/store/talktoai-code-icon-master.png"}{separator}assets/store')
-    data.append(f'{ROOT / "assets/zero-avatar"}{separator}assets/zero-avatar')
-    data.append(f'{ROOT / "assets/zero-video"}{separator}assets/zero-video')
+    for name in ('agent.json','agent-zero.png','hand-materials.png','sleeve-materials.png','still.jpg','speech-camera.json'):
+        data.append(f'{ROOT / "assets/zero-avatar" / name}{separator}assets/zero-avatar')
+    data.append(f'{ROOT / "assets/zero-avatar/facial-materials"}{separator}assets/zero-avatar/facial-materials')
+    for name in ('call-portraits.png','eye-cues.json'):
+        data.append(f'{ROOT / "assets/zero-video" / name}{separator}assets/zero-video')
     data.append(f'{ROOT / "scripts/person-video-worker.py"}{separator}scripts')
     data.append(f'{ROOT / "scripts/media-voice-worker.py"}{separator}scripts')
     if sys.platform == 'win32':
