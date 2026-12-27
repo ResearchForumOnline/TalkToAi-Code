@@ -52,10 +52,10 @@ QWEN4_FILES = (
               '419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4'),
 )
 EDITIONS = {
-    SPECTRAMIND_Q_MODEL: ('SpectraMind Q', 'shafire/SpectraMind-Q',
-                          '3cd9a1ac25f6b090fba6a609f16503a8c545cc2a',
-                          (ModelFile('SpectraMind-Q-UD-IQ3_S.gguf', 30_130_816_192,
-                                     '714ef140c7618cd8f988097fbd2ae4923b097adafb98f8b7efe57eca7418d1a2'),)),
+    SPECTRAMIND_Q_MODEL: ('SpectraMind Q ZChip · Fit 3', 'shafire/SpectraMind-Q-ZChip-GGUF',
+                          '2f5f32af3dc60094c353c0866d1c215429d9804d',
+                          (ModelFile('SpectraMind-Q-ZChip-Fit3-UD-IQ3_S.gguf', 30_130_932_032,
+                                     '75bba0741abaccc7b28513815943cce13413792bbaf8ab43ef89161b577075bb'),)),
     'muse-q-q4': ('Muse Q Q4_K_M', 'shafire/SpectraMind-Q-Muse-Glimmer-1.5-30B-GGUF',
                   '253f4db5c9a1497457da633e0e79b8d8e1d6717a',
                   (ModelFile('SpectraMind-Q-Muse-Glimmer-1.5-30B-Q4_K_M.gguf', 18_159_501_888,
@@ -90,6 +90,9 @@ def edition(model):
 
 
 def receipt_name(model):
+    # Saved route IDs remain stable. A pre-ZChip build keeps its own receipt.
+    if model == SPECTRAMIND_Q_MODEL:
+        return '.spectramind-q-zchip-fit3-verified.json'
     return '.qwen4-verified.json' if model == QWEN4_MODEL else f'.{model}-verified.json'
 
 
@@ -171,6 +174,27 @@ def installed_weights(folder, model=QWEN4_MODEL):
     except (OSError, ValueError):
         pass
     return None
+
+
+def _verify_fit3_install(folder, weights, check, *, warm=False):
+    from zchip_weights import Fit3Mismatch, verify_fit3
+    root = library_root(folder)
+    model = SPECTRAMIND_Q_MODEL
+    before = _stamps(root, model)
+    try:
+        verify_fit3(weights, check, warm=warm)
+    except Fit3Mismatch:
+        # Silent corruption may leave stamps unchanged. Forget only this
+        # installation's receipt, so setup hashes the GGUF before reuse.
+        try:
+            with storage_lock(root):
+                if before and _stamps(root, model) == before and installed_weights(root, model) == weights:
+                    _plain(root / receipt_name(model)).unlink(missing_ok=True)
+        except OSError as error:
+            raise ValueError('Fit 3 verification failed. Check library access and retry after other downloads finish.') from error
+        raise
+    if installed_weights(root, model) != weights:
+        raise ValueError('Fit 3 changed during verification. Reinstall it under Models.')
 
 
 def _runtime_member(name):
@@ -464,10 +488,28 @@ class Qwen4Runtime:
             if weights is None:
                 raise ValueError(f'Open Models → Recommended and install {edition(model)[0]}.')
             with self._guard:
+                check()
                 session = self._session
-                if session and session['weights'] == weights and session['ready'] and session['process'].poll() is None:
+                warm = bool(session and session['weights'] == weights and session['ready']
+                            and session['process'].poll() is None)
+            if model == SPECTRAMIND_Q_MODEL:
+                if not warm:
+                    notify('Checking ZChip Fit 3 attention weights and output scales…', 0, 0)
+                try:
+                    _verify_fit3_install(folder, weights, check, warm=warm)
+                except (OSError, ValueError):
+                    with self._guard:
+                        if session and self._session is session and session['weights'] == weights:
+                            self._stop_locked()
+                    raise
+            with self._guard:
+                check()
+                if warm and session is self._session and session['process'].poll() is None:
                     return session['profile'], session['route']
                 self._stop_locked()
+            if warm and model == SPECTRAMIND_Q_MODEL:
+                # A process that exited during the warm check now needs a cold check.
+                _verify_fit3_install(folder, weights, check)
             try:
                 return self._start(folder, weights, cancel, notify, check, model=model, cpu=False)
             except (OSError, RuntimeError) as exc:

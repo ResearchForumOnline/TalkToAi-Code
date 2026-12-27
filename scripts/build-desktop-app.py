@@ -58,6 +58,8 @@ def pyinstaller(target, work, icon=None):
     separator = os.pathsep
     build_signal = runpy.run_path(str(ROOT / 'scripts/build-person-signal.py'))['build']
     signal_library = build_signal(work / 'person-native')
+    build_zmath = runpy.run_path(str(ROOT / 'scripts/build-zchip-math.py'))['build']
+    math_library = build_zmath(work / 'zmath-native')
     data = [f'{ROOT / "samples/score-arena" / name}{separator}samples/score-arena' + ('/tests' if name.startswith('tests/') else '')
             for name in SAMPLES]
     data.append(f'{ROOT / "assets/store/talktoai-code-icon-master.png"}{separator}assets/store')
@@ -74,6 +76,9 @@ def pyinstaller(target, work, icon=None):
     command = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--windowed', '--name', NAME,
                '--distpath', target, '--workpath', work / 'build', '--specpath', work,
                '--collect-all', 'playwright', '--add-binary', f'{signal_library}{separator}native']
+    data.append(f'{ROOT / "native/zmath/arithmetic.zm"}{separator}native/zmath')
+    data.append(f'{ROOT / "native/zmath/ZMath-Code"}{separator}native/zmath/ZMath-Code')
+    command += ['--add-binary', f'{math_library}{separator}native']
     for module in HIDDEN:
         command += ['--hidden-import', module]
     for module in EXCLUDE:
@@ -88,6 +93,10 @@ def pyinstaller(target, work, icon=None):
             command += ['--codesign-identity', os.environ['MACOS_SIGN_IDENTITY']]
     command.append(ROOT / 'studio.py')
     run(command, cwd=ROOT)
+    native_root = (target / f'{NAME}.app' / 'Contents' / 'Frameworks'
+                   if sys.platform == 'darwin' else target / NAME / '_internal')
+    run([sys.executable, '-I', '-S', '-B', ROOT / 'test_zchip_math.py',
+         '--bundle-root', native_root], cwd=ROOT)
 
 
 def macos_icon(work):

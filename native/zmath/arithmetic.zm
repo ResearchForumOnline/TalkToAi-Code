@@ -1,0 +1,36 @@
+# SpectraMind portable calculator. This function accepts bounded integers only.
+# Operation ids 1, 2, 3 and 4 mean addition, subtraction, product and exact division.
+# Any invalid operation or out-of-domain intermediate returns the positive sentinel.
+fn mag(x: i64) -> i64:
+    if x < 0:
+        return 0 - x
+    return x
+
+fn bounded(x: i64) -> i64:
+    if x < -999999999999999999 or x > 999999999999999999:
+        return 1000000000000000000
+    return x
+
+fn evaluate(op: i64, x: i64, y: i64) -> i64:
+    if bounded(x) == 1000000000000000000 or bounded(y) == 1000000000000000000:
+        return 1000000000000000000
+    if op == 1:
+        return bounded(x + y)
+    if op == 2:
+        return bounded(x - y)
+    if op == 3:
+        if y == 0:
+            return 0
+        if mag(x) > 999999999999999999 / mag(y):
+            return 1000000000000000000
+        return x * y
+    if op == 4:
+        if y == 0:
+            return 1000000000000000000
+        if x % y != 0:
+            return 1000000000000000000
+        return x / y
+    return 1000000000000000000
+
+fn main(op: i64, x: i64, y: i64) -> i64:
+    return evaluate(op, x, y)

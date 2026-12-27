@@ -1,0 +1,29 @@
+ZMath Code
+Copyright 2026 Shafaet Brady Hussain
+
+Original code in this project is licensed under Apache-2.0.
+Development and testing assisted by OpenAI Codex.
+
+The V14 symbol and word mapping in codebook.go and data/vocabulary.csv
+is from Shafaet Brady Hussain, Quantum Seal V (2026).
+https://doi.org/10.5281/zenodo.25464668
+https://github.com/ResearchForumOnline/research/blob/main/papers/quantum-seal-v-1.0/vocabulary.csv
+The original table is CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
+The Go lookup arrays select columns and encode labels by integer index.
+This attribution follows the table into redistributions. The simulated device is an
+independent model. No physical quantum measurements are bundled.
+
+The optional local classifier in models/optdigits.v14 is derived from
+E. Alpaydin and C. Kaynak (1998), Optical Recognition of Handwritten Digits,
+UCI Machine Learning Repository. https://doi.org/10.24432/C50P49
+CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+The training rows were centered, clustered and encoded with V14. The
+classifier data are attributed separately from the Apache-2.0 software.
+
+Binaries include the Go runtime and standard library under the terms in
+LICENSE-GO. No affiliation with or endorsement by Go, Microsoft, Apple,
+QuTech or any hardware manufacturer is implied.
+
+The CLI uses golang.org/x/term and golang.org/x/sys, distributed under
+the BSD licences in LICENSE-TERM and LICENSE-SYS. OpenAI account access
+is optional and separately billed.

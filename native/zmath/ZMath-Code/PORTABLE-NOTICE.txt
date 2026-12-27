@@ -1,0 +1,9 @@
+Portable arithmetic component
+
+The integer core of zmath_calculate.hpp was compiled from arithmetic.zm with the official ZMath Code 0.1.9-preview.1 C17 backend. Portions of generated support code are copyright 2026 Shafaet Brady Hussain and distributed under Apache-2.0. The original ZMath Code notice and licences accompany this file.
+
+The generated arithmetic and division routines were adapted for embedding by adding inline linkage, renaming internal types, removing unused labels and VM accounting, and returning an invalid value on a zero divisor. The C++ prompt parser is a separate host component. The embedded kernel is bounded and has no loops, file or network access, dynamic code evaluation, plugins or external process calls.
+
+The header excludes the standalone compiler, virtual machine, CLI, Go runtime, V14 tables and example classifier. References to these components in the original NOTICE describe the upstream distribution. The portable calculator does not require ZMath Code installation or a paid service.
+
+Project and original notices are available at https://github.com/ResearchForumOnline/ZMath-Code

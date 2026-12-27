@@ -36,8 +36,8 @@ class ModelDialogTests(unittest.TestCase):
 
     def test_spectramind_is_first_and_prepares_the_correct_local_large_model(self):
         button = self.dialog.presets[0]
-        self.assertEqual(button.text(), 'Install SpectraMind Q')
-        self.assertIn('shafire/SpectraMind-Q', button.toolTip())
+        self.assertEqual(button.text(), 'Install SpectraMind Q ZChip · Fit 3')
+        self.assertIn('shafire/SpectraMind-Q-ZChip-GGUF', button.toolTip())
         self.selected.assert_not_called()
         with patch.object(ui, 'prepare_qwen4', return_value=self.root / 'q.gguf') as prepare:
             button.click()

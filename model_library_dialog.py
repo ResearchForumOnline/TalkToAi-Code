@@ -110,7 +110,7 @@ class ModelLibraryDialog(QDialog):
             self.presets.append(button)
             self.edition_buttons[key] = button
             row.addWidget(button)
-            detail = {SPECTRAMIND_Q_MODEL: 'Local large default · Qwen4 35B A3B · one GGUF',
+            detail = {SPECTRAMIND_Q_MODEL: 'Local large default · ZMath in Chat',
                       QWEN4_RESEARCH_MODEL: 'Research v2 · reasoning and tool calls',
                       QWEN4_RESEARCH_V1_MODEL: 'Original Research v1 · OpenZero fine-tune'}.get(key, 'TalkToAi and Agent Zero chat template')
             if key in MUSE_Q_MODELS:
@@ -126,7 +126,7 @@ class ModelLibraryDialog(QDialog):
                 if key in MUSE_Q_MODELS:
                     existing = self.muse_file_buttons[key] = QPushButton('Use an existing ' + label + ' file')
                 elif key == SPECTRAMIND_Q_MODEL:
-                    existing = self.use_spectramind_file = QPushButton('Use an existing SpectraMind Q file')
+                    existing = self.use_spectramind_file = QPushButton('Use an existing Fit 3 GGUF')
                 else:
                     existing = self.use_v2_file = QPushButton('Use a v2 GGUF I already have…')
                 existing.setToolTip(f'Verify a local {label} GGUF, even if renamed. Reuse it on the same drive when possible.')
@@ -159,7 +159,7 @@ class ModelLibraryDialog(QDialog):
         self.ternary_install.clicked.connect(lambda: self._install_saved_gguf(
             TERNARY_BONSAI_Q2_FILE, 'local_large', 'Ternary Bonsai 2.5 27B Q2_0'))
         ternary_install_row.addWidget(self.ternary_install)
-        ternary_install_row.addWidget(self._text('About 7.7 GB. Installs into Ollama for Chat; selecting it changes Local large only after you click. SpectraMind Q is the initial default.'), 1)
+        ternary_install_row.addWidget(self._text('About 7.7 GB. Installs into Ollama for Chat; selecting it changes Local large only after you click. SpectraMind Q ZChip · Fit 3 is the initial default.'), 1)
         recommended.addLayout(ternary_install_row)
         ternary_pq2_row = QHBoxLayout()
         self.ternary_pq2_file = QPushButton('Save Ternary Bonsai PQ2_0 GGUF')

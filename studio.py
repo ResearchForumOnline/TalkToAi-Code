@@ -30,7 +30,8 @@ from agent_core import AGENT_NAME, ProjectTools, run_agent_zero as run_agent, ru
 from agent_focus import (FOCUS_CHOICES, CustomSpecialist, named_specialist_request, needs_project_kind,
                          normalize_focus, resolve_focus, saved_specialists)
 from routing import choose_route, ensure_local_model, ensure_local_runtime, matching_model
-from model_library import DEFAULT_LOCAL_LARGE_MODEL, DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL, DownloadCancelled, ollama_store
+from model_library import (DEFAULT_LOCAL_LARGE_MODEL, DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL, SPECTRAMIND_Q_MODEL,
+                           DownloadCancelled, ollama_store)
 from inkling_models import INKLING_PRESETS, prepared_path
 from inkling_runtime import INKLING_CONTEXT, INKLING_MODEL, InklingRuntime, supported as inkling_supported
 from qwen4_runtime import EDITIONS, NATIVE_QWEN_MODELS, QWEN4_RESEARCH_MODEL, edition, QWEN4_CONTEXT, QWEN4_LABEL, QWEN4_MODEL, Qwen4Runtime, installed_weights as qwen4_weights
@@ -99,6 +100,20 @@ def task_workspace(task):
     kind = task.get('kind', 'code')
     # Quantum uses Chat's tools and session format with a separate history list.
     return 'quantum' if kind == 'chat' and task.get('workspace') == 'quantum' else kind
+
+
+def _zmath_answer(text):
+    """Accept only a complete, bounded calculation. The helper owns the arithmetic grammar."""
+    if not re.fullmatch(r'[ -~]{1,256}', text) or not re.search(r'[0-9]', text):
+        return None
+    try:
+        from zchip_math import calculate
+        answer = calculate(text)
+    except (ImportError, OSError, ArithmeticError, ValueError, RuntimeError):
+        return None
+    if isinstance(answer, str) and re.fullmatch(r'0|-?[1-9][0-9]{0,17}', answer):
+        return answer
+    return None
 
 
 def conversation_prose(content):
@@ -1736,6 +1751,8 @@ class Studio(QMainWindow):
                 heading=user_heading if m['role']=='user' else assistant_heading
                 if is_chat and m.get('source')=='chat_error':heading='#### Reply interrupted'
                 if is_chat and m.get('auto_model'):heading+=' · '+str(m['auto_model'])
+                if is_chat and m.get('source') == 'local' and m.get('calculator') == 'ZMath':
+                    heading += ' · ZMath'
                 parts.append(heading+'\n\n'+content)
         partial,hidden=conversation_prose(self.partial);hidden_protocol=hidden_protocol or hidden
         if partial:parts.append(assistant_heading+'\n\n'+partial)
@@ -2702,8 +2719,9 @@ class Studio(QMainWindow):
         return False
 
     def send(self,checked=False,*,retry=False):
+        original_prompt = None if retry else self.prompt.toPlainText()
         if not retry:
-            draft = self.prompt.toPlainText()
+            draft = original_prompt
             if section:=connection_requests.pasted_secret(draft):
                 self.prompt.clear()
                 if self.task:
@@ -2890,6 +2908,15 @@ class Studio(QMainWindow):
         if not retry and not answering_task:
             self.begin_checklist(scene_brief or text, scene=bool(scene_brief))
         preference=MODEL_ROUTES[self.route.currentIndex()]
+        # The native edition receipt was checked above. Keep document context, tool
+        # continuations, specialist instructions and all other routes on their normal path.
+        exact_chat = (conversation and preference == 'local_large'
+                      and self.config.get('local_large_model') == SPECTRAMIND_Q_MODEL
+                      and task_workspace(self.task) == 'chat' and resolved_focus == 'everyday'
+                      and original_prompt is not None and original_prompt.strip() == text
+                      and not (retry or answering_task or followup or web_query or has_current_attachments
+                               or doc_history or self.task.get('task_goal') or self.task.get('session_note')))
+        turn_cancel = self.cancel
         self.started_at=time.monotonic();self.route_description=f'{AGENT_NAME} · selecting model';self.status.setText('Checking installed models…')
         project=self.task['project']; history=[m for m in self.task['messages'] if not m.get('checklist_only')]; act=self.mode.currentText()=='Act';task_id=self.task['id']
         review_question = text if whole_review_requested(text) else ''
@@ -2931,6 +2958,13 @@ class Studio(QMainWindow):
             model_performance = performance
             selected = None
             try:
+                if exact_chat:
+                    if turn_cancel.is_set():return
+                    answer = _zmath_answer(original_prompt)
+                    if turn_cancel.is_set():return
+                    if answer is not None:
+                        self.bus.event.emit('zmath_reply', (turn_cancel, answer))
+                        return
                 if self.config.get('auto_tune',True) and preference not in ('provider','inkling'):
                     import routing
                     from auto_tune import server_environment
@@ -3400,6 +3434,14 @@ class Studio(QMainWindow):
             self.control_overlay.show_stopping();self.control_banner.setText('TalkToAi is stopping…\nWaiting for the current action to finish safely.')
 
     def handle_event(self,kind,data):
+        if kind == 'zmath_reply':
+            cancel, answer = data
+            if self.cancel is not cancel or cancel.is_set() or not self.busy:
+                return
+            self.route_description = 'ZMath · local exact calculation'
+            self.performance_label.setText(f'{self.route_description} · {time.monotonic()-self.started_at:.2f}s total')
+            kind = 'message'
+            data = {'role':'assistant', 'source':'local', 'calculator':'ZMath', 'content':answer}
         if (kind=='delta' and self.live_call and self.live_call.responding and self.execution_kind=='conversation'
                 and self.task and self.live_task_id==self.task['id'] and not self.cancel.is_set()):
             self.call_streamed = True
@@ -4340,7 +4382,7 @@ Say **Connect to my server** and enter its host or IP, port and username. Select
 
 ## Models and API providers
 
-**Agent Zero** runs the task using the model you choose. OpenZero 1.7B is the small local default. For **Local large**, open **Models and setup → Recommended → Install SpectraMind Q**. The default uses one 30.13 GB GGUF. If you already have it, select **Use an existing SpectraMind Q file** for local verification. Chat and Code share a private llama.cpp process. Qwen3.6 35B A3B remains available as an Ollama option. **Auto** can select an available configured local or server model. **Server** uses your configured Ollama model and SSH connection. For **API**, use **Private API vault**.
+**Agent Zero** runs the task using the model you choose. OpenZero 1.7B is the small local default. For **Local large**, open **Models and setup → Recommended → Install SpectraMind Q ZChip · Fit 3**. The default uses one 30.13 GB GGUF. You can also select the existing-file option to verify a Fit 3 download locally. Chat and Code share a private llama.cpp process. In Chat, when you select **Local large** with Fit 3, ZMath can answer standalone whole-number calculations such as `18 * (7 + 2)` before loading the model. These replies carry a **ZMath** label. Qwen3.6 35B A3B remains available as an Ollama option. **Auto** can select an available configured local or server model. **Server** uses your configured Ollama model and SSH connection. For **API**, use **Private API vault**.
 
 The OpenAI preset uses Responses for current GPT and reasoning models. Select the protocol and reasoning effort in the vault if a model needs different settings. Responses supports streaming, function tools and screenshots when the model accepts images. The app disables API response storage and carries encrypted reasoning in memory during the task. Fetch models checks account access to model metadata. OpenAI bills inference separately, and the configurable token ceiling applies per response.
 
@@ -5213,8 +5255,10 @@ Use an available local or server model, stop a task, or steer it into a smaller 
         self.status.setText('Comparing two short code/tool fixtures on your runtimes…')
         config=dict(self.config)
         native_for_test = self._native_large_ready()
+        tested_model = config.get('local_large_model', DEFAULT_LOCAL_LARGE_MODEL)
         release_after = (native_for_test and not self.qwen4_runtime.running()
                          and not self._qwen4_selected(MODEL_ROUTES[self.route.currentIndex()]))
+        tested_folder = self._qwen4_folder(tested_model) if release_after else None
         def work():
             try:
                 from benchmark_models import compare_routes
@@ -5225,7 +5269,7 @@ Use an available local or server model, stop a task, or steer it into a smaller 
             except Exception as exc:self.bus.event.emit('error',str(exc))
             finally:
                 if release_after:
-                    self.qwen4_runtime.stop_for_library(self._qwen4_folder())
+                    self.qwen4_runtime.stop_for_library(tested_folder, tested_model)
                 self.bus.event.emit('finished',None)
         threading.Thread(target=work,daemon=True).start()
 

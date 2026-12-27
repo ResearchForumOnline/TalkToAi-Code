@@ -741,6 +741,14 @@ def smoke(destination):
         if getattr(__import__('sys'),'frozen',False):
             result['passed'] = result['passed'] and result.get('zero_native_audio',False)
             result['passed'] = result['passed'] and result.get('zero_speech_surface',False)
+            import zchip_math
+            zmath_dir = Path(__import__('sys')._MEIPASS) / 'native' / 'zmath'
+            result['fit3_zmath'] = (zchip_math.calculate('38 * 57') == '2166'
+                                    and zchip_math.calculate('7 / 3') is None
+                                    and (zmath_dir / 'arithmetic.zm').is_file()
+                                    and (zmath_dir / 'ZMath-Code' / 'NOTICE').is_file()
+                                    and (zmath_dir / 'ZMath-Code' / 'LICENSE').is_file())
+            result['passed'] = result['passed'] and result['fit3_zmath']
         if desktop_worker_check:result['passed']=result['passed'] and result.get('desktop_worker',False)
         if getattr(__import__('sys'),'frozen',False):result['passed']=result['passed'] and result.get('bundled_game_assets',False)
         if os.name=='nt' and getattr(__import__('sys'),'frozen',False):result['passed']=result['passed'] and result.get('per_monitor_v2',False)

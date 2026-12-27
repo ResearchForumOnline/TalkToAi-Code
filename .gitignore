@@ -10,3 +10,6 @@ packaged-release-check.json
 /native/person_signal.dll
 /native/person_signal.dylib
 /native/person_signal.so
+/native/zchip_math.dll
+/native/zchip_math.dylib
+/native/zchip_math.so

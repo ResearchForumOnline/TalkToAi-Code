@@ -19,5 +19,7 @@ def route_identity(agent, model, route, *, previous=False):
              'provider': 'your API provider', 'inkling': 'local Inkling'}
     if not model:
         return f"I’m {agent} in TalkToAi Code. Auto routing will select a model when you send a model request."
+    if not previous and route == 'local_large' and model == 'spectramind-q':
+        model = 'SpectraMind Q ZChip · Fit 3 [spectramind-q]'
     prefix = "The last model selected for this conversation was" if previous else "The selected model is"
     return f"I’m {agent} in TalkToAi Code. {prefix} {model} ({names.get(route, route)})."
