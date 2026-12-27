@@ -19,6 +19,12 @@ inline float sat(float f){return std::max(0.f,std::min(f,1.f));}
 inline float lerp(float a,float b,float t){return a+(b-a)*t;}
 inline V along(V a,V b,float t){return a+(b-a)*t;}
 inline float sq(float x){return x*x;}
+// Integer specular exponents avoid a general power call per vertex.
+template<unsigned N> inline float power(float x){
+    float half=power<N/2>(x);
+    return (N&1)?half*half*x:half*half;
+}
+template<> inline float power<1>(float x){return x;}
 inline float bell(float x){return sq(std::max(0.f,1.f-x*x));}
 inline int byte(float x){return std::max(0,std::min(255,int(x+.5f)));}
 inline uint32_t rgb(float r,float g,float b){
@@ -47,15 +53,15 @@ struct Scene {
         float m,s;
         if(mat==SKIN){
             m=(.56f+.41f*sat(.80f*l+.25f)+.045f*n.y)*ao;
-            s=(11.f*std::pow(glint,27.f)+5.f*sq(sat(n.z)))*ao;
+            s=(11.f*power<27>(glint)+5.f*sq(sat(n.z)))*ao;
             rim*=38;
         } else {
-            float gloss=std::pow(glint,mat==CLOTH?14.f:29.f);
-            float strip=std::pow(sat(n.dot({.63f,.29f,.719f})),43.f);
+            float gloss=mat==CLOTH?power<14>(glint):power<29>(glint);
+            float strip=power<43>(sat(n.dot({.63f,.29f,.719f})));
             if(mat==LEATHER){
-                m=(.32f+.57f*sat(l*.74f+.32f))*ao;
-                s=(25.f*gloss+18.f*strip)*ao;
-                rim*=93;
+                m=(.35f+.60f*sat(l*.74f+.32f))*ao;
+                s=(29.f*gloss+21.f*strip)*ao;
+                rim*=102;
             } else if(mat==CUFF){
                 m=(.47f+.49f*sat(l*.72f+.31f))*ao*216.f;
                 s=12.f*gloss; rim*=32;
@@ -69,10 +75,12 @@ struct Scene {
     }
     // UVs stay attached to the skin. Ridges, flexion creases and highlights
     // follow the changing normals of each section around the joint.
-    void triangle(const Vertex &a,const Vertex &b,const Vertex &c,Material mat){
+    void triangle(const Vertex &a,const Vertex &b,const Vertex &c,Material mat,float winding){
         const Vertex d=b-a,e=c-a;
         float area=d.x*e.y-d.y*e.x;
-        if(std::fabs(area)<.001f)return;
+        // Only sealed tubes have a single visible winding. Open
+        // surfaces keep both faces to preserve their silhouettes.
+        if((winding?area*winding:std::fabs(area))<.001f)return;
         float inv=1.f/area;
         int left=std::max(0,int(std::min({a.x,b.x,c.x})));
         int right=std::min(W-1,int(std::max({a.x,b.x,c.x})));
@@ -144,16 +152,17 @@ struct Scene {
     struct Strip {
         Scene& scene;
         Material material;
+        float winding;
         int row=0;
         Vertex rings[2][sides+1];
-        Strip(Scene &scene, Material mat):scene(scene),material(mat){}
+        Strip(Scene &scene, Material mat,float face=0):scene(scene),material(mat),winding(face){}
         void point(int i, Vertex a){rings[row%2][i]=a;}
         void finish(){
             if(row){
                 auto *a=rings[1-row%2],*b=rings[row%2];
                 for(int k=0;k<sides;k++){
-                    scene.triangle(a[k],b[k],b[k+1],material);
-                    scene.triangle(a[k],b[k+1],a[k+1],material);
+                    scene.triangle(a[k],b[k],b[k+1],material,winding);
+                    scene.triangle(a[k],b[k+1],a[k+1],material,winding);
                 }
             }
             row++;
@@ -198,17 +207,17 @@ struct Scene {
                 }
             }
         }
+        // Preserve each unfiltered scanline for symmetric, independent
+        // output samples along both axes.
+        uint32_t prev[W];
         for(int y=first;y<H;y++){
-            int i=y*W+left;
-            auto prev=pixels[i];
-            for(int x=left;x<right-1;x++,i++){
-                auto centre=pixels[i];
-                pixels[i]=blur(prev,centre,pixels[i+1]);
-                prev=centre;
+            auto *row=pixels+y*W;
+            std::memcpy(prev+left,row+left,(right-left)*sizeof(uint32_t));
+            row[left]=blur(prev[left],prev[left],prev[left+1]);
+            for(int x=left+1;x<right-1;x++){
+                row[x]=blur(prev[x-1],prev[x],prev[x+1]);
             }
         }
-        // Keep the original scanline so the filter is symmetric in y.
-        uint32_t prev[W];
         std::memcpy(prev,pixels+first*W,W*sizeof(uint32_t));
         for(int y=first;y<H-1;y++){
             auto *row=pixels+y*W;
@@ -230,7 +239,7 @@ struct Hand {
     // Signals: lift, projected x/y, depth, deviation, flexion, pronation,
     // fan, four finger extensions, thumb extension, thumbs up and pointing.
     Hand(Scene& s,const float* signals,float side):scene(s),p(signals),mirror(side),
-        scale(s.hood?.00173f:.00190f),mat(s.hood?LEATHER:SKIN){
+        scale(s.hood?.00166f:.00175f),mat(s.hood?LEATHER:SKIN){
         float z=p[3],f=1-z/3.45f;
         wrist={-p[1]*side*f,.48f+(p[2]-.48f)*f,z};
         float c=std::cos(p[4]),r=std::sin(p[4]);
@@ -296,7 +305,8 @@ struct Hand {
         }
     };
     void digit(const Path &path,bool thumb,bool back,float flex){
-        Scene::Strip strip(scene,mat);
+        Scene::Strip strip(scene,mat,(thumb==back?mirror:-mirror));
+        V root=(path.point[1]-path.point[0]).unit();
         V tangent=(path.point[3]-path.point[2]).unit();
         V side=thumb?V{-.68f,.74f,.0f}:V{1,0,0};
         float previousRadius=0;
@@ -308,37 +318,49 @@ struct Hand {
             lengths[j]=std::sqrt(d.dot(d));
             cumulative[j+1]=cumulative[j]+lengths[j];
         }
-        for(int step=0;step<=25;step++){
-            float t=std::min(3.f,step/7.f);
+        // A rounded root seats each knuckle inside the palm when viewed
+        // edge-on, including during the lift and a tightly folded fist.
+        for(int step=-3;step<=25;step++){
+            float t=std::max(0.f,std::min(3.f,step/7.f));
             int j=std::min(2,int(t));
             float f=t-j;
             V dir=(path.at(std::min(3.f,t+.11f))-path.at(std::max(0.f,t-.11f))).unit();
             // Parallel transport avoids twisting the material around bent joints.
             side=(side-dir*side.dot(dir)).unit();
             V out=side.cross(dir).unit()*(thumb?-1.f:1.f);
-            float tip=std::max(0,step-21)*pi*.125f;
-            float cap=std::sin(tip)*path.radius[3];
-            V centre=path.at(t)+tangent*cap;
+            // Opposition rolls the thumb around its axis. Transport the
+            // original frame to the next ring, twisting only this section.
+            // The nail stays on the dorsal surface throughout the motion.
+            V across=side;
+            if(thumb){
+                float twist=flex*(.51f+1.37f*sat((t-.15f)/1.8f));
+                float c=std::cos(twist),s=std::sin(twist);
+                across=side*c-out*s;
+                out=out*c+side*s;
+            }
+            float tip=step<0?step*pi/6.f:std::max(0,step-21)*pi*.125f;
+            float cap=std::sin(tip)*(step<0?path.radius[0]:path.radius[3]);
+            V centre=path.at(t)+(step<0?root:tangent)*cap;
             float r=lerp(path.radius[j],path.radius[j+1],f);
             float joints=bell((t-1)/.24f)+bell((t-2)/.24f);
             r*=1+.047f*joints+.034f*bell((t-2.72f)/.32f);
-            float dr=step?(previousRadius-r)*.15f:0.f;
+            float dr=step>0?(previousRadius-r)*.15f:0.f;
             previousRadius=r;
-            float along=(cumulative[j]+lengths[j]*f+cap)/(cumulative[3]+path.radius[3]);
+            float along=(cumulative[j]+lengths[j]*f+std::max(0.f,cap))/(cumulative[3]+path.radius[3]);
             for(int i=0;i<=sides;i++){
                 float angle=pi*(float(i)/sides-.5f);
                 float a=std::sin(angle),b=std::cos(angle)*(back?-1:1);
                 float h=std::cos(tip);
-                V radial=side*a+out*b;
+                V radial=across*a+out*b;
                 float soft=1.f-.09f*joints*sat(b);
-                V pos=centre+(side*a+out*(b*soft))*(h*r);
+                V pos=centre+(across*a+out*(b*soft))*(h*r);
                 V normal=(radial*h+dir*(std::sin(tip)+dr*h)).unit();
                 float width=(thumb?17.f:std::min(22.5f,2.27f*r))*a*h;
                 float u=lerp(path.u0,path.u1,along)-width*uvy*inv*(back?-1.f:1.f)*(thumb?-1.f:1.f);
                 float v=lerp(path.v0,path.v1,along)+width*uvx*inv*(back?-1.f:1.f)*(thumb?-1.f:1.f);
                 float ao=(.985f+.015f*sat(t*2))*(1-.085f*joints*(back?.3f:1.f));
                 if(!thumb && !back)ao*=1.f-.25f*flex*sat(t);
-                strip.point(i,scene.shade(world(pos),rotate(normal),u,v+(scene.hood?701:0),ao,mat,sq(a)));
+                strip.point(i,scene.shade(world(pos),rotate(normal),u,v+(scene.hood?701:0),ao,mat,thumb?sq(sq(a)):sq(a)));
             }
             strip.finish();
         }
@@ -346,10 +368,10 @@ struct Hand {
     void fingers(){
         // MCP origin, abduction, girth, bone lengths. Radial to ulnar.
         static const float ray[4][7]={
-            {28.8f,91,.155f,10.9f,39,23,15},
-            {6.2f,94,.024f,11.35f,43,26,17},
-            {-16.2f,91,-.123f,10.75f,40,24,15},
-            {-36.4f,82,-.30f,9.35f,31,18,13}};
+            {28.8f,91,.202f,10.9f,39,23,15},
+            {6.2f,94,.03f,11.35f,43,26,17},
+            {-16.2f,91,-.149f,10.75f,40,24,15},
+            {-36.4f,82,-.35f,9.35f,31,18,13}};
         static const float maps[2][4][4]={
             {{332,267,357,57},{260,259,267,16},{198,270,187,46},{140,297,91,128}},
             {{774,267,744,55},{847,260,840,17},{913,271,919,51},{971,302,1011,134}}};
@@ -374,16 +396,25 @@ struct Hand {
             }
         }
         float up=p[13],t=1-p[12];
+        // A near edge-on, closed fan is a clap. Keep the thumb close
+        // to the palm plane while the hands pass through contact.
+        float contact=sat((std::fabs(p[6])-.65f)*1.7f)*sat((.72f-p[7])*3.2f);
+        t*=1-.9f*contact;
         Path thumb;
+        // Interpolate directions, preserving each bone length. The arc
+        // comes toward the camera to clear the curled fingers, then settles
+        // closer to the palm as the middle and ring fingers extend.
+        float under=(.58f*(1-p[9])+.42f*(1-p[10]))*(1-.8f*p[14]);
+        auto bone=[&](V open,V folded,V arc,V raised,float length){
+            return along(along(open,folded,t)+arc*(4*t*(1-t)),raised,up).unit()*length;
+        };
         thumb.point[0]={16,22,3};
-        thumb.point[1]=along(along({43,44,7},{41,45,28},t),{48,39,8},up);
-        thumb.point[2]=along(along({62,67,8},{29,65,44},t),{77,49,8},up);
-        thumb.point[3]=along(along({79,84,8},{5,73,51},t),{101,62,6},up);
-        thumb.radius[0]=19; thumb.radius[1]=15;thumb.radius[2]=12.1f;thumb.radius[3]=10.8f;
+        thumb.point[1]=thumb.point[0]+bone({27,22,4},{21,18,22+8*under},{2,-3,5},{32,17,5},39);
+        thumb.point[2]=thumb.point[1]+bone({19,23,1},{-10,16,10+9*under},{3,-4,12},{29,10,0},30);
+        thumb.point[3]=thumb.point[2]+bone({17,17,0},{-24,6,-5+11*under},{2,-6,17},{24,13,-2},25);
+        thumb.radius[0]=17.5f;thumb.radius[1]=13;thumb.radius[2]=11.35f;thumb.radius[3]=9.65f;
         for(int b=0;b<2;b++){
-            // Opposition turns the nail toward the viewer.
-            bool nail=t>.52f?!b:b;
-            thumb.u0=nail?738:381;thumb.v0=440;thumb.u1=nail?613:507;thumb.v1=309;
+            thumb.u0=b?738:381;thumb.v0=440;thumb.u1=b?613:507;thumb.v1=309;
             digit(thumb,true,b,t);
         }
     }
@@ -457,7 +488,20 @@ EXPORT int zero_live_arms(uint32_t* dst,float* depth,int width,int height,
     std::fill(depth,depth+W*H,-2.f);
     Scene renderer{dst,depth,tex,coat,hood!=0,W,0,H};
     if(pose[0]>.001f)Hand(renderer,pose,1.f).render();
-    if(pose[15]>.001f)Hand(renderer,pose+15,-1.f).render();
+    if(pose[15]>.001f){
+        // The arms share depth even when they cross. Filter disjoint
+        // regions independently only if the 8-pixel shadow tiles and the
+        // blur margins cannot overlap.
+        Scene other{dst,depth,tex,coat,hood!=0,W,0,H};
+        Hand(other,pose+15,-1.f).render();
+        if(other.x0>renderer.x1+64){
+            other.finish();
+        }else{
+            renderer.x0=std::min(renderer.x0,other.x0);
+            renderer.x1=std::max(renderer.x1,other.x1);
+            renderer.y0=std::min(renderer.y0,other.y0);
+        }
+    }
     renderer.finish();
     return 1;
 }

@@ -202,7 +202,9 @@ class PersonStage(QWidget):
         beat=HOLD if len(self.hand_steps)==1 else BEAT
         while self.hand_next<len(self.hand_steps) and self.hand_steps[self.hand_next]==Hands():
             self.hand_next+=1
-        if self.hand_next<len(self.hand_steps) and elapsed>=(self.hand_next+1)*beat-.95:
+        # A delayed first paint must leave a readable hold. Debit no more
+        # than a small part of that hold before the pose has been shown.
+        if self.hand_next<len(self.hand_steps) and elapsed>=self.hand_next*beat+LIFT+.25:
             elapsed=self.hand_next*beat+LIFT+.04
             self.hand_started=now-elapsed
         return elapsed
@@ -288,6 +290,7 @@ class PersonStage(QWidget):
         if self.track and self.phase=='speaking' and self.motion:
             level=self.track.pose(now-self.track_start)[1]
         work=None
+        reuse=False
         if self.motion:
             motion=self.rigs[self.faceless].motion
             if self.performance.key in EXPRESSIONS:
@@ -297,7 +300,9 @@ class PersonStage(QWidget):
             self.pose,self.arms=self.performance.sample(now,w/height,body,
                 request[1] if request else None,self.phase,level,self.responsive)
             if max(self.arms[0],self.arms[15])>.001:
-                work=_ARM_WORKER.submit(self.gestures.draw,self.arms,self.faceless)
+                reuse=bool(request and self.gestures.matches(self.arms,self.faceless))
+                if not reuse:
+                    work=_ARM_WORKER.submit(self.gestures.draw,self.arms,self.faceless)
         p=QPainter(self)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         p.fillRect(self.rect(),QColor('#091116'))
@@ -305,12 +310,15 @@ class PersonStage(QWidget):
         p.setClipRect(bounds)
         self._portrait(p,bounds,now,level)
         painted=False
-        if work is not None:
-            if work.result():
+        if work is not None or reuse:
+            native=bool(reuse or work.result())
+            if native and request and not self.performance.transition:
+                native=self.gestures.palms_visible(self.arms)
+            if native:
                 painted=self.gestures.paint(p,bounds)
             else:
-                # Source-only builds without the native library retain a
-                # procedural renderer. Never open a movie as a fallback.
+                # Also cover a blank arm layer. Draw the requested pose
+                # procedurally while keeping the same portrait and clock.
                 from hand_rig import paint_hands
                 paint_hands(p,bounds,left=self.arms[15],right=self.arms[0],
                             left_count=sum(self.arms[23:28]),right_count=sum(self.arms[8:13]),

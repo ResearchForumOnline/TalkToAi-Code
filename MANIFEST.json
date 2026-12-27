@@ -49,7 +49,7 @@
   },
   {
     "path": "README.md",
-    "sha256": "4170461a10b1707d2f3b98fc7dd4af759531db7f77e9e1736b388c243558f4c4"
+    "sha256": "a969782f3e783049a6faf266397264aa3d0ba16ba4746d9debae1338ed4a3503"
   },
   {
     "path": "RELEASE-NOTES.md",
@@ -65,7 +65,7 @@
   },
   {
     "path": "TalkToAi-Code.iss",
-    "sha256": "b15931bbafaa7f2e04211dd53e570bc5f1e05bd12f2e8be0e841968db34d6561"
+    "sha256": "1a715cf15281b38e00efff5415bbfef20215123d16f1481546a92d33328d0e3e"
   },
   {
     "path": "activity_bar.py",
@@ -85,7 +85,7 @@
   },
   {
     "path": "ai_person.py",
-    "sha256": "97bb151f94b7e78b266a46ec0dced24837c77f7cad6003afe9afa80338682232"
+    "sha256": "3697b9c36c391033c4ec43adf7f08ad23466b9397791f810173c38ba70c0a653"
   },
   {
     "path": "amd_runtime.py",
@@ -1277,7 +1277,7 @@
   },
   {
     "path": "hand_actions.py",
-    "sha256": "9c039076e9d3100ef70fbb109c981af9aa8d09617f10820d331e16ba5e2a006c"
+    "sha256": "407bd39318d31bebadf151a4271c68ce87260f7a2c519856d00b8e62eafbf010"
   },
   {
     "path": "hand_controls.py",
@@ -1333,7 +1333,7 @@
   },
   {
     "path": "live_gestures.py",
-    "sha256": "185b86b8fe3560ca0be0224eb18e0c6caa8a608a1f75880c57469b10a7ae5b21"
+    "sha256": "d308d8e5a3c6e775782c6ad7af1953c6a09d79f3b891f96ac4b0ccb8f4f05f61"
   },
   {
     "path": "live_portrait.py",
@@ -1341,7 +1341,7 @@
   },
   {
     "path": "live_voice.py",
-    "sha256": "1f40e1cbf48393e53870ad41a5aed991d950496ff4d38b2a3219605f4ae899a9"
+    "sha256": "068652e4777919a2209d2cf7f2c3f53ec88c3031c3175aa5dadbb3556ccadc91"
   },
   {
     "path": "local_tuning.py",
@@ -1409,7 +1409,7 @@
   },
   {
     "path": "native/person-signal/live_hands.h",
-    "sha256": "b037bad8fc8efc558fb7b63c8f415bd5c24472abc409c5b3534df596103c325a"
+    "sha256": "9299598c3bd6d9e5860934f53f3afe25f0fcfb96fd38d2d81c4850c341375558"
   },
   {
     "path": "native/person-signal/live_portrait.h",
@@ -1497,7 +1497,7 @@
   },
   {
     "path": "person_stage.py",
-    "sha256": "d9bddc7b87b1122eb25102132d5f6ca6d14802ecb74648415dc22ab461db6e05"
+    "sha256": "51e95cd0ea6f8e10a41abf67b9c79a2898462f2185ece48d38727eb3fafeb065"
   },
   {
     "path": "person_video.py",
@@ -1589,7 +1589,7 @@
   },
   {
     "path": "release_checks.py",
-    "sha256": "0fe0c03678d9b54c9b516ccc66ffbee2acd5c7066ef730e619330fdad1366cf3"
+    "sha256": "b49ee7b507aa0e03e5843b5653ee4a7950ff3fe61d4dc99f7aaa56062acc1964"
   },
   {
     "path": "remote_intent.py",
@@ -1964,16 +1964,20 @@
     "sha256": "35f3d55916ea3f87a7b4c21274cc7e431bb7f7e773a9fde56646b86ea9b5b16e"
   },
   {
+    "path": "store/RELEASE_NOTES_1.16.3.0.md",
+    "sha256": "22d94ce92549e5e1dce4ac4e0ced9a81685ebe22787c9565aefcaa1c4fd024e1"
+  },
+  {
     "path": "store/TalkToAiCode.manifest",
     "sha256": "c9f3692376e279cf2fe7e4634a7a91bf24dcb9bc24e3451885955f6a7ac6c836"
   },
   {
     "path": "store/build-msix.ps1",
-    "sha256": "0c782184a40fcc51d00ef33e724ab2c643a4e200bd2d2b70a28e60edcffa2743"
+    "sha256": "286179bce0ad0f3d6ab45fe9d6b57c8c9ed632ea487e5637d1651e47d86ce149"
   },
   {
     "path": "store/build-payload.ps1",
-    "sha256": "93d9c3cb2dae92af9f06034a5e687b0daadbf6f6a3c4a0afd1f29a32de22cd28"
+    "sha256": "7e8195c26bdd6f0315038c2a44a171610cf549838d5b81ac4704bf9a59db39d1"
   },
   {
     "path": "store_update.py",
@@ -2072,6 +2076,10 @@
     "sha256": "f911a63a4bc834b4c13b336e8c62f437624ad12e1219373664fde5d0c2c4843a"
   },
   {
+    "path": "test_call_fingers.py",
+    "sha256": "94ef0f8bacbb94df71926818629101ae0583b9319078cd050ccd685eeeb3aea7"
+  },
+  {
     "path": "test_candidate_apply.py",
     "sha256": "874a21d6757549a1f3e131c6d0f92ad22060edfa458ccb55fe937de2096092fa"
   },
@@ -2140,8 +2148,16 @@
     "sha256": "d491f663817126172125e126b5bd2dc75a757bb9b6297f07fad14006a5a0a358"
   },
   {
+    "path": "test_hand_directions.py",
+    "sha256": "d0f43d15f88f1182b4f6e5667cc6c38bb99886e9af71c74e2e4100a36ad11c44"
+  },
+  {
     "path": "test_hand_rig.py",
     "sha256": "7f841c4ce148023851cf2c9d2743c643dd08aef349aeef443e8cbf93178386d7"
+  },
+  {
+    "path": "test_hand_surface.py",
+    "sha256": "fcf8c5d6f0894704e8db8c752ac70b9cb1e3a5865128a2ad4101b1bf4c3d9690"
   },
   {
     "path": "test_inkling_cuda.py",
@@ -2169,7 +2185,11 @@
   },
   {
     "path": "test_live_gestures.py",
-    "sha256": "a571c35a305c706a30eeb9a8cb1222404326bdc08358151072fa94d6dd24e698"
+    "sha256": "105faafb5d8ed89b3b84cca1cb82cda302c88905c7cdef798ebdafe394e80aec"
+  },
+  {
+    "path": "test_live_hand_voice.py",
+    "sha256": "7217de79dcd5f9f46e3ed6ee36db71f1914fe2aa4d7d923fa9a94cb7cc6ad756"
   },
   {
     "path": "test_live_motion.py",
@@ -2453,7 +2473,7 @@
   },
   {
     "path": "updates.py",
-    "sha256": "5b2adf5549a473596da60be25abcc510c8141fe107f4e09bda8fbb92626ad477"
+    "sha256": "aa244349b52d233d44341c8d7599d96e69aaebcdd6b5c984f1ffeaa91e534c27"
   },
   {
     "path": "voice_call_bar.py",

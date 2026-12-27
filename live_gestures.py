@@ -104,21 +104,32 @@ def _arm(amount,now,side,count,kind,age,width,pace,beat,style):
     fan=1.11
     digits=[_unit(count-i) for i in range(5)]
     up=point=0.
-    if kind=='wave':
+    if kind=='count':
+        # Keep the palm to the side of the face. Small asynchronous wrist
+        # corrections follow breathing without sweeping across the camera.
+        drift=.0015*sin(phase*1.67)+.00055*sin(phase*3.38)
+        x=min(.357,width*.5-.184)
+        y=.314+.008*side+.0026*sin(phase*1.53)
+        z=.406+.006*cos(phase*1.69)
+        roll=-.073+.017*side+drift*2
+        pitch=.035+.013*sin(phase*1.58)
+        turn=-.16+.021*cos(phase*1.48)
+        fan=1.09
+    elif kind=='wave':
         # The wrist changes direction before the fingertips. Vary sweep
         # duration and handedness without accumulating integration drift.
-        a=(age-.54)*pace*7.17+.13*sin(4.23*age)+side*.42
+        a=(age-.54)*pace*5.76+.10*sin(4.23*age)+side*.36
         power=_ease((age-.27)/.45)*_ease((2.98-age)/.62)
         amplitude=min(1.,max(.32,(width-.91)*2.56))
         x=min(x,width*.5-.207-.047*amplitude)
         wave=sin(a)*power
-        x-=.032*sin(a+.75)*power*amplitude
-        y+=.043+.016*cos(a-.27)*power
-        z+=.044*wave
-        roll+=.34*wave*amplitude+.043*style
-        pitch+=.12*cos(a-.32)*power
-        turn+=.31*sin(a+.31)*power
-        fan=1.13+.14*wave
+        x-=.017*sin(a+.75)*power*amplitude
+        y+=.018+.009*cos(a-.27)*power
+        z+=.022*wave
+        roll+=.225*wave*amplitude+.031*style
+        pitch+=.08*cos(a-.32)*power
+        turn+=.19*sin(a+.31)*power
+        fan=1.07+.062*wave
         digits=[.932+.061*sin(a-.21*i) for i in range(4)]+[.91+.061*wave]
     elif kind=='thumbs':
         x-=.064
@@ -149,7 +160,7 @@ def _arm(amount,now,side,count,kind,age,width,pace,beat,style):
         pitch=.025
         fan=.29
         digits=[.993,.993,.989,.972,.64]
-    elif kind in ('shrug','explain','accent'):
+    elif kind in ('shrug','explain'):
         open_up=kind=='shrug'
         a=age*pace*4.5+side*1.84
         x-=.046 if open_up else .078+.031*cos(a)
@@ -204,10 +215,6 @@ class Gestures:
         self.transition=None
         self.style=self.rng.uniform(-1,1)
         self.pace=1.
-        self.next_accent=0.
-        self.speaking_at=None
-        self.accent=-100.
-        self.accent_side=1
 
     @property
     def explicit(self):
@@ -216,8 +223,6 @@ class Gestures:
     def interrupt(self,now):
         self.queue.clear()
         self.key=''
-        self.accent=-100.
-        self.speaking_at=None
         if self.last!=DOWN:
             self.transition=(now,self.last)
 
@@ -252,22 +257,13 @@ class Gestures:
             kind=''
         if counts is not None:
             kind='count'
-            self.accent=-100.
-        elif not self.key and phase=='speaking' and responsive:
-            # An occasional low, open-palm emphasis on an actual vocal stress.
-            if self.speaking_at is None:
-                self.speaking_at=now
-            if now-self.speaking_at>1.8 and now>self.next_accent and level>.54:
-                self.accent=now
-                self.accent_side=self.rng.choice((-1,1))
-                self.next_accent=now+self.rng.uniform(4.5,9.)
-            if 0<=now-self.accent<1.64:
-                kind='accent'
-                age=now-self.accent
-                lift=.90*_ease(age/.59)*_ease((1.64-age)/.62)
-        else:
-            self.speaking_at=None
-            self.accent=-100.
+        # Speech continues to drive the portrait. Never invent a hand
+        # movement from microphone level or attach a wave to an answer.
+        arm_time=now
+        if kind=='count' and counts is not None and not self.transition:
+            # Sample tiny stabilising movements at 12 Hz. Lift and finger
+            # extensions below still use the exact animation clock.
+            arm_time=int(now*12)/12
         arms=()
         for side,name in ((1,'right'),(-1,'left')):
             amount,count=0.,5.
@@ -279,9 +275,8 @@ class Gestures:
                 count=NUMBERS.index(self.key)+1
             elif kind in ('shrug','clap','dance','explain') or self.key.endswith('_both'):
                 amount=lift
-            elif ((kind=='accent' and side==self.accent_side) or
-                  (kind in ('wave','thumbs','point','think') and
-                   side==(-1 if self.key.endswith('_left') else 1))):
+            elif (kind in ('wave','thumbs','point','think') and
+                  side==(-1 if self.key.endswith('_left') else 1)):
                 amount=lift
             # When switching from a raised hand, aim directly at the new
             # pose. The crossfade below supplies the approach to that pose.
@@ -289,7 +284,7 @@ class Gestures:
                 start,old=self.transition
                 if old[0 if side==1 else 15]>.55 and now-start<.69:
                     amount=1.
-            arms+=_arm(amount,now,side,count,kind,age,width,self.pace,level,self.style)
+            arms+=_arm(amount,arm_time,side,count,kind,age,width,self.pace,level,self.style)
         if self.transition:
             start,old=self.transition
             f=_ease((now-start)/.53)
@@ -356,8 +351,28 @@ class ArmSurface:
     def __init__(self):
         self.layer=QImage()
         self.depth=None
+        self._drawn=None
+
+    def matches(self,arms,hood):
+        return self._drawn==(arms,hood) and not self.layer.isNull()
+
+    def palms_visible(self,arms):
+        # A native success code alone does not establish that the layer
+        # contains a palm. Inspect the projected centre of each raised hand.
+        if self.layer.isNull():
+            return False
+        h=self.layer.height()
+        for base,side in ((0,-1),(15,1)):
+            if arms[base]<.99:
+                continue
+            x=round(self.layer.width()*.5+side*arms[base+1]*h)
+            y=round((1.-arms[base+2]-.093)*h)
+            if not self.layer.valid(x,y) or self.layer.pixelColor(x,y).alpha()<128:
+                return False
+        return True
 
     def draw(self,arms,hood):
+        self._drawn=None
         if not _renderer() or len(arms)!=30:
             return False
         if self.layer.isNull():
@@ -365,9 +380,12 @@ class ArmSurface:
             self.depth=(ctypes.c_float*(1088*800))()
         tex=materials()
         coat=materials('sleeve')
-        return bool(not tex.isNull() and not coat.isNull() and _renderer()(_bits(self.layer),ctypes.addressof(self.depth),
+        ok=bool(not tex.isNull() and not coat.isNull() and _renderer()(_bits(self.layer),ctypes.addressof(self.depth),
                     self.layer.width(),self.layer.height(),_bits(tex),tex.width(),tex.height(),
                     _bits(coat),coat.width(),coat.height(),hood,(ctypes.c_float*30)(*arms),len(arms)))
+        if ok:
+            self._drawn=(tuple(arms),hood)
+        return ok
 
     def paint(self,p,bounds):
         if self.layer.isNull():

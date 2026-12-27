@@ -55,14 +55,15 @@ class Controls(unittest.TestCase):
         self.assertEqual(g.sample(101.,1.,NEUTRAL)[1],arms)
         self.assertEqual(g.sample(101.79,1.,NEUTRAL)[1],DOWN)
 
-    def test_emphasis_requires_speech_and_can_be_disabled(self):
+    def test_ordinary_speech_keeps_arms_at_rest_even_when_loud(self):
         for responsive,phase,volume in ((True,'listening',.8),(False,'speaking',.8),
                                         (True,'speaking',.1),(True,'speaking',.92)):
             g=Gestures(11)
             samples=[g.sample(n/30,1.3,NEUTRAL,None,phase,volume,responsive)[1]
                      for n in range(130)]
-            expected=responsive and phase=='speaking' and volume>.54
-            self.assertEqual(any(s!=DOWN for s in samples),expected)
+            self.assertTrue(all(s==DOWN for s in samples))
+            g.play(['wave'],5.)
+            self.assertEqual(g.sample(6.,1.3,NEUTRAL,None,phase,volume,responsive)[1][0],1.)
 
 
 @unittest.skipUnless(_renderer(),'build the native renderer first')

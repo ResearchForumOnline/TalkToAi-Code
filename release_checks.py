@@ -204,7 +204,7 @@ def _check_live_hands():
                     return False
                 targets=hand_pose(poses,1.2)[1]
                 arms=Gestures(42).sample(1.2,1.36,(0.,)*14,targets)[1]
-                if not surface.draw(arms,hood):
+                if not surface.draw(arms,hood) or not surface.palms_visible(arms):
                     return False
                 for side,(x,n) in enumerate(((0,right),(578,left))):
                     region=surface.layer.copy(x,0,510,570)
@@ -223,7 +223,15 @@ def _check_live_hands():
                 page.voice.active=True
                 page.voice.muted=True
                 stage=page.stage
+                quiet=Gestures(14)
+                from live_gestures import DOWN
+                if any(quiet.sample(n/30,1.15,(0.,)*14,None,'speaking',.92,True)[1]!=DOWN
+                       for n in range(360)):
+                    return False
                 for text,expected in (
+                        ('AI Person, show me all your fingers please',Hands(5,5)),
+                        ('Show me two fingers on your left hand',Hands(2)),
+                        ('Now three on the other hand',Hands(None,3)),
                         ('Show two fingers and one finger. Right hand, left hand.',Hands(1,2)),
                         ('Two fingers on one hand and three on the other',Hands(3,2)),
                         ('I did not see anything',Hands(3,2)),

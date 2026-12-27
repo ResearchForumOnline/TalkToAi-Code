@@ -26,7 +26,7 @@ from model_library import DEFAULT_LOCAL_LARGE_MODEL
 from quantum_math import quantum_reply
 from evidence_graph import evidence_reply
 from person_stage import MOODS, PersonStage
-from person_video import GESTURES, actions_for
+from person_video import GESTURES
 from session_store import atomic_write
 from voice_call_bar import CallBar
 from zero_character import (CALL_MODELS, IDENTITY, NAMES, ORIGINAL, PERSON_MODEL, ZERO, ZERO_MODEL,
@@ -585,6 +585,7 @@ class PersonPage(QWidget):
         self.actions=[]
         self.invited_demo=False
         self.voice = LiveVoice(state, self, persona=True)
+        self.voice.hand_command = lambda text: self.call_control(text, hands_only=True)
         self.events = _Events(self)
         self.events.event.connect(self._event, Qt.QueuedConnection)
         self.events.warmed.connect(self._warmed, Qt.QueuedConnection)
@@ -1264,8 +1265,6 @@ class PersonPage(QWidget):
             self.warn('')
             self.warm_model()
             self.voice.start()
-            if self.stage.motion:
-                self.stage.perform(['hello'])
 
     def _model_changed(self):
         if self._restoring:
@@ -1332,12 +1331,12 @@ class PersonPage(QWidget):
         self.caption.setText(text if len(text)<=210 else text[:6]+'… '+text[-194:])
         self.caption.setVisible(bool(text and self.captions.isChecked()))
 
-    def call_control(self, text):
+    def call_control(self, text, *, hands_only=False):
         from run_control import control_intent
         from hand_actions import (Hands, hand_sequence, sequence_reference, missed_gesture, hand_clarification,
                                   keep_requested, last_missed_pose)
         body = _ZERO_ADDRESS.sub('',text).strip(' ,.!?')
-        if character := requested_character(body):
+        if not hands_only and (character := requested_character(body)):
             self.set_character(character)
             self.info.setText(NAMES[character]+' selected')
             if self.voice.active and not self.voice.responding:
@@ -1352,8 +1351,10 @@ class PersonPage(QWidget):
         missed=missed_gesture(body)
         if missed and previous is None:
             previous=last_missed_pose(self.history)
-        poses = (previous,) if missed and previous else hand_sequence(body, previous)
+        poses = (previous,) if missed and previous else hand_sequence(text, previous)
         cue=() if poses else live_gestures.direction(text)
+        if hands_only and (not self.voice.responding or not (poses or cue)):
+            return False
         clarify='' if poses or cue else hand_clarification(body)
         keep=missed or keep_requested(body) or (self.stage.keep_pose and bool(playing) and
             body.lower() in ('switch hands','swap hands','now the other hand','other hand'))
@@ -1362,7 +1363,11 @@ class PersonPage(QWidget):
         style = requested_style(text)
         replay = re.fullmatch(r'(?:please )?(?:say that again|repeat (?:that|your last (?:reply|answer)))(?: please)?',body,re.I)
         stop = control_intent(body) == 'stop' or body.lower()=='stop zero'
-        checklist=task_checklist.call_command(self.todo,body)
+        if hands_only and (stop or selected or effect or style or replay):
+            return False
+        if poses or cue or stop:
+            self.invited_demo=False
+        checklist=None if hands_only else task_checklist.call_command(self.todo,body)
         if not (style or replay or stop or poses or cue or selected or effect or checklist or clarify):
             return False
         # Gestures can be directed during a spoken or streaming reply. Keep
@@ -1485,9 +1490,12 @@ class PersonPage(QWidget):
             return
         self.retry_text=''
         self.retry_button.hide()
-        self.last_hands = None
+        # Let an explicit count finish while the next answer starts. A held
+        # pose lasts until a new gesture, Hands down, Stop or leaving the call.
+        if not self.stage.hand_steps:
+            self.last_hands = None
         self.hand_entry = None
-        if self.stage.hand_steps or self.stage.priority:
+        if self.stage.priority:
             self.stage.interrupt()
         self.turn_repo = ''
         match=_CODE_BRIEF.fullmatch(text.strip()) if self.code_draft else None
@@ -1532,7 +1540,7 @@ class PersonPage(QWidget):
                     QTimer.singleShot(0, self.voice.listen)
                 return
         if self.stop_event or self.voice.responding:
-            self.cancel_reply()
+            self.cancel_reply(keep_hands=bool(self.stage.hand_steps))
             self.voice.output.stop()
         self.warn('')
         if task_checklist.call_plan(self.todo,_ZERO_ADDRESS.sub('',text)):
@@ -1542,8 +1550,12 @@ class PersonPage(QWidget):
         self.select_expression()
         alongside=mixed_gesture(text)
         self.invited_demo=bool(self.stage.motion and not alongside and invites_demo(text))
-        actions=self.actions=[a for a in actions_for(text) if a not in live_gestures.NUMBERS]
-        gestures=list(live_gestures.LABELS)
+        # Full gesture directions were handled locally. For mixed requests
+        # require an explicit action clause, never a greeting or a quoted verb.
+        clauses=re.split(r'[,;.!]?\s+(?:and |then |and then )(?=(?:tell|say|explain|read|describe|answer|give)\b)',
+                         text, maxsplit=1, flags=re.I)
+        actions=self.actions=list(live_gestures.direction(clauses[0])) if len(clauses)==2 and not alongside else []
+        gestures=list(live_gestures.LABELS) if self.invited_demo else []
         moods=[] if self.stage.faceless else list(MOODS)
         performance_note = ('Voice call is active.' if self.voice.active else 'This turn is typed. Voice call is off.')
         if self.create_in_studio:
@@ -1553,7 +1565,9 @@ class PersonPage(QWidget):
         if self.voice.active:
             performance_note += ' Microphone is muted.' if self.voice.muted else ' Microphone input is enabled.'
         if self.stage.motion:
-            performance_note += ' Available silent cues: '+', '.join(dict.fromkeys([*moods,*gestures,'one','two','three','four','five']))+'.'
+            cues=[*moods,*gestures,*(live_gestures.NUMBERS if self.invited_demo else ())]
+            if cues:
+                performance_note += ' Available silent cues: '+', '.join(dict.fromkeys(cues))+'.'
             performance_note += (' The app animates hands locally for direct instructions like '
                                  '“Raise your left arm”, “Show four fingers” and “Count to ten on your fingers”. '
                                  'Left and right are yours as you face the caller. You cannot see their hands. '
@@ -1635,13 +1649,14 @@ class PersonPage(QWidget):
                 and self.mood.currentData()=='auto'):
             if mood in MOODS:
                 self.stage.expression(mood,brief=True)
-            elif self.stage.motion and mood in ('one','two','three','four','five'):
+            elif self.invited_demo and self.stage.motion and mood in live_gestures.NUMBERS:
                 from hand_actions import hand_sequence
                 poses=hand_sequence('show '+mood+' fingers')
                 self.last_hands=poses[-1]
                 self.stage.show_hands(poses)
                 self.invited_demo=False
-            elif self.stage.motion and mood in live_gestures.LABELS:
+            elif self.invited_demo and self.stage.motion and mood in live_gestures.LABELS:
+                self.invited_demo=False
                 self.stage.perform([mood],brief=True)
         if content:
             if self.first_text_seconds is None and self.turn_started is not None:
@@ -1730,7 +1745,7 @@ class PersonPage(QWidget):
                 self.controls.show_state('ready','Ready to call')
                 self.stage.status('ready','Ready to call')
 
-    def cancel_reply(self):
+    def cancel_reply(self, *, keep_hands=False):
         self.serial += 1
         self.voice_turn=None
         self.voice_entry=None
@@ -1738,7 +1753,10 @@ class PersonPage(QWidget):
             self.history[-1]['superseded']=True
             self.save()
         self.live_caption = ''
-        self.stage.interrupt()
+        if keep_hands:
+            self.stage.playback(None)
+        else:
+            self.stage.interrupt()
         if self.stop_event:
             self.stop_event.set()
         self.stop_event = None

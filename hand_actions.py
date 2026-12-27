@@ -52,7 +52,8 @@ def _counting(body):
         span=re.sub(r'^(one|1) to turn$',r'\1 to ten',span)
     else:
         span=re.sub(r'^(?:count(?: down)?|show(?: me)?|hold up|raise) (?:from )?', '',body)
-        span=re.sub(r'(?: fingers?| (?:on|with|using) (?:(?:your|my) )?(?:fingers|hands?|right hand|left hand))$', '',span)
+        span=re.sub(r'(?: fingers?| (?:on|with|using) (?:(?:your|my) )?'
+                    r'(?:fingers|hands?|right hand|left hand|both (?:of your )?hands))$', '',span)
     match=re.fullmatch(fr'({_VALUE})\s*(?:to|through|up to|[-–])\s*({_VALUE})',span)
     if match:
         a,b=(_COUNT[t] for t in match.groups())
@@ -60,6 +61,8 @@ def _counting(body):
         a,b=_COUNT[span],0
     elif body.startswith('count ') and re.fullmatch(fr'(?:up )?to {_VALUE}',span):
         a,b=1,_COUNT[span.split()[-1]]
+        if b==0:
+            return ()
     else:
         return ()
     left='left hand' in body
@@ -244,6 +247,12 @@ def _spoken_hand(body,previous):
     if not _FINGERS.search(body):
         return body
     body=_hand_words(body)
+    # Only an explicit hand request can be repeated without prior context.
+    body=re.sub(fr'^({_DIRECTION} .+) again$',r'\1',body)
+    body=re.sub(fr'^({_DIRECTION}) all (?:of )?(?:your |the )?(5|five|10|ten) (?:of your )?fingers\b',
+                r'\1 \2 fingers',body)
+    body=re.sub(fr'^({_DIRECTION} {_DIGIT} fingers?) each$',r'\1 on each hand',body)
+    body=re.sub(r'^count (?:with|using) (?:your )?fingers ', 'count on your fingers ',body)
     body=re.sub(r'\b(?:exactly |just |only )+(?=(?:'+_VALUE+r') fingers?\b)','',body)
     body=re.sub(r'\b(?:too|to) fingers\b','two fingers',body)
     body=re.sub(r'\b(?:for|fore) fingers\b','four fingers',body)
@@ -326,17 +335,43 @@ def sequence_reference(text, steps, presented):
     # after "left arm then right arm" amends the last side named. A swap
     # or a repeat refers to the first pose coming into view instead.
     if len(steps)==2 and len(text)<=320:
-        body=_spoken_hand(spoken_direction(text),steps[-1])
-        if re.fullmatch(fr'(?:now|then) {_DIGIT}(?: fingers?)?',body):
+        # Read the time word before _hand_words strips it in full requests.
+        body=spoken_direction(text)
+        if (re.fullmatch(fr'(?:now|then)[, ]+(?:(?:show me|show us|hold up) )?{_DIGIT}(?: fingers?)?',body)
+                or re.fullmatch(fr'(?:now|then) {_DIGIT}(?: fingers?)?',_spoken_hand(body,steps[-1]))):
             return steps[-1]
     return steps[0]
+
+
+_HAND_ADDRESS = re.compile(
+    r'^\s*(?:(?:hi|hey|hello|ok(?:ay)?|please)[\s,.!]+)?'
+    r'(?:(?:agent )?zero|a[. ]?i\.? person)\b[\s,:.!–—-]+', re.I)
+_OPEN_FINGERS = re.compile(
+    r'(?:show(?: me| us)?|hold(?: up)?|put(?: up)?|raise|spread(?: out)?) '
+    r'(?:all (?:of )?)?(?:your |the )?fingers(?: up)?'
+    r'(?: (?:on|with|of) (?:your )?(?:(?:both|each) (?:of your )?hands?|(left|right|one) hand))?')
 
 
 def hand_sequence(text, previous=None):
     """Only consume complete directions. Never silently drop a compound question."""
     if len(text) > 320:
         return ()
-    body = _spoken_hand(_PIN.sub('',spoken_direction(text)),previous)
+    text,addressed=_HAND_ADDRESS.subn('',text)
+    # In this position "zero" is a count. The shared speech normaliser
+    # otherwise strips it as a trailing address to Agent Zero.
+    text=re.sub(r'\b(hold\s+up|show\s+(?:me|us))\s+zero\b',r'\1 0',text,flags=re.I)
+    body=spoken_direction(re.sub(r'^\s*sir[ ,.!]+','',text,flags=re.I))
+    body=_spoken_hand(_PIN.sub('',body),previous)
+    # A bare "show me two" could be asking for examples. Only resolve it
+    # after a pose or when the caller explicitly addresses the performer.
+    short=re.fullmatch(fr'(?:now[, ]+)?(hold up|show me|show us) ({_VALUE})',body)
+    if short and (short[1]=='hold up' or addressed or (previous and previous!=Hands())):
+        body='show '+short[2]+' fingers'
+    opened=_OPEN_FINGERS.fullmatch(body)
+    if opened:
+        body='show '+{'left':'left hand','right':'right hand','one':'hand'}.get(opened[1],'hands')
+    elif re.fullmatch(r'open (?:both |your |both your |both of your )?hands',body):
+        return (Hands(5,5),)
     if re.fullmatch(r'(?:show(?: me)?|give(?: me)?|make|do|flash) (?:a |the )?(?:peace|victory|v) sign',body):
         return (Hands(None,2),)
     if _DOWN.fullmatch(body):
@@ -349,7 +384,8 @@ def hand_sequence(text, previous=None):
             'right hand, left hand','right hand left hand','left hand, right hand','left hand right hand'):
         return (previous if body.startswith('right') else Hands(previous.right,previous.left),)
     if (_FINGERS.search(body) or (previous and body.startswith('count ')) or
-            body.startswith(('count down from ','count from '))):
+            body.startswith(('count down from ','count from ')) or
+            re.fullmatch(fr'(?:now[, ]+)?count (?:up )?to {_VALUE}',body)):
         counts=_counting(body)
         if counts:
             return counts

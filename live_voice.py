@@ -432,6 +432,9 @@ class LiveVoice(QObject):
         super().__init__(parent)
         self.capture = VoiceController(state, self)
         self.capture.refine_calls = persona
+        # Optional video-call hook. A true result means the full direction
+        # was handled locally. It must leave all other input untouched.
+        self.hand_command = None
         self.output = SpeechOutput(state, self, persona=persona)
         self.capture.dictated.connect(self._heard)
         self.capture.speechStarted.connect(self._onset)
@@ -570,6 +573,14 @@ class LiveVoice(QObject):
             QTimer.singleShot(0, self.listen)
             return
         if self.responding and self.headphones:
+            # A caller can direct the hands while waiting for a reply or
+            # between phrases. Never forward anything overlapping playback.
+            if (self.output.persona and self.active and not self.muted
+                    and self.hand_command is not None and len(text) <= 320
+                    and not re.search(r"\b(?:stop|cancel|pause|halt|no|not|never|don['’]?t)\b", text, re.I)
+                    and self.hand_command(text.strip()) is True):
+                QTimer.singleShot(0, self.listen)
+                return
             self.interrupt(keep_mic=True)
         if self.headphones:
             # Recognition can return the interrupted audio tail with the fresh request.
