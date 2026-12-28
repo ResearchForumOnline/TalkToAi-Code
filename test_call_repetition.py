@@ -19,6 +19,31 @@ ENDING = 'the bicycle by the station has a light and a bell on its handlebars.'
 
 
 class RepetitionTests(unittest.TestCase):
+    def test_spoken_product_names_keep_uncertainty_visible(self):
+        from model_identity import call_about_question
+        for body, topic in [('Can you explain Z chip?', 'zchip'), ('What is zee chip?', 'zchip'),
+                            ('Explain Zed Math Code', 'zmath'), ('What is V fourteen binary?', 'v14')]:
+            self.assertEqual(call_about_question(body, typed=False), (topic, ''))
+        for body, name in [('What is Zen Chimp?', 'ZChip'), ('What is Z-Chimp?', 'ZChip'),
+                           ('What is Z-Moth?', 'ZMath')]:
+            self.assertEqual(call_about_question(body, typed=True), (None, ''))
+            history = [dict(role='user', content=body)]
+            events = []
+            with patch('ai_person.installed_choice', return_value=(ZERO_MODEL, True, {})):
+                ai_person.reply('.', history, 'auto', Event(), lambda *e: events.append(e), typed=False)
+            self.assertEqual(history[-1]['content'], body)
+            answer = events[-1][1]
+            self.assertTrue(answer['spoken'].startswith(f'Did you mean {name}? '))
+            self.assertIn('optional' if name=='ZChip' else 'language', answer['content'])
+            self.assertNotIn('/v14', answer['spoken'])
+
+    def test_ordinary_speech_is_not_a_product_question(self):
+        from model_identity import call_about_question
+        for body in ('What is a chip?', 'What is a chimp?', 'What is Zen?',
+                     'What is Zen Chimp eating?', 'Explain a microchip', 'What is "Zen Chimp"?',
+                     'What is a moth?', 'Explain Z Chip and run my script', 'Open Z-Moth.txt'):
+            self.assertEqual(call_about_question(body, typed=False), (None, ''), body)
+
     def test_call_distinguishes_the_actual_model_from_the_optional_edition(self):
         for model, lead in [('spectramind-q', 'Your selected'), (ZERO_MODEL, 'The optional')]:
             with patch('ai_person.installed_choice',return_value=(model, True, {})):

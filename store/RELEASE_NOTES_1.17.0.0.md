@@ -11,6 +11,7 @@ Open **Models → Media → Test local engine** to check a selected workflow. Th
 * Choose **Type and listen** to start with the microphone off. Interrupt, switch characters or end the call to stop old audio. You can keep typing while you listen.
 * Auto prefers an installed Qwen3.5 9B when the alternative is one of the two 9B character models. Select a model directly to keep it pinned. This changes call routing without replacing any weights.
 * Ask **What model are you?** for the model selected in that conversation. Calls can use a different model from Chat.
+* Try **What is Z Chip?** or **Explain V fourteen** aloud. If speech recognition produces a familiar soundalike, the reply checks what you meant and leaves your original transcript visible.
 * Agent Zero checks recent answers before speaking and retries a near-duplicate with fresh context. The check can briefly delay the first words. Explicit requests to repeat remain available.
 * Type **Calculate 38 * 57** or **/v14 encode -7** in AI Person. Try **/v14 inspect 3629**, **/v14 check** or **/v14 dot 3 -4 | -5 2** to trace a signed calculation. Signed ZMath and ZChip readings are labeled separately.
 

@@ -54,6 +54,35 @@ def about_question(text):
     return None
 
 
+def call_about_question(text, *, typed):
+    """Keep the original transcript. Treat uncertain spoken names as suggestions."""
+    topic = about_question(text)
+    if typed or topic:
+        return topic, ''
+    line = ' '.join(text.casefold().replace('’', "'").split()).strip(' .?!')
+    # A global Whisper glossary can turn unrelated words into product names.
+    # Limit alternatives to short, complete questions in voice calls.
+    match = re.fullmatch(
+        r"(?:(?:please|so|sir|agent zero)[ ,]+)*(?:what(?:'s| is)|(?:can you )?explain|tell me about)"
+        r" (?:your )?(.+?)(?:,? (?:please|sir))?", line)
+    if not match:
+        return None, ''
+    name = match[1]
+    if re.fullmatch(r'z(?:ee|ed)?[ -]?chip', name):
+        return 'zchip', ''
+    if re.fullmatch(r'z(?:ee|ed)?[ -]?math(?: code)?', name):
+        return 'zmath', ''
+    if re.fullmatch(r'v(?:ee)?[ -]?(?:fourteen|14)(?: binary)?', name):
+        return 'v14', ''
+    # Reproduced with English speech recognition delivering "Zen Chimp" for
+    # "Z Chip" and "Z-Moth" for "Z Math". Never silently rewrite these.
+    if name in ('zen chimp', 'zenchimp', 'z-chimp', 'z chimp'):
+        return 'zchip', 'Did you mean ZChip? '
+    if name in ('z-moth', 'z moth'):
+        return 'zmath', 'Did you mean ZMath? '
+    return None, ''
+
+
 def about_answer(topic, identity, *, fit3=False, pc_pilot=False):
     if topic == 'intro':
         return identity

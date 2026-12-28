@@ -85,7 +85,7 @@
   },
   {
     "path": "ai_person.py",
-    "sha256": "6f2e53a43508bd25c5ded0c8e9e3cc7bad447fe6b80dd96f6c8036f89b53f2c0"
+    "sha256": "2f69637770e7342800ea8c3237c7ee5abd0fa23010328907ac639ec82ff6ddc8"
   },
   {
     "path": "amd_runtime.py",
@@ -1385,7 +1385,7 @@
   },
   {
     "path": "model_identity.py",
-    "sha256": "c6b9d11c715d26841464f5753f071ab1db7ca47fb5fb93187996dbfb3af045e0"
+    "sha256": "f26e56abc727c09a0f157bcd5427882fd3117777163117edc7ee38975e1b6124"
   },
   {
     "path": "model_library.py",
@@ -1981,7 +1981,7 @@
   },
   {
     "path": "store/RELEASE_NOTES_1.17.0.0.md",
-    "sha256": "7468638f713a1c8808e0293640c19008fe8606d8dc6aba1bc89f184fb6c4960f"
+    "sha256": "d38e8588e1de636af03dc8530712eaf19bf5ae26b056efdf2b28e648f975350a"
   },
   {
     "path": "store/TalkToAiCode.manifest",
@@ -2105,7 +2105,7 @@
   },
   {
     "path": "test_call_repetition.py",
-    "sha256": "8a77c5a9361853cacaceb9415245a6503ae0f2dd05e4e2ae85d54256610fc3a6"
+    "sha256": "77677b63c6e979b4f8f60cdf733af3f75af3e9ea00af2c64c23e5ac8775f465e"
   },
   {
     "path": "test_candidate_apply.py",

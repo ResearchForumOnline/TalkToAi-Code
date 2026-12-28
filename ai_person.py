@@ -661,10 +661,10 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
     if stop.is_set():
         return
     emit('model', model)
-    from model_identity import identity_question, route_identity, about_question, about_answer
-    topic = about_question(body)
+    from model_identity import identity_question, route_identity, call_about_question, about_answer
+    topic, clarification = call_about_question(body, typed=typed)
     if topic in ('zchip', 'v14', 'zmath') and not query:
-        text = about_answer(topic, '', fit3=model == 'spectramind-q').replace('**', '')
+        text = clarification + about_answer(topic, '', fit3=model == 'spectramind-q').replace('**', '')
         emit('message', {'role':'assistant', 'content':text, 'spoken':text.split(' Try ')[0]})
         return
     if identity_question(body):
