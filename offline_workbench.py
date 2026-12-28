@@ -77,7 +77,7 @@ class LocalToolsDialog(QDialog):
         location = QLabel('Selected folder: ' + str(project))
         location.setTextFormat(Qt.PlainText);location.setWordWrap(True)
         layout.addWidget(location)
-        tabs = QTabWidget();layout.addWidget(tabs, 1)
+        tabs = self.tabs = QTabWidget();layout.addWidget(tabs, 1)
         inspect = QWidget();checks = QVBoxLayout(inspect)
         self.commands = QListWidget();self.commands.setObjectName('local_command_list')
         for item in OFFLINE_COMMANDS:
@@ -154,7 +154,8 @@ class LocalToolsDialog(QDialog):
         if 0 <= index < len(self.templates):
             self.template_detail.setText(self.templates[index]['description'])
             if not self.project_name_edited:
-                base='neon-drift' if self.template.currentData()=='browser-game' else 'taskbox'
+                base={'browser-game':'neon-drift','python-cli':'taskbox',
+                      'zmath-code':'v14-signals'}[self.template.currentData()]
                 candidate=base
                 for number in range(2,1002):
                     if not os.path.lexists(self.project_root/candidate):break

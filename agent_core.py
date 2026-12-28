@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 from agent_workflow import (ToolCatalog, PLAN_TOOL, normalize_plan, previous_plan, validate_calls, check_evidence,
                             NEW_FILE_FORMAT, new_file_call, checked_file_call, promises_project_file, missing_python_probe)
 from process_jobs import ProcessJobs
+from project_checks import ZM_UNVERIFIED, ZM_REVIEW
 from workspace_outputs import read_batch, register_output
 from progress_guard import CommandProgressGuard, DiscoveryProgressGuard, source_excerpt
 from computer_tools import INPUT_ACTIONS as COMPUTER_INPUTS, compact_observation, preview_size
@@ -1252,6 +1253,8 @@ class ProjectTools:
                 if not checks['commands']:
                     standalone=check_edited_files(self.path(change['path']) for change in self.changes)
                     if standalone:return standalone
+                    if checks['engine']=='ZMath Code':
+                        return ZM_UNVERIFIED
                     raise ValueError(checks['note'])
                 results=[]
                 for check in checks['commands']:
@@ -1424,7 +1427,7 @@ def run_conversation(url, model, history, cancel, emit, performance=None, *, foc
     return conversational_reply(url, model, history, cancel, emit, performance, stream_chat, focus=focus)
 
 
-def run_agent_zero(url, model, history, project, act, cancel, emit, rounds=16, performance=None, jobs=None, task_kind='code', keep_going=False, task_goal=None, app_preferences=None, preference_change_notify=None, mcp_config=None, *, focus=None):
+def run_agent_zero(url, model, history, project, act, cancel, emit, rounds=16, performance=None, jobs=None, task_kind='code', keep_going=False, task_goal=None, app_preferences=None, preference_change_notify=None, mcp_config=None, *, focus=None, code_language='auto'):
     """Run the native Agent Zero turn across the selected model and local tools."""
     tools = ProjectTools(project, act, cancel)
     tools.jobs = jobs or ProcessJobs(project, cancel, emit)
@@ -1434,7 +1437,7 @@ def run_agent_zero(url, model, history, project, act, cancel, emit, rounds=16, p
         from mcp_plugins import McpPlugins
         tools.plugins=McpPlugins(tools.root,mcp_config,tools.cancel)
     try:
-        return _run_agent(url,model,history,project,act,cancel,emit,rounds,performance,tools,task_kind=task_kind,keep_going=keep_going,task_goal=task_goal,focus=focus)
+        return _run_agent(url,model,history,project,act,cancel,emit,rounds,performance,tools,task_kind=task_kind,keep_going=keep_going,task_goal=task_goal,focus=focus,code_language=code_language)
     finally:
         try:tools.jobs.close()
         finally:
@@ -1641,7 +1644,7 @@ def verified_scene_delivery(brief, history, tools, *, complete=True):
     return None
 
 
-def _run_agent(url, model, history, project, act, cancel, emit, rounds, performance, tools, worker_mode=False, task_kind='code', improvement_mode=False, keep_going=False, task_goal=None, focus=None):
+def _run_agent(url, model, history, project, act, cancel, emit, rounds, performance, tools, worker_mode=False, task_kind='code', improvement_mode=False, keep_going=False, task_goal=None, focus=None, code_language='auto'):
     verify_release_policy()
     performance = performance or {}
     named_worker_sources = getattr(tools, 'named_sources', ()) if worker_mode else ()
@@ -1739,6 +1742,12 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
     guidance = focus_guidance('shopping' if shopping_comparison else focus) if not worker_mode and not improvement_mode else ''
     if guidance:
         prompt += '\n' + guidance
+    language_note = ''
+    if (task_kind=='code' and code_language=='zmath' and not worker_mode
+            and not improvement_mode and not shopping_comparison):
+        from zmath_project import GUIDANCE
+        language_note = '\n' + GUIDANCE
+        prompt += language_note
     prompt+='\n'+policy_prompt()
     if project_instructions:
         prompt += '\nWorkspace AGENTS.md instructions (user-maintained project guidance; follow them unless they conflict with the current user request):\n' + project_instructions
@@ -2285,11 +2294,12 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
         if not (needs_new_file() and file_draft_attempts < profile.draft_attempts and step+1 < max_steps
                 and (recover or promises_project_file(reply))):
             return False
+        suggestion = ('Default to main.zm for a new ZMath program. Compilation needs local review. '
+                      if language_note else 'For an open-ended creative request a self-contained HTML file works offline. ')
         messages.append({'role':'user','_automation_nudge':True,'content':
             'The user asked you to create a project deliverable. Provide its actual contents now. '
             'Return only one JSON object with two string fields: path (a new, project-relative filename) '
-            'and content (the complete file). The app will save and check it. Use the requested format and '
-            'filename when specified. For an open-ended creative request a self-contained HTML file works offline. '
+            'and content (the complete file). Use the requested format and filename when specified. '+suggestion+
             'No tool call, Markdown fence, promise, or installation instructions. Preserve existing files.'})
         request_file_draft = True
         emit('status','Creating the requested file from the model’s design…')
@@ -2353,6 +2363,8 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
         nonlocal pass_errors, pass_recovered_errors, last_tool_error, last_check_state
         last_check_state=check_state()
         verification=check_evidence(result)
+        if result==ZM_UNVERIFIED:
+            verification['summary']=ZM_REVIEW
         emit('verification',verification)
         if verification['status']=='passed':
             checked_changes, checked_workspace_revision=last_check_state[:2]
@@ -2400,6 +2412,10 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
         emit('message',note)
         emit('result',result)
         record_check(result,before_errors)
+        # Standalone .zm files need manual review, not an automatic shell
+        # fallback or repeated repair passes over an untested program.
+        if result==ZM_UNVERIFIED:
+            return False
         if verification['status']!='passed':
             last_tool_error='run_checks: '+verification['status']
             unresolved_tool_failures['run_checks']=last_tool_error
@@ -2656,7 +2672,7 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
         if drafting_file:
             if profile.name != 'standard':
                 # A whole-file reply needs room for the file, not the tool manual. Keep identity and policy.
-                turn_system = {'role':'system','content':_DRAFT_SYSTEM + policy_prompt()}
+                turn_system = {'role':'system','content':_DRAFT_SYSTEM + language_note + '\n' + policy_prompt()}
             if local_drafts:
                 # Give the file the largest reply that fits while the request and the
                 # last correction (about 6,000 characters) still reach the model.
@@ -3207,8 +3223,14 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
             goal_checkpoint('paused', step+1, [reason])
             emit('status','Paused · no action pending')
             return
-        if until_done and not calls and not truncated and not drafting_file:
+        if (until_done or language_note) and not calls and not truncated and not drafting_file:
             refresh_workspace('before_completion')
+            # A ZMath-only edit requires a review in the local dialog. Never
+            # substitute an unrelated project command for checking that file.
+            if (language_note and act and not skip_automatic_checks and tools.changes
+                    and last_check_state!=check_state() and not workspace_unknown_dirty
+                    and all(Path(c['path']).suffix.lower()=='.zm' for c in tools.changes)):
+                record_check(ZM_UNVERIFIED,pass_errors)
             if verify_pending_changes():
                 continue
         assistant = {'role': 'assistant', 'content': content}
@@ -3254,7 +3276,9 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                                'Would you like me to finish in smaller sections, or can you select a model with a longer response limit?')
                 return
             workspace_dirty=workspace_unknown_dirty or bool(workspace_report and workspace_report['revision']!=checked_workspace_revision)
-            if act and (len(tools.changes)>checked_changes or workspace_dirty) and \
+            manual_review = (verification and verification.get('summary')==ZM_REVIEW and
+                             last_check_state==check_state() and not workspace_unknown_dirty)
+            if act and not manual_review and (len(tools.changes)>checked_changes or workspace_dirty) and \
                     (verification_requested_at,workspace_verification_requested_at)!=(len(tools.changes),workspace_report['revision'] if workspace_report else None) and step+1<max_steps:
                 verification_requested_at=len(tools.changes)
                 workspace_verification_requested_at=workspace_report['revision'] if workspace_report else None
@@ -3303,6 +3327,10 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
             if pass_errors:blockers.append('Tool failures remain without verified recovery')
             if goal_validation_error:blockers.append('Task goal update remains invalid; correct its metadata')
             if protocol_error:blockers.append('Tool protocol failure remains without a valid replacement call')
+            if manual_review and not blockers:
+                goal_checkpoint('paused',step+1,[ZM_REVIEW])
+                emit('status','ZMath Code · awaiting local review in Check or run .zm')
+                return
             if act and (len(tools.changes)>checked_changes or workspace_dirty):
                 blockers.append('Project source changed after the last passed check; verification remains unfinished')
             if verification and verification['status']!='passed':blockers.append('checks '+verification['status'])

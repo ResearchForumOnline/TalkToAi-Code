@@ -5,6 +5,9 @@ from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree
 
+ZM_REVIEW = 'Select ZMath Code in the Code task, then Check or run .zm to review a standalone file.'
+ZM_UNVERIFIED = 'UNVERIFIED: ZMath Code. '+ZM_REVIEW
+
 
 class _PageStructure(HTMLParser):
     """Check document structure without loading scripts, images or remote URLs."""
@@ -128,4 +131,6 @@ def detect_checks(root):
         return {'engine':'Python / unittest','commands':[f'python -m unittest discover -s {folder} -v'],'note':'Zero discovered tests are reported as unverified.'}
     if native:
         return native
+    if any(p.is_file() and not p.is_symlink() for p in root.glob('*.zm')):
+        return {'engine':'ZMath Code','commands':[],'note':ZM_REVIEW}
     return {'engine':'General','commands':[],'note':'No supported checks detected; inspect project documentation for the correct command.'}

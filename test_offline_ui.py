@@ -53,6 +53,73 @@ class OfflineWorkspaceTests(unittest.TestCase):
         for method in (self.route, self.agent, self.tunnel, self.local_model):
             method.assert_not_called()
 
+    def test_zmath_starter_editor_and_review_remain_local_and_explicit(self):
+        import zmath_project as zm
+        from zmath_workbench import ZMathDialog
+        w = self.window
+        w.mode.setCurrentText('Act')
+        w.create_local_project('zmath-code','V14')
+        source = Path(w.task['project'])/'main.zm'
+        self.assertEqual(w.current_file,'main.zm')
+        self.assertEqual(w.editor.toPlainText(),zm.EXAMPLE)
+        self.assertEqual(w.code_language.currentData(),'zmath')
+        self.assertIsNotNone(w.editor._zmath_syntax)
+        w.editor.insertPlainText('# Edited\n')
+        w.mode.setCurrentText('Plan')
+        self.assertFalse(w.zmath_check.isEnabled())
+        self.assertFalse(w.zmath_sample.isEnabled())
+        w.create_local_project('zmath-code','NoAuto')
+        self.assertFalse((source.parent/'NoAuto').exists())
+        with patch.object(ZMathDialog,'exec',return_value=QDialog.Rejected) as review, \
+                patch('zmath_workbench.QProcess.start') as launch:
+            w.open_zmath()
+            review.assert_not_called()
+            w.mode.setCurrentText('Act')
+            w.open_zmath()
+            self.assertIn('Save',w.status.text())
+            review.assert_not_called()
+            # Plan restricts the agent. A user's own explicit editor save still works.
+            w.mode.setCurrentText('Plan')
+            w.save_file()
+            self.assertFalse(w.editor.document().isModified())
+            self.assertEqual(source.read_text('utf-8'),'# Edited\n'+zm.EXAMPLE)
+            self.assertEqual(w.task['changes'][-1]['path'],'main.zm')
+            w.mode.setCurrentText('Act')
+            self.assertTrue(w.natural_control('run tests'))
+            review.assert_called_once()
+            launch.assert_not_called()
+        ordinary = w.files.findItems('README.md',studio.Qt.MatchExactly)[0]
+        w.open_file(ordinary)
+        self.assertIsNone(w.editor._zmath_syntax)
+        self.assert_no_model()
+
+    def test_zmath_review_requires_fresh_source_and_compiler(self):
+        import zmath_project as zm
+        from zmath_workbench import ZMathDialog
+        w = self.window
+        tools = studio.ProjectTools(self.root,True,project_only=True)
+        source = self.root/'example.zm'
+        source.write_text(zm.EXAMPLE,encoding='utf-8')
+        with patch('zmath_workbench.QProcess.start') as launch, \
+                patch('zmath_project.preferred_compiler') as compiler:
+            compiler.return_value = zm.Compiler(self.root.parent/zm.EXECUTABLE,'test')
+            dialog = ZMathDialog(tools,'example.zm',w.config,w.save_zmath_compiler,w)
+            self.assertTrue(dialog.check.isEnabled())
+            self.assertEqual(dialog.review.toPlainText(),zm.EXAMPLE)
+            self.assertTrue(dialog.review.isReadOnly())
+            revised = '# revised\n'+zm.EXAMPLE
+            source.write_text(revised,encoding='utf-8')
+            dialog.run.click()
+            self.assertIn('file changed',dialog.state.text())
+            self.assertEqual(dialog.review.toPlainText(),revised)
+            compiler.return_value = None
+            dialog.check.click()
+            self.assertIn('compiler changed',dialog.state.text())
+            self.assertFalse(dialog.run.isEnabled())
+            launch.assert_not_called()
+            dialog.reject()
+        self.assert_no_model()
+
     def test_offline_scene_via_send_writes_verified_glb_without_a_model(self):
         import scene_kit
         w = self.window

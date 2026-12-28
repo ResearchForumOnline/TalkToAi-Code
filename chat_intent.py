@@ -53,7 +53,7 @@ _TARGET = re.compile(
     r"codebase|documentation|directory|downloads|inbox|Gmail|Blender|Godot|Unity|terminal|"
     r"PowerShell|GitHub|README|PC Pilot|MCP|plugins?|online|the (?:web|internet)|web for|"
     r"file (?:named|called)|(?:my|this|the) (?:local )?(?:files?|app)|unit tests?|test suite)\b|"
-    r"https?://|[A-Za-z]:[\\/]|\b[^\s/\\]+\.(?:py|js|tsx?|html|md|json|pdf|docx|csv|blend|gd|cs)\b",
+    r"https?://|[A-Za-z]:[\\/]|\b[^\s/\\]+\.(?:py|zm|js|tsx?|html|md|json|pdf|docx|csv|blend|gd|cs)\b",
     re.I,
 )
 _ATTACHED_QUESTION = re.compile(
@@ -163,8 +163,8 @@ def _scene_target(body):
 _PROJECT_ARTIFACT = re.compile(
     r"\b(?:html|javascript|web ?page|website|web app|browser game|playable game|"
     r"video game|interactive (?:art|demo|game|animation|visuali[sz]ation)|(?:python|shell) script|"
-    r"generative art|software project|code project|a program|a script)\b|"
-    r"\b[\w.-]+\.(?:html?|py|js|tsx?|css|gd)\b", re.I)
+    r"generative art|software project|code project|a program|a script|zmath(?: code)? (?:program|script|file|project))\b|"
+    r"\b[\w.-]+\.(?:html?|py|zm|js|tsx?|css|gd)\b", re.I)
 _CREATIVE_CHOICE = re.compile(
     r"^(?:build|make|create|code)\s+(?:me\s+)?(?:something|soemthing)\s+"
     r"(?:impressive|of your (?:own )?cho(?:ice|osing)|to impress me|cool|interactive)\b", re.I)

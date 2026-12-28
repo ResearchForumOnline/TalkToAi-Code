@@ -508,6 +508,7 @@ class Studio(QMainWindow):
         more_menu.addAction('Mini browser…', self.open_mini_browser)
         more_menu.addAction('Improve TalkToAi Code…', lambda: self_improvement.handle(self, ''))
         more_menu.addAction('Project workbench · playbooks & experiments',self.project_workbench)
+        more_menu.addAction('New ZMath Code task',self.new_zmath_task)
         performance_menu=more_menu.addMenu('Local model performance')
         performance_menu.addAction('Tune local model',lambda:self.start_local_tuning(preserve_draft=True))
         performance_menu.addAction('Undo last tuning change',self.undo_local_tuning)
@@ -712,7 +713,24 @@ class Studio(QMainWindow):
         composer.addLayout(options); chat.addWidget(box)
         self.mode_hint=QLabel();self.mode_hint.setObjectName('muted');self.mode_hint.setWordWrap(True)
         def show_mode():self.mode_hint.setText('Act: the agent can edit files and run project commands.' if self.mode.currentText()=='Act' else 'Plan: read-only research and planning. Select Act to build or edit your project.')
-        self.mode.currentTextChanged.connect(show_mode);show_mode();chat.addWidget(self.mode_hint)
+        self.mode.currentTextChanged.connect(show_mode);show_mode()
+        self.language_bar = QWidget()
+        languages = QHBoxLayout(self.language_bar)
+        languages.setContentsMargins(0,0,0,0)
+        languages.addWidget(self.mode_hint,1)
+        self.code_language = QComboBox()
+        self.code_language.setAccessibleName('Code language for this task')
+        self.code_language.addItem('Code language · Auto','auto')
+        self.code_language.addItem('ZMath Code (.zm)','zmath')
+        self.code_language.setToolTip('Auto follows your request and existing project. Choose ZMath Code for new .zm programs in this task.')
+        languages.addWidget(self.code_language)
+        self.zmath_sample = self.button('New .zm project…',lambda: self.local_tools(preset='zmath-code'),languages)
+        self.zmath_sample.setToolTip('Create an editable V14 example in a new folder using Act mode.')
+        self.zmath_check = self.button('Check or run .zm…',self.open_zmath,languages)
+        self.zmath_check.setToolTip('Use Act mode to review and check a saved .zm file locally without a model request.')
+        self.code_language.currentIndexChanged.connect(self.save_code_language)
+        self.mode.currentTextChanged.connect(self.refresh_code_language)
+        chat.addWidget(self.language_bar)
         footer = QHBoxLayout()
         self.compose_hint = QLabel()
         self.compose_hint.setObjectName('muted')
@@ -942,6 +960,71 @@ class Studio(QMainWindow):
         if self.task:
             self.task['agent_focus'] = self.saved_focus_key(self.agent_focus.currentData())
             self.autosave_draft()
+
+    def new_zmath_task(self):
+        if self.busy:return
+        if self.workspace=='code':
+            self.new_task()
+        else:
+            self.new_in_workspace('code')
+        self.code_language.setCurrentIndex(self.code_language.findData('zmath'))
+        self.prompt.setFocus()
+
+    def save_code_language(self):
+        if not self.task or self.busy or self.task.get('kind','code')!='code':return
+        self.task['code_language'] = self.code_language.currentData()
+        self.refresh_code_language()
+        self.persist()
+
+    def refresh_code_language(self):
+        if not self.task:return
+        code = self.task.get('kind','code')=='code'
+        self.language_bar.setVisible(code)
+        selected = code and self.task.get('code_language')=='zmath'
+        with QSignalBlocker(self.code_language):
+            self.code_language.setCurrentIndex(self.code_language.findData('zmath' if selected else 'auto'))
+        for button in (self.zmath_sample,self.zmath_check):
+            button.setVisible(selected)
+            button.setEnabled(self.mode.currentText()=='Act')
+        if selected:
+            self.prompt.setPlaceholderText('Ask for a ZMath program, such as a V14 encoder in main.zm…')
+        elif code:
+            self.prompt.setPlaceholderText(f'Ask {AGENT_NAME} to find your game and fix its menu…')
+
+    def save_zmath_compiler(self,compiler):
+        before = self.config.copy()
+        if compiler:
+            self.config.update(zmath_compiler=str(compiler.path),zmath_compiler_sha256=compiler.digest)
+        else:
+            self.config.pop('zmath_compiler',None)
+            self.config.pop('zmath_compiler_sha256',None)
+        try:
+            self.write_config()
+        except OSError:
+            for key in ('zmath_compiler','zmath_compiler_sha256'):
+                if key in before:self.config[key]=before[key]
+                else:self.config.pop(key,None)
+            raise
+
+    def open_zmath(self):
+        if self.busy or self.workspace!='code':return
+        if self.mode.currentText()!='Act':
+            self.status.setText('Switch to Act mode to check or run project source.');return
+        from zmath_workbench import ZMathDialog
+        try:
+            tools = ProjectTools(self.task['project'], True, project_only=True)
+            path = self.current_file or ''
+            if path.lower().endswith('.zm') and self.editor.document().isModified():
+                self.status.setText('Save your .zm edits before checking or running.');return
+            if not path.lower().endswith('.zm'):
+                path = 'main.zm' if (tools.root/'main.zm').is_file() else ''
+            dialog = ZMathDialog(tools,path,self.config,self.save_zmath_compiler,self)
+            dialog.completed.connect(lambda _,action,ok: self.status.setText(
+                'Local ZMath '+action+(' completed' if ok else ' failed')))
+            dialog.exec()
+            dialog.deleteLater()
+        except (OSError,ValueError) as exc:
+            self.error(exc)
 
     def open_chat_link(self,url):
         if url.toString() == 'talktoai-settings://store-package' and self.task.get('store_request') and not self.busy:
@@ -1385,6 +1468,7 @@ class Studio(QMainWindow):
         actions += [('Starter: '+name,lambda n=name:self.use_starter(n)) for name in STARTERS]
         actions += [('Open example game · Score Arena',lambda:self.quick_command('open score arena'))]
         actions += [('Project workbench · playbooks and experiments',self.project_workbench)]
+        actions += [('New ZMath Code task',self.new_zmath_task)]
         actions += [('Local tools · no AI required',self.local_tools)]
         actions.append(('New Quantum Zero chat',lambda:self.new_in_workspace('quantum')))
         actions += [('Continue unfinished work',self.continue_task),('Managed process jobs',lambda:self.right.setCurrentIndex(self.jobs_tab)),('Add project output to Evidence',self.add_output)]
@@ -1475,6 +1559,7 @@ class Studio(QMainWindow):
         self.mode.setCurrentText('Plan' if self.config.get('approval_policy')=='plan' else 'Act')
         self.prompt.setPlaceholderText('Ask Quantum Zero…' if is_quantum else 'Message TalkToAi…' if is_chat
                                        else f'Ask {AGENT_NAME} to find your game and fix its menu…')
+        self.refresh_code_language()
         self.prompt.setFixedHeight(76 if is_chat else 104)
         self.right.setVisible(kind=='code')
         self.code_actions.setVisible(kind=='code')
@@ -2084,10 +2169,13 @@ class Studio(QMainWindow):
         player.setSource(QUrl())
         dialog.deleteLater()
 
-    def local_tools(self):
+    def local_tools(self,*,preset=None):
         if self.busy:
             self.status.setText('Stop the current task before opening Local tools.');return
         dialog=LocalToolsDialog(self.task['project'],self,allow_create=self.mode.currentText()=='Act')
+        if preset:
+            dialog.template.setCurrentIndex(dialog.template.findData(preset))
+            dialog.tabs.setCurrentIndex(1)
         if dialog.exec()!=QDialog.Accepted:return
         if dialog.selected_request:
             request=dialog.selected_request
@@ -2330,10 +2418,19 @@ class Studio(QMainWindow):
         except Exception as exc:self.error(exc);return
         self.new_in_workspace('code');self.task['project']=result['project_path'];self.task['title']=name
         self.task['starter_entrypoint']=result['entrypoint']
-        self.task['messages']=[{'role':'assistant','source':'local','content':result['summary']+'\n\nCreated locally without a model or API request.\n\n'+str(result['launch_instructions'])}]
+        intro = ('The **V14 signals** project is ready. Encode a number, decode it and see how one changed bit affects validation.'
+                 if template_id=='zmath-code' else result['summary']+'\n\nCreated locally without a model or API request.')
+        self.task['messages']=[{'role':'assistant','source':'local','content':intro+'\n\n'+str(result['launch_instructions'])}]
         if result['entrypoint']=='index.html':self.task['messages'][-1]['content']+='\n\nType **open starter** or **launch game** to play it in your browser.'
         self.project_label.setText(name);self.project_label.setToolTip(result['project_path'])
         self.title.setText(name);self.refresh_tasks();self.refresh_files();self.persist();self.render()
+        if template_id=='zmath-code':
+            self.code_language.setCurrentIndex(self.code_language.findData('zmath'))
+            entry=self.files.findItems(result['entrypoint'],Qt.MatchExactly)
+            if entry:
+                self.right.setCurrentIndex(0)
+                self.files.setCurrentItem(entry[0])
+                self.open_file(entry[0])
         self.status.setText('Project created · source and launch instructions are ready')
         self.performance_label.setText('Local template · no model or API request')
 
@@ -2523,6 +2620,17 @@ class Studio(QMainWindow):
             self.prompt.clear();self.providers_dialog();return True
         direct={'run tests':'run_checks','run checks':'run_checks','test this project':'run_checks','launch game':'launch_game','run game':'launch_game','take a screenshot':'capture_screenshot','capture screenshot':'capture_screenshot','inspect project':'project_info','show git changes':'git_changes','map project':'project_map','check desktop for server logins':'desktop_server_inventory','check desktop logins':'desktop_server_inventory','find server logins':'desktop_server_inventory','scan desktop for ssh':'desktop_server_inventory'}
         if normalized in direct:
+            if (direct[normalized]=='run_checks' and self.workspace=='code'
+                    and self.task.get('code_language')=='zmath'):
+                from project_checks import detect_checks
+                try:
+                    standalone = detect_checks(self.task['project'])['engine']=='ZMath Code'
+                except (OSError,ValueError):
+                    standalone = False
+                if standalone:
+                    self.prompt.clear()
+                    self.open_zmath()
+                    return True
             self.begin_local_run(text)
             name=direct[normalized];project=self.task['project'];act=self.mode.currentText()=='Act'
             def execute():
@@ -2572,6 +2680,8 @@ class Studio(QMainWindow):
     def open_file(self,item):
         try:
             tools=ProjectTools(self.task['project']); content=tools.execute('read_file',{'path':item.text()})
+            from zmath_workbench import style_source
+            style_source(self.editor,item.text().lower().endswith('.zm'))
             self.current_file=item.text(); self.editor.setPlainText(content); self.filter_label.setText(item.text())
         except Exception as exc:self.error(exc)
 
@@ -2579,12 +2689,13 @@ class Studio(QMainWindow):
         if self.busy or not self.current_file:return
         try:
             tools=ProjectTools(self.task['project'],True); tools.execute('write_file',{'path':self.current_file,'content':self.editor.toPlainText()})
+            self.editor.document().setModified(False)
             self.task['changes']+=tools.changes;self.task['verification']={'status':'stale','summary':'File edited; rerun relevant checks.'};self.refresh_plan(); self.persist(); self.refresh_changes(); self.status.setText('File saved · checkpoint created')
         except Exception as exc:self.error(exc)
 
     def choose_attachments(self):
         paths,_=QFileDialog.getOpenFileNames(self,'Attach local documents',str(Path.home()),
-            'Documents (*.txt *.md *.markdown *.csv *.tsv *.json *.yaml *.yml *.xml *.htm *.html *.xhtml *.css *.js *.jsx *.ts *.tsx *.py *.rs *.go *.java *.c *.cpp *.h *.hpp *.cs *.sh *.ps1 *.toml *.ini *.cfg *.log *.sql *.tex *.pdf);;All files (*)')
+            'Documents (*.txt *.md *.markdown *.csv *.tsv *.json *.yaml *.yml *.xml *.htm *.html *.xhtml *.css *.js *.jsx *.ts *.tsx *.py *.zm *.rs *.go *.java *.c *.cpp *.h *.hpp *.cs *.sh *.ps1 *.toml *.ini *.cfg *.log *.sql *.tex *.pdf);;All files (*)')
         if paths:self.attach_files(paths)
 
     def attach_files(self,paths):
@@ -2975,6 +3086,9 @@ class Studio(QMainWindow):
             # Refresh the latest evidence without filling the model window with stale excerpts.
             history[:-1] = [dict(m,content=m['typed_content']) if m.get('role')=='user' and m.get('typed_content') else m for m in history[:-1]]
         task_kind=self.task.get('kind','code');rounds=self.step_budget.currentData() if task_kind=='code' else 16
+        agent_options = dict(focus_options)
+        if task_kind=='code' and self.task.get('code_language')=='zmath':
+            agent_options['code_language']='zmath'
         performance=self.model_performance()
         performance['session_note'] = self.task.get('session_note', '')
         keep_going=not conversation and (bool(self.keep_going.isChecked()) if task_kind=='code' else act)
@@ -3147,7 +3261,7 @@ class Studio(QMainWindow):
                     return
                 def job_event(kind,data):self.bus.event.emit(kind,dict(data,task_id=task_id))
                 self.job_manager=ProcessJobs(project,self.cancel,job_event)
-                run_agent(selected['url'],selected['model'],history,project,act,self.cancel,self.bus.event.emit,rounds=rounds,performance=model_performance,jobs=self.job_manager,task_kind=task_kind,keep_going=keep_going,task_goal=task_goal,app_preferences=self.preferences_manager,preference_change_notify=lambda result:self.bus.event.emit('app_preferences_changed',result),mcp_config=self.config.get('mcp_plugins'),**focus_options)
+                run_agent(selected['url'],selected['model'],history,project,act,self.cancel,self.bus.event.emit,rounds=rounds,performance=model_performance,jobs=self.job_manager,task_kind=task_kind,keep_going=keep_going,task_goal=task_goal,app_preferences=self.preferences_manager,preference_change_notify=lambda result:self.bus.event.emit('app_preferences_changed',result),mcp_config=self.config.get('mcp_plugins'),**agent_options)
             except DownloadCancelled:
                 self.bus.event.emit('status','Model download stopped')
             except Exception as exc:
@@ -3438,7 +3552,7 @@ class Studio(QMainWindow):
         if not busy:self.refresh_route_labels()
         self.refresh_model_setup()
         self.escape_shortcut.setEnabled(busy and not self.global_escape)
-        for w in (self.new_button,self.project_button,self.task_list,self.task_view,self.route,self.agent_focus,self.manage_agents,self.mode,self.step_budget,self.keep_going,self.work_duration,self.goal_button,self.chat_space,self.code_space,self.skynet_button,self.local_tools_button,self.chat_models):w.setEnabled(not busy)
+        for w in (self.new_button,self.project_button,self.task_list,self.task_view,self.route,self.agent_focus,self.manage_agents,self.mode,self.language_bar,self.step_budget,self.keep_going,self.work_duration,self.goal_button,self.chat_space,self.code_space,self.skynet_button,self.local_tools_button,self.chat_models):w.setEnabled(not busy)
         steer=busy and self.execution_kind!='conversation'
         self.prompt.setEnabled(True);self.send_button.setEnabled(not busy or steer);self.send_button.setText('✦  Steer' if steer else '↑  Send')
         self.stop.setVisible(busy or self.workspace=='code')

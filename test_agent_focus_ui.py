@@ -73,6 +73,31 @@ class AgentFocusUITests(unittest.TestCase):
         self.assertGreaterEqual(index, 0)
         w.agent_focus.setCurrentIndex(index)
 
+    def test_zmath_language_is_per_code_task_and_respects_plan(self):
+        w = self.window()
+        self.assertTrue(w.language_bar.isHidden())
+        w.new_zmath_task()
+        task = w.task['id']
+        self.assertEqual(w.workspace,'code')
+        self.assertEqual(w.code_language.currentData(),'zmath')
+        self.assertTrue(w.zmath_sample.isVisible())
+        w.mode.setCurrentText('Plan')
+        self.send(w,'Review the code in this project.')
+        self.assertEqual(self.agent.call_args.kwargs['code_language'],'zmath')
+        self.assertFalse(self.agent.call_args.args[4])
+        self.assertFalse(w.zmath_check.isEnabled())
+        w.new_task()
+        self.assertEqual(w.code_language.currentData(),'auto')
+        self.assertTrue(w.zmath_check.isHidden())
+        self.send(w,'Review the code in this project.')
+        self.assertNotIn('code_language',self.agent.call_args.kwargs)
+        restored = self.window()
+        restored.switch_workspace('code')
+        restored.select_task_by_id(task)
+        self.assertEqual(restored.code_language.currentData(),'zmath')
+        restored.switch_workspace('chat')
+        self.assertTrue(restored.language_bar.isHidden())
+
     def test_quantum_workspace_keeps_its_own_chats_and_reuses_chat_controls(self):
         w = self.window()
         ordinary_chat = w.task['id']

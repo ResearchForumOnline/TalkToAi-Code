@@ -18,7 +18,7 @@ class ProjectTemplateTests(unittest.TestCase):
 
     def test_metadata_is_detached_and_has_ui_fields(self):
         templates = list_project_templates()
-        self.assertEqual({item['id'] for item in templates}, {'browser-game', 'python-cli'})
+        self.assertEqual({item['id'] for item in templates}, {'browser-game', 'python-cli', 'zmath-code'})
         for item in templates:
             self.assertTrue(item['title'])
             self.assertTrue(item['description'])

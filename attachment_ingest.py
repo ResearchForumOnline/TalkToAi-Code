@@ -12,7 +12,7 @@ MAX_TOTAL_CHARS = 20_000
 MAX_FILE_CHARS = 12_000
 MAX_PDF_PAGES = 600
 TEXT_SUFFIXES = {'.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.yaml', '.yml',
-                 '.xml', '.html', '.htm', '.xhtml', '.css', '.js', '.jsx', '.ts', '.tsx', '.py', '.rs',
+                 '.xml', '.html', '.htm', '.xhtml', '.css', '.js', '.jsx', '.ts', '.tsx', '.py', '.zm', '.rs',
                  '.go', '.java', '.c', '.cpp', '.h', '.hpp', '.cs', '.sh', '.ps1',
                  '.toml', '.ini', '.cfg', '.log', '.sql', '.tex'}
 SENSITIVE_NAME = re.compile(r'(?:^|[._-])(?:\.env|id_rsa|id_ed25519|private.?key|secret|credentials?|token|password|recovery|wallet|keystore)(?:[._-]|$)', re.I)

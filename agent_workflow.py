@@ -18,7 +18,7 @@ _FILE_PROMISE = re.compile(
     r"\b(?:let me|let['’]s|i(?:['’]ll| will| can| am going to)|i['’]m going to)\s+"
     r"(?:now\s+)?(?:make|build|create|write|generate|design|implement|save|put together)\b|"
     r"\bi(?: have|['’]ve)? (?:created|written|built|saved|generated)\b|"
-    r"^[ \t]*```(?:html|python|javascript|js|css|svg|json)\s*$", re.I | re.M)
+    r"^[ \t]*```(?:html|python|javascript|js|css|svg|json|zm|zmath)\s*$", re.I | re.M)
 
 
 def promises_project_file(reply):

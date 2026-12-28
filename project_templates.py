@@ -20,6 +20,9 @@ _TEMPLATES = (
     {"id": "python-cli", "name": "Taskbox — Python task manager", "title": "Taskbox — Python task manager",
      "description": "A working command-line task list with JSON storage, priorities, search, and completion.",
      "entrypoint": "taskbox.py"},
+    {"id": "zmath-code", "name": "V14 signals — ZMath Code", "title": "V14 signals — ZMath Code",
+     "description": "Encode a number from 0 to 31, decode its 14-bit word and test what happens when a bit changes.",
+     "entrypoint": "main.zm"},
 )
 _RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
              *(f"LPT{i}" for i in range(1, 10))}
@@ -53,7 +56,7 @@ def create_project_template(workspace: str | Path, template_id: str,
     """
     metadata = next((item for item in _TEMPLATES if item["id"] == template_id), None)
     if metadata is None:
-        raise ValueError("Unknown project template. Choose browser-game or python-cli.")
+        raise ValueError("Unknown project template. Choose browser-game, python-cli or zmath-code.")
     if (not isinstance(project_name, str)
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}", project_name)
             or project_name != project_name.strip()
@@ -71,7 +74,11 @@ def create_project_template(workspace: str | Path, template_id: str,
     if destination.resolve().parent != root:
         raise ValueError("The project must be a direct child of the selected workspace.")
     _check_cancelled(cancelled)
-    contents = _game_files() if template_id == "browser-game" else _cli_files()
+    if template_id == "zmath-code":
+        from zmath_project import EXAMPLE, INSTRUCTIONS
+        contents = {"main.zm":EXAMPLE, "README.md":INSTRUCTIONS}
+    else:
+        contents = _game_files() if template_id == "browser-game" else _cli_files()
     staged = Path(tempfile.mkdtemp(prefix=".talktoai-template-", dir=root))
     created: list[Path] = []
     claimed = False
@@ -93,9 +100,16 @@ def create_project_template(workspace: str | Path, template_id: str,
             with path.open("xb") as output:
                 created.append(path)
                 output.write((staged / name).read_bytes())
-        launch = (f"Open {destination / 'index.html'} in your browser. No server or install is needed."
-                  if template_id == "browser-game" else
-                  f'Requires a separately installed Python 3.10 or later. In this folder run: python taskbox.py add "My first task"\nThen run: python taskbox.py list\nHelp: python taskbox.py --help')
+        if template_id == "browser-game":
+            launch = f"Open {destination / 'index.html'} in your browser. No server or install is needed."
+        elif template_id == "zmath-code":
+            launch = ('Review **main.zm** in Files. Choose **Check or run .zm** to check the source '
+                      'or run **main** with no arguments. Expect **1465**. '
+                      'The README shows how to try your own number or score two ZChip weights.')
+        else:
+            launch = ('Requires a separately installed Python 3.10 or later. '
+                      'In this folder run: python taskbox.py add "My first task"\n'
+                      'Then run: python taskbox.py list\nHelp: python taskbox.py --help')
         return {"status": "created", "template_id": template_id,
                 "project_path": str(destination), "files": list(contents),
                 "entrypoint": metadata["entrypoint"],
