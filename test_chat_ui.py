@@ -263,6 +263,7 @@ class ChatUITests(unittest.TestCase):
         self.w.workspace = 'chat'
         self.w.new_task()
         self.w.route.setCurrentIndex(studio.MODEL_ROUTES.index('local_large'))
+        answers = []
         for text, expected in [('who and what are you?', 'Agent Zero'), ('what llm are you?', 'Fit 3'),
                                ('oh i see so tell me about yourself and what you can do?', 'AI Person'),
                                ('so you was trained using quantum research did you know that?', 'simulated quantum circuit'),
@@ -273,7 +274,14 @@ class ChatUITests(unittest.TestCase):
             self.w.prompt.setPlainText(text)
             self.w.send()
             self.wait_for(lambda: not self.w.busy)
-            self.assertIn(expected, self.w.task['messages'][-1]['content'])
+            reply = self.w.task['messages'][-1]['content']
+            self.assertIn(expected, reply)
+            answers.append(reply)
+        intro, model, capabilities = answers[:3]
+        self.assertNotIn('spectramind-q', intro)
+        self.assertIn('spectramind-q', model)
+        self.assertNotIn('spectramind-q', capabilities)
+        self.assertEqual(len({s.split('. ', 1)[0] for s in answers[:3]}), 3)
         self.agent.assert_not_called()
         self.runtime.assert_not_called()
 

@@ -21,8 +21,10 @@ def route_identity(agent, model, route, *, previous=False):
         return f"I’m {agent} in TalkToAi Code. Auto routing will select a model when you send a model request."
     if route == 'local_large' and model == 'spectramind-q':
         model = 'SpectraMind Q ZChip · Fit 3 [spectramind-q]'
-    prefix = "The last model selected for this conversation was" if previous else "The selected model is"
-    return f"I’m {agent} in TalkToAi Code. {prefix} {model} ({names.get(route, route)})."
+    source = names.get(route, route)
+    if previous:
+        return f"The last model selected for {agent} was {model} ({source})."
+    return f"The selected model for {agent} is {model} ({source})."
 
 
 # The model ID by itself can also be a user-defined alias on another provider.
@@ -92,13 +94,16 @@ def call_about_question(text, *, typed):
     return None, ''
 
 
-def about_answer(topic, identity, *, fit3=False, pc_pilot=False):
+def about_answer(topic, agent, *, fit3=False, pc_pilot=False):
+    # The assistant, the selected model and the actions available in this
+    # workspace are different answers, even when asked in consecutive turns.
     if topic == 'intro':
-        return identity
+        return (f'I’m {agent}, the assistant in TalkToAi Code. '
+                'You can switch the language model I use without leaving this conversation.')
     if topic == 'abilities':
         tools = (' With PC Pilot enabled, I can also inspect windows and use desktop controls in Act mode.'
                  if pc_pilot else '')
-        return (identity + ' I can explain a project, edit and test code, or work through a problem with you.'
+        return ('I can explain a project, edit and test code, or work through a problem with you.'
                 ' You can choose ZMath Code for a new task, talk with me in AI Person, or ask for a local '
                 'Agent Zero portrait. Other image and video requests can use ComfyUI.' + tools)
     if topic == 'training':

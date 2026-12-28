@@ -59,6 +59,19 @@ class IdentityTests(unittest.TestCase):
                      'will you train using quantum research', 'will you trained using quantum research next year'):
             self.assertEqual(call_about_question(text, typed=False), (None, ''), text)
 
+    def test_intro_never_claims_a_model_and_capabilities_skip_the_biography(self):
+        for assistant in ('Agent Zero', 'Quantum Zero'):
+            intro = about_answer('intro', assistant)
+            self.assertIn(assistant, intro)
+            self.assertNotIn('Fit 3', intro)
+            capabilities = about_answer('abilities', assistant)
+            self.assertNotIn('I’m ' + assistant, capabilities)
+            for route, model in [('auto', ''), ('local_large', 'spectramind-q'), ('provider', 'demo')]:
+                identity = route_identity(assistant, model, route)
+                self.assertIn(assistant, identity)
+                self.assertEqual(len({intro, identity, capabilities}), 3)
+                self.assertNotIn(identity, capabilities)
+
     def test_abilities_follow_pc_pilot_setting(self):
         for enabled in (False, True):
             text = about_answer('abilities', 'Agent Zero.', pc_pilot=enabled)

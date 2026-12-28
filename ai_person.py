@@ -45,6 +45,8 @@ _PERSON_CAPABILITIES = re.compile(
 )
 _PERSON_INTRO = ('I’m the original AI person in TalkToAi Code. We can bounce ideas around or work through a problem together. '
                  'Ask me to check a GitHub build or search the web and I’ll show the sources here.')
+_CALL_ABILITIES = ('I can help you debug code, explain ZMath or practise an interview with you. '
+                   'With Motion on, try asking me to show three fingers.')
 
 CALL_STYLES = {
     'natural': ('Natural', 'Talk like a friend on a call. React to the last thought with one specific idea.'),
@@ -611,9 +613,13 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
     if faceless and (intro := introduction(body)):
         emit('message', {'role':'assistant', 'content':intro})
         return
+    from model_identity import call_about_question
+    topic, clarification = call_about_question(body, typed=typed)
     local_result = neutral_greeting(question)
     if local_result and agent.prompt:
         local_result = agent.greeting
+    if topic == 'abilities':
+        local_result = _CALL_ABILITIES
     local_result = local_result or quantum_reply(question) or evidence_reply(question)
     if not local_result:
         from run_control import pc_check_request, pc_report
@@ -640,8 +646,8 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
         elapsed = prior_turn.get('first_text_seconds')
         local_result = (f'The first words of my last reply took {elapsed:.1f} seconds. ' if isinstance(elapsed,(int,float)) else '')
         local_result += 'I can keep the next answer short. Auto in the call’s model menu can choose a smaller local model for faster replies.'
-    if local_result == _PERSON_INTRO:
-        if faceless:
+    if local_result in (_PERSON_INTRO, _CALL_ABILITIES):
+        if faceless and local_result == _PERSON_INTRO:
             local_result = 'I’m Agent Zero. I can search public sources and show you the links here.'
         if agent.prompt:
             local_result += f' You’ve picked my {agent.name} personality.'
@@ -687,8 +693,7 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
     if stop.is_set():
         return
     emit('model', model)
-    from model_identity import identity_question, route_identity, call_about_question, about_answer
-    topic, clarification = call_about_question(body, typed=typed)
+    from model_identity import identity_question, route_identity, about_answer
     if topic in ('zchip', 'v14', 'zmath', 'zba', 'training') and not query:
         text = clarification + about_answer(topic, '', fit3=model == 'spectramind-q').replace('**', '')
         emit('message', {'role':'assistant', 'content':text, 'spoken':text.split(' Try ')[0]})

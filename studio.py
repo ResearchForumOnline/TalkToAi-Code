@@ -2516,14 +2516,15 @@ class Studio(QMainWindow):
                 model = self.config.get({'local':'local_model', 'local_large':'local_large_model',
                                          'server':'server_model', 'inkling':'inkling_model'}.get(route, ''), '')
             agent = 'Quantum Zero' if task_workspace(self.task) == 'quantum' else 'Agent Zero'
-            reply = route_identity(agent, model, last.get('route', route) if route == 'auto' else route,
-                                   previous=route == 'auto')
-            if not model and route != 'auto':
-                reply = f'I’m {agent}. No model is configured for the selected {route} route.'
             if topic:
-                reply = about_answer(topic, reply, fit3=route == 'local_large' and model == 'spectramind-q',
+                reply = about_answer(topic, agent, fit3=route == 'local_large' and model == 'spectramind-q',
                                      pc_pilot=bool(self.config.get('pc_pilot', True))
                                      and self.config.get('access_mode', 'full_user') == 'full_user')
+            elif not model and route != 'auto':
+                reply = f'I’m {agent}. No model is configured for the selected {route} route.'
+            else:
+                reply = route_identity(agent, model, last.get('route', route) if route == 'auto' else route,
+                                       previous=route == 'auto')
             self.begin_local_run(text)
             self.bus.event.emit('app_reply', reply)
             self.bus.event.emit('finished', None)
