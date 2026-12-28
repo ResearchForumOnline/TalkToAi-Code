@@ -863,7 +863,28 @@ class ChatUITests(unittest.TestCase):
         self.assertTrue(self.w.media_card.isVisible())
         self.assertTrue(self.w.media_preview.isVisible())
         self.assertIn('Saved the image with local ComfyUI',self.w.transcript.toPlainText())
+        self.assertEqual('Local media · ComfyUI', self.w.route_description)
         self.assertIsNone(self.w.retry_index())
+
+    def test_agent_zero_portrait_names_the_actual_renderer(self):
+        from PIL import Image
+        output = self.root / 'media' / 'generated' / 'portrait.png'
+        output.parent.mkdir(parents=True, exist_ok=True)
+        Image.new('RGB', (64, 48), 'navy').save(output)
+        result = {'artifact': str(output), 'type': 'image', 'title': 'Agent Zero',
+                  'backend': 'local-agent-zero', 'message': 'Saved a local 3D portrait of Agent Zero.'}
+        with patch('media_generation.generate_media', return_value=result) as generate:
+            self.submit('Draw a picture of yourself.')
+            self.wait_for(lambda: not self.w.busy)
+        self.assertEqual(generate.call_args.args[0], 'image')
+        self.agent.assert_not_called()
+        self.assertTrue(self.w.media_preview.isVisible())
+        self.assertEqual('Local media · Agent Zero 3D', self.w.route_description)
+        transcript = self.w.transcript.toPlainText()
+        self.assertIn(result['message'], transcript)
+        self.assertNotIn('with local ComfyUI', transcript)
+        self.assertTrue(self.w.task['artifacts'][-1]['media_job'])
+        self.assertEqual('local-agent-zero', self.w.task['artifacts'][-1]['backend'])
 
     def test_connect_from_chat_verifies_identity_and_keeps_credentials_off_disk(self):
         from PySide6.QtCore import QUrl

@@ -2118,7 +2118,7 @@ class Studio(QMainWindow):
         self.begin_local_run(text,kind='media')
         self.task['messages'][-1]['media_request'] = {'kind': kind, 'prompt': prompt}
         self.persist()
-        self.route_description='Local media · ComfyUI'
+        self.route_description='Local media'
         self.status.setText('Finding the local media generator…')
         cancel=self.cancel
         bus=self.bus
@@ -2131,7 +2131,9 @@ class Studio(QMainWindow):
                 result=generate_media(kind,prompt,STATE,cancel,bus.publish,output_dir=directory)
                 if not cancel.is_set():
                     bus.publish('artifact',dict(result,media_job=True))
-                    detail = f'Saved the {kind} with local ComfyUI.'
+                    portrait = result.get('backend') == 'local-agent-zero'
+                    detail = (result.get('message') or 'Saved the Agent Zero portrait with the local 3D renderer.'
+                              if portrait else f'Saved the {kind} with local ComfyUI.')
                     actual, requested = result.get('duration_seconds'), result.get('requested_seconds')
                     if actual is not None:
                         detail = f'Saved a {actual:g}-second video with local ComfyUI.'
@@ -3746,6 +3748,9 @@ class Studio(QMainWindow):
             self.task.setdefault('activity',[]).append(str(data)[-6000:]);self.persist()
         elif kind=='artifact':
             if isinstance(data,dict) and data.get('artifact'):
+                if data.get('media_job') is True:
+                    renderer = 'Agent Zero 3D' if data.get('backend') == 'local-agent-zero' else 'ComfyUI'
+                    self.route_description = 'Local media · ' + renderer
                 if self.busy and getattr(self, 'checklist_run', None):
                     path = Path(data['artifact']).resolve()
                     if (path.is_relative_to(Path(self.task['project']).resolve()) and path.suffix.lower() in ('.blend','.glb')
