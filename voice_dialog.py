@@ -235,6 +235,7 @@ class VoiceController(QObject):
         self.refine_calls = False
         self.turn_pause = .72
         self.stream_fallback = ''
+        self.verify_chip_name = False
         self.stream = self.pending_stream = None
         self.sequence = 0
         self.microphone = self.speaker = self.cancelled = None
@@ -321,8 +322,13 @@ class VoiceController(QObject):
         if sequence!=self.sequence or self.pending_stream is None:
             return
         capture, self.pending_stream = self.pending_stream, None
-        if self.refine_calls and text and confidence < .90 and not (self.stream and self.stream.cue_enabled):
-            # Refine uncertain words. Confident finals can begin a reply immediately.
+        # Vosk can return these ordinary phrases with high confidence for
+        # "What is Z Chip?". Never treat either phrase alone as a product.
+        verify_chip = self.refine_calls and text and confidence >= .90 and text.casefold().strip(' ?!.') in (
+            'what is the chap', 'what is that chipper')
+        if (self.refine_calls and text and (confidence < .90 or verify_chip)
+                and not (self.stream and self.stream.cue_enabled)):
+            # All other confident finals can begin a reply immediately.
             from voice_transcription import find_whisper
             try:
                 refine = find_whisper(self.state_dir) is not None
@@ -330,6 +336,7 @@ class VoiceController(QObject):
                 refine = False
             if refine:
                 self.stream_fallback = text
+                self.verify_chip_name = verify_chip
                 self._start_job(capture=capture)
                 return
         if text:
@@ -361,6 +368,11 @@ class VoiceController(QObject):
             return
         self._end_job()
         if self.stream_fallback:
+            if self.verify_chip_name:
+                self.verify_chip_name = False
+                from model_identity import call_about_question
+                if call_about_question(result or '', typed=False)[0] != 'zchip':
+                    result = self.stream_fallback
             if error or not (result or '').strip():
                 result, error = self.stream_fallback, ''
             self.stream_fallback = ''
@@ -392,6 +404,7 @@ class VoiceController(QObject):
     def stop(self, message='Stopped.'):
         self.sequence += 1
         self.stream_fallback = ''
+        self.verify_chip_name = False
         self.pending_stream = None
         if self.stream:
             self.stream.reset()

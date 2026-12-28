@@ -285,6 +285,58 @@ class VoiceUITests(unittest.TestCase):
                 capture._start_job.assert_not_called()
                 capture._transcribed.assert_called_once_with(7,'a red bicycle','')
 
+    def test_only_ambiguous_complete_call_questions_recheck_a_chip_name(self):
+        from unittest.mock import Mock
+        from voice_dialog import VoiceController
+        capture = VoiceController(self.root)
+        capture.refine_calls = True
+        words = []
+        capture.dictated.connect(words.append)
+        with patch.object(capture, '_start_job') as job, patch('voice_transcription.find_whisper', return_value=True):
+            for heard, second, expected in [('what is the chap', 'What is Z-Chep?', 'What is Z-Chep?'),
+                                            ('what is that chipper', 'What is Z chip?', 'What is Z chip?'),
+                                            ('what is that chipper', 'What is the chipper?', 'what is that chipper'),
+                                            ('what is the chap', '', 'what is the chap'),
+                                            ('what is the chap', 'Open a browser', 'what is the chap')]:
+                capture.pending_stream = ('audio',)
+                capture._set('transcribing', 'test')
+                capture.stream_finished(capture.sequence, heard, 1.)
+                job.assert_called_once_with(capture=('audio',))
+                job.reset_mock()
+                capture._transcribed(capture.sequence, second, '' if second else 'recognizer stopped')
+                self.assertEqual(words.pop(), expected)
+            for phrase, call, cue in [('what is the chap doing', True, False),
+                                      ('what is a wood chipper', True, False),
+                                      ('what is the chap', False, False), ('what is that chipper', True, True)]:
+                capture.stream = Mock(cue_enabled=cue)
+                capture.refine_calls = call
+                capture.pending_stream = ('audio',)
+                capture._set('transcribing', 'test')
+                capture.stream_finished(capture.sequence, phrase, 1.)
+                self.assertEqual(words.pop(), phrase)
+                job.assert_not_called()
+        capture.refine_calls = True
+        capture.stream = None
+        capture.pending_stream = ('audio',)
+        capture._set('transcribing', 'test')
+        with patch('voice_transcription.find_whisper', return_value=None):
+            capture.stream_finished(capture.sequence, 'what is the chap', .99)
+        self.assertEqual(words, ['what is the chap'])
+
+    def test_spoken_software_exclusion_keeps_original_transcript_and_only_uses_offline_portrait(self):
+        from chat_intent import media_request, self_portrait_mode
+        self.w.open_person()
+        page = self.w.person
+        with patch.object(page, 'create_in_studio', return_value='Tested offline handoff.') as deliver:
+            for heard in ("draw a picture of yourself but don't use comfy you i",
+                          "draw a picture of yourself but don't use come for you i"):
+                page.submit(heard, typed=False)
+                deliver.assert_called_once()
+                self.assertEqual(page.history[-2]['content'], heard)
+                kind, text = media_request(deliver.call_args.args[0])
+                self.assertEqual((kind, self_portrait_mode(text)), ('image', 'offline'))
+                deliver.reset_mock()
+
     def test_record_finish_transcribes_private_file_into_edited_draft(self):
         w = self.w
         self.assertIsNone(w.voice)

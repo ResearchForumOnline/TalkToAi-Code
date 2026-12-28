@@ -65,6 +65,8 @@ def call_about_question(text, *, typed):
     if typed or topic:
         return topic, ''
     line = ' '.join(text.casefold().replace('’', "'").split()).strip(' .?!')
+    if line == 'will you trained using quantum research':
+        return 'training', 'Did you mean whether I was trained using quantum research? '
     # A global Whisper glossary can turn unrelated words into product names.
     # Limit alternatives to short, complete questions in voice calls.
     match = re.fullmatch(
@@ -81,8 +83,10 @@ def call_about_question(text, *, typed):
         return 'v14', ''
     # Reproduced with English speech recognition delivering "Zen Chimp" for
     # "Z Chip" and "Z-Moth" for "Z Math". Never silently rewrite these.
-    if name in ('zen chimp', 'zenchimp', 'z-chimp', 'z chimp'):
+    if name in ('zen chimp', 'zenchimp', 'z-chimp', 'z chimp', 'z-chep'):
         return 'zchip', 'Did you mean ZChip? '
+    if name == 'siro boundary algebra':
+        return 'zba', 'Did you mean Zero Boundary Algebra? '
     if name in ('z-moth', 'z moth'):
         return 'zmath', 'Did you mean ZMath? '
     return None, ''

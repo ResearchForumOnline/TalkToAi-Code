@@ -391,6 +391,11 @@ _NO_COMFY = re.compile(
     r"\b(?:but )?(?:(?:do not|don['’]t|never) (?:use|start|launch|open|run)|"
     r"without(?: using| starting| launching)?|no|avoid(?: using)?) "
     r"(?:(?:an? |the )?(?:image )?model|(?:the )?comfy[ -]?ui(?: (?:model|backend|server))?)\b", re.I)
+_OTHER_EXCLUSION = re.compile(
+    r"\b(?:(?:do not|don['’]t|never) (?:use|start|launch|open|run)|"
+    r"(?:avoid|without|not) (?:using|starting|launching|opening|running)) (?!blender\b)\S|"
+    r"\b(?:no|without|avoid|skip) (?:[\w.-]+ ){0,3}(?:[\w-]*ui|you i|u i|"
+    r"engine|renderer|workflow|server|generator|model|diffusion)\b", re.I)
 _NO_DRAW = re.compile(
     r"\b(?:(?:don['’]t|(?:do )?not|never) (?:actually )?(?:draw|paint|illustrate|render|"
     r"(?:create|make|generate) (?:(?:any|an?|the) )?(?:images?|pictures?|portraits?|videos?|artwork))"
@@ -417,6 +422,18 @@ def self_portrait_mode(prompt):
     return 'offline' if offline or match['offline'] else 'auto'
 
 
+def spoken_portrait_brief(text):
+    """Only resolve a spoken exclusion when the result is a standard offline portrait."""
+    candidate = re.sub(
+        r"\b((?:(?:do not|don['’]t|never) use|without using) )(?:comfy|come for) you i(?=[.!? ]*$)",
+        r"\1ComfyUI", text, flags=re.I)
+    if candidate != text:
+        task = media_request(candidate)
+        if task and task[0] == 'image' and self_portrait_mode(task[1]) == 'offline':
+            return candidate
+    return text
+
+
 def _media_body(text):
     body = request_body(' '.join(text.split()))
     # Capture renderer exclusions before discarding conversational lead-ins.
@@ -440,7 +457,10 @@ def media_clarification(text, *, prompt_kind=None):
     source = ' '.join(text.split())
     if not prompt_kind:
         source = request_body(source)
-    if not (_NO_DRAW.search(source) or _PERSONAL_PORTRAIT.search(source) or _NO_COMFY.search(source)):
+    # Never discard an unfamiliar renderer exclusion while extracting the
+    # direct request. Ordinary descriptors such as "without windows" stay intact.
+    unknown = _OTHER_EXCLUSION.search(_NO_COMFY.sub('', source))
+    if not (unknown or _NO_DRAW.search(source) or _PERSONAL_PORTRAIT.search(source) or _NO_COMFY.search(source)):
         return ''
     if not prompt_kind and (_ADVICE.match(source) or _TEXT_FORMAT.search(source) or _VIDEO_GAME.match(source)):
         return ''
@@ -453,6 +473,9 @@ def media_clarification(text, *, prompt_kind=None):
             return ''
     if negation or (visual and _NO_DRAW.search(source)):
         return 'I haven’t started a render. I can describe the scene in words instead.'
+    if unknown and (visual or re.search(r'[.!?,;] (?:please )?(?:draw|illustrate|paint)\b', source, re.I)):
+        return ('I didn’t start a render because I couldn’t verify that exclusion. '
+                'Which renderer should I use? For the standard Agent Zero portrait, say “Draw yourself offline”.')
     if not visual:
         return ''
     if _PERSONAL_PORTRAIT.search(body):

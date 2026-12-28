@@ -37,3 +37,7 @@ The optional Qwen4 installation uses Unsloth’s GGUF conversion of Qwen4-35B-A3
 Zero’s video performances were supplied for TalkToAi Code. The bundled speech shapes were prepared using MuseTalk. Optional live lip sync uses MuseTalk, Whisper and pretrained autoencoders. Component licenses and model cards are available from their publishers. [MuseTalk](https://github.com/TMElyralab/MuseTalk) · [Whisper](https://huggingface.co/openai/whisper-tiny) · [SD VAE](https://huggingface.co/stabilityai/sd-vae-ft-mse) · [TAESD](https://huggingface.co/madebyollin/taesd)
 
 English streaming dictation uses Vosk. Optional natural speech uses Kokoro with its selected voice. [Vosk models](https://alphacephei.com/vosk/models) · [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M)
+
+## ZMath Code compiler
+
+Official desktop builds include the ZMath Code 0.1.11 compiler for local .zm tasks. Its distribution notices are in `native/zmath/ZMath-Code/` inside the application resources. See LICENSE, NOTICE, LICENSE-GO, LICENSE-SYS and LICENSE-TERM in that directory. The [ZMath Code project](https://github.com/ResearchForumOnline/ZMath-Code/releases/tag/v0.1.11) provides the standalone distributions.

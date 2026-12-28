@@ -4,12 +4,13 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [9.9 release notes](store/RELEASE_NOTES_1.18.0.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [9.9 release notes](store/RELEASE_NOTES_1.18.1.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
 
-## New in 9.9.0
+## New in 9.9.1
 
-* **Code in ZMath.** Choose **Code language → ZMath Code (.zm)** for one task. In Act mode, start a project, review the file and check or run it locally. The packaged desktop builds include the compiler. Try the signed V14 starter with two integer vectors. [Walk through the example](store/RELEASE_NOTES_1.18.0.0.md).
+* **Code in ZMath.** Choose **Code language → ZMath Code (.zm)** for one task. In Act mode, start a project, review the file and check or run it locally. The packaged desktop builds include the compiler. Try the signed V14 starter with two integer vectors. [Walk through the example](store/RELEASE_NOTES_1.18.1.0.md).
 * **Ask for an Agent Zero portrait.** A local CPU renderer can make a still image from the 3D scene when the image service is unavailable. The saved result names the renderer.
+* **Keep control of the renderer.** Say “Draw yourself offline” for a local portrait. If TalkToAi can’t tell which renderer you want to exclude, it asks before starting a job.
 * **Watch the speaker.** AI Person and Agent Zero use speech timing to coordinate gaze, hand gestures, sleeves and emphasis. A V14 record carries the measured speech levels.
 * **Use a browser or a desktop control.** PC Pilot checks which controls are visible and whether text or a submission reached its target. Stale controls trigger a fresh check.
 
@@ -51,7 +52,7 @@ The desktop call renderer computes the current pose from timing, audio levels an
 
 **Video options → Ultra motion** targets 30 frames per second. Low power targets 15. Turn off **Motion** for a still picture. To build from source, run `python scripts/build-person-signal.py native` with a C++ compiler before launching the app. Without that library the portraits and hand controls use simplified fallbacks.
 
-Run `python studio.py --agent-zero` to launch the separate Agent Zero edition. For a Windows build, run `./store/build-payload.ps1 -BuildName 9.9.0-zero -AgentZero` in the normal Windows build environment. Its settings and call histories live under `TalkToAiCode-AgentZero` in the local application data directory. It reads installed voice engine locations on first use. The standard edition keeps its own profile.
+Run `python studio.py --agent-zero` to launch the separate Agent Zero edition. For a Windows build, run `./store/build-payload.ps1 -BuildName 9.9.1-zero -AgentZero` in the normal Windows build environment. Its settings and call histories live under `TalkToAiCode-AgentZero` in the local application data directory. It reads installed voice engine locations on first use. The standard edition keeps its own profile.
 
 The separate edition starts with [Agent Zero](https://huggingface.co/shafire/Agent-Zero-GGUF) for the hooded character and Studio, and [AI Person Agent Zero](https://huggingface.co/shafire/AI-Person-Agent-Zero-GGUF) for the original character. The local Ollama tags are `agent-zero:iq4-xs` and `ai-person-agent-zero:iq4-xs`. Weights are separate. If a tag is unavailable, open **Models** or pick **Auto**. Studio starts at **Max** effort in this profile. In calls, **Deep dive** requests more detail and **Quick chat** skips extra review.
 

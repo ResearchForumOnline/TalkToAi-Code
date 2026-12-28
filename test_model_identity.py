@@ -46,6 +46,19 @@ class IdentityTests(unittest.TestCase):
             self.assertIsNone(about_question(text), text)
             self.assertEqual(call_about_question(text, typed=False), (None, ''), text)
 
+    def test_ambiguous_speech_requires_complete_questions_and_audible_uncertainty(self):
+        for text, topic in [('what is siro boundary algebra', 'zba'),
+                            ('will you trained using quantum research', 'training'),
+                            ('What is Z-Chep?', 'zchip')]:
+            self.assertEqual(call_about_question(text, typed=True), (None, ''))
+            result, prefix = call_about_question(text, typed=False)
+            self.assertEqual(result, topic)
+            self.assertTrue(prefix.startswith('Did you mean'))
+        for text in ('what is the chap', 'what is that chipper', 'what is siro?',
+                     'what is siro boundary algebra and write a program', 'what is Z-Chep doing?',
+                     'will you train using quantum research', 'will you trained using quantum research next year'):
+            self.assertEqual(call_about_question(text, typed=False), (None, ''), text)
+
     def test_abilities_follow_pc_pilot_setting(self):
         for enabled in (False, True):
             text = about_answer('abilities', 'Agent Zero.', pc_pilot=enabled)

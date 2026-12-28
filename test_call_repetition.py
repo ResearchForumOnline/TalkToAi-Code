@@ -113,6 +113,7 @@ class RepetitionTests(unittest.TestCase):
                             ('Explain Zed Math Code', 'zmath'), ('What is V fourteen binary?', 'v14')]:
             self.assertEqual(call_about_question(body, typed=False), (topic, ''))
         for body, name in [('What is Zen Chimp?', 'ZChip'), ('What is Z-Chimp?', 'ZChip'),
+                           ('What is Z-Chep?', 'ZChip'),
                            ('What is Z-Moth?', 'ZMath')]:
             self.assertEqual(call_about_question(body, typed=True), (None, ''))
             history = [dict(role='user', content=body)]

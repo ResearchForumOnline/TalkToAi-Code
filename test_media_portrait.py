@@ -93,6 +93,30 @@ class PortraitTests(unittest.TestCase):
             workflow.assert_not_called()
             render.assert_not_called()
 
+    def test_unsupported_renderer_exclusions_cannot_launch_a_workflow_or_replay(self):
+        with (patch.object(media, '_local_workflow') as workflow,
+              patch.object(portrait, 'generate_portrait') as render):
+            for text in ("Draw yourself but don't use comfy you i",
+                         "Draw a picture of yourself but don't use come for you i",
+                         "Draw a cat, but don't use Dream Studio",
+                         'Draw yourself, no unknown image engine',
+                         'Draw a cat without CloudArtUI',
+                         'Draw a tree without stable diffusion',
+                         'Do not launch the cloud renderer. Can you draw yourself?',
+                         'Do not use the image server. Draw yourself.',
+                         'Generate a video of a tree without using the old workflow'):
+                self.assertIn('didn’t start', media_clarification(text), text)
+                self.assertIsNone(media_request(text, previous=('image','a cat')), text)
+                self.assertFalse(scene_creation_brief(text))
+                with self.assertRaises(ValueError):
+                    media.generate_media('image', text, self.state, self.cancel, self.emit)
+            workflow.assert_not_called()
+            render.assert_not_called()
+        for text in ('How can I draw a tree without using a stylus?', 'Do not open the file.',
+                     'Draw a house without windows', 'Draw a cat without using Blender', 'Draw a boat, no sails',
+                     'Create an image of a tree with ComfyUI', "Draw yourself but don't use ComfyUI"):
+            self.assertFalse(media_clarification(text), text)
+
     def test_unavailable_service_and_explicit_offline_render_same_mesh(self):
         # A reserved but non-listening port prevents contact with a real server.
         (self.area / 'runtime.json').write_text('{"directory":"unused"}', encoding='utf-8')
@@ -130,8 +154,9 @@ class PortraitTests(unittest.TestCase):
             # Distinctive dark cowl, cool ring and gold dial in the actual frame.
             self.assertLess(max(image.getpixel((490, 490))), 12)
             top = image.crop((425, 80, 625, 155))
-            self.assertGreater(max(g-r for r, g, b in top.getdata()), 90)
-            self.assertGreater(max(r-b for r, g, b in top.getdata()), 30)
+            pixels = top.get_flattened_data() if hasattr(top, 'get_flattened_data') else top.getdata()
+            self.assertGreater(max(g-r for r, g, b in pixels), 90)
+            self.assertGreater(max(r-b for r, g, b in pixels), 30)
 
     def test_no_fallback_for_styles_other_subjects_video_or_custom_workflows(self):
         with (patch.object(media, '_local_workflow', side_effect=ConnectionError) as workflow,

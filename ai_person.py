@@ -18,7 +18,8 @@ import live_gestures
 import task_checklist
 import connection_requests
 from call_agents import AGENTS, agent_key, requested_agent
-from chat_intent import chat_web_query, media_clarification, media_request, neutral_greeting, requests_new_blender_scene
+from chat_intent import (chat_web_query, media_clarification, media_request, neutral_greeting,
+                         requests_new_blender_scene, spoken_portrait_brief)
 from chat_web import lookup_chat_web, public_source_url
 from github_connector import clean_run_links, workflow_report, workflow_request
 from model_library import DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL
@@ -1908,6 +1909,8 @@ class PersonPage(QWidget):
             brief = re.sub(r'^\s*(?:hey\s+)?zero[\s,:!–—-]+', '', text, flags=re.I).strip()
             # Voice recognizers may spell the format out rather than returning "3D".
             brief = re.sub(r'\b(?:three[ -]d|3 d)\b', '3D', brief, flags=re.I)
+            if not typed:
+                brief = spoken_portrait_brief(brief)
             if media_request(brief) or requests_new_blender_scene(brief):
                 if self.stop_event or self.voice.responding:
                     self.cancel_reply()

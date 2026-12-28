@@ -9,7 +9,7 @@ on:
       macos_runner:
         description: Apple silicon build image
         type: choice
-        default: macos-15
+        default: macos-26
         options:
           - macos-15
           - macos-26
@@ -180,7 +180,7 @@ jobs:
 
   macos:
     needs: tests
-    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-26' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
