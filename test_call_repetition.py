@@ -19,6 +19,81 @@ ENDING = 'the bicycle by the station has a light and a bell on its handlebars.'
 
 
 class RepetitionTests(unittest.TestCase):
+    def test_type_and_listen_recognizes_literal_product_names_without_model_inference(self):
+        from model_identity import call_about_question
+        with patch('ai_person.installed_choice',return_value=(ZERO_MODEL,True,{})), \
+             patch('agent_core.stream_chat',side_effect=AssertionError('No model lookup for product FAQs')):
+            for question, topic in [('What is Z Chip?', 'zchip'), ('Can you explain Z-Chip?', 'zchip'),
+                                    ('Explain V 14 binary', 'v14'), ("What's V-14?", 'v14'),
+                                    ('Tell me about Z Math Code', 'zmath'), ('Explain Z-Math', 'zmath')]:
+                self.assertEqual(call_about_question(question,typed=True),(topic,''),question)
+                events=[]
+                user=dict(role='user',content=question)
+                ai_person.reply('.', [user], ZERO_MODEL, Event(), lambda *e:events.append(e),
+                                typed=True,character=ZERO)
+                answer=next(v['content'] for k,v in events if k=='message')
+                self.assertIn(topic,answer.casefold())
+                self.assertEqual(user['content'],question)
+        for words in ('Explain Z Chip and run my script','Explain Z-Chip.py','What is a Z chip?',
+                      'Tell me about your maths','What is Zee Chip?', 'Explain V fourteen', 'Explain Z-Moth'):
+            self.assertEqual(call_about_question(words,typed=True),(None,''),words)
+
+    def test_compact_turns_keep_selected_agent_guardrails_and_actual_follow_up(self):
+        from zero_character import PERSON_MODEL, ORIGINAL
+        history = [dict(role='user',content='My little blue boat is called Willow.'),
+                   dict(role='assistant',content='Willow has a keel.'),
+                   dict(role='user',content='What color did I say it was?')]
+        def request(model, character, **options):
+            with patch('ai_person.installed_choice',return_value=(model,True,{})), \
+                 patch('agent_core.stream_chat',return_value=[dict(message={'content':'Blue.'},done=True)]) as send:
+                ai_person.reply('.',history,model,Event(),lambda *_:None,character=character,**options)
+            return send.call_args.args[1]
+        for model, character in [(ZERO_MODEL,ZERO),(PERSON_MODEL,ORIGINAL)]:
+            payload=request(model,character)
+            prompt=payload['messages'][0]['content']
+            self.assertIn('Avoid guessed percentages',prompt)
+            self.assertIn('cannot see the caller',prompt)
+            self.assertIn('little blue boat',str(payload['messages']))
+            self.assertEqual(payload['messages'][-1]['content'],history[-1]['content'])
+            self.assertEqual(payload['model'],model)
+            deep=request(model,character,call_style='deep')['messages'][0]['content']
+            self.assertNotIn('Avoid guessed percentages',deep)
+            self.assertLess(len(prompt),len(deep))
+            custom=request(model,character,call_agent='friendly')['messages'][0]['content']
+            self.assertIn('especially friendly',custom)
+            self.assertNotIn('Avoid guessed percentages',custom)
+
+    def test_consecutive_offers_preserve_real_questions_replay_and_facts(self):
+        previous='Willow is a sailboat. Want me to explain how the keel works?'
+        answer='The hull is blue.'
+        offer='Shall I explain how deep it sits?'
+        def guarded(text, question='What color is it?', *, compact=True, old=previous):
+            events=[]
+            guard=_EchoGuard(question, lambda *e:events.append(e), [old],
+                             short_call=True,compact=compact)
+            for letter in text:
+                guard('delta',letter)
+            guard('message',{'content':text})
+            self.assertFalse(guard.echo,text)
+            spoken=''.join(v for k,v in events if k=='delta')
+            self.assertEqual([v['content'] for k,v in events if k=='message'],[spoken])
+            return spoken
+        full=answer+' '+offer
+        self.assertEqual(guarded(full+'\n'),answer)
+        self.assertEqual(guarded(full+'\r\n',old='A red hull. '+offer),answer)
+        self.assertEqual(guarded(full,compact=False),full)
+        self.assertEqual(guarded(full,old='Willow is a boat.'),full)
+        self.assertEqual(guarded(full,'Please ask me a follow-up question.'),full)
+        self.assertEqual(guarded(full,'Please repeat that.'),full)
+        self.assertEqual(guarded(offer),offer)
+        for suffix in ('Shall I explain rule 12?', 'Is the red one yours?', 'Shall I call them?',
+                       'Shall I explain port or starboard?', 'Do you want me to save it?',
+                       'The sail is not blue.', 'The depth is 2.6 metres.', 'The chance is 90%.'):
+            text=answer+' '+suffix
+            self.assertEqual(guarded(text+'\n'),text)
+        formatted=answer+'\n'+offer
+        self.assertEqual(guarded(formatted),formatted)
+
     def test_spoken_product_names_keep_uncertainty_visible(self):
         from model_identity import call_about_question
         for body, topic in [('Can you explain Z chip?', 'zchip'), ('What is zee chip?', 'zchip'),

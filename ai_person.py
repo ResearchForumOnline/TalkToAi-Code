@@ -382,6 +382,11 @@ def _call_context(history):
 _STOCK_SIGNOFF = re.compile(r"\b(?:learn create build with zero|i (?:m|am) everywhere|"
                              r"(?:the path|the one) that does the most good|blackness given a voice)\b")
 _OFFER = re.compile(r"^(?:shall i|want me to|should i|would you like (?:me to|another)|do you want me to)\b")
+_MORE_DETAIL = re.compile(
+    r"^(?:shall i|want me to|would you like me to|do you want me to) "
+    r"(?:explain|elaborate|go into|say more|tell you more|give you (?:an|another) example)\b")
+_REQUESTS_QUESTION = re.compile(
+    r"\b(?:ask|questions?|quiz|interview|follow[ -]?up|offer|role[ -]?play|dialogue|script)\b", re.I)
 
 
 def _phrase_key(text):
@@ -433,19 +438,32 @@ def _stale_examples(history):
     return zchip_math.call_reset(len(flags), sum(flags))
 
 
-def _clean_call_answer(answer, previous):
+def _detail_offer(sentence):
+    """Only ordinary invitations to explain more. Preserve choices and data."""
+    return (sentence.endswith('?') and len(sentence)<=100 and _MORE_DETAIL.match(_phrase_key(sentence))
+            and not re.search(r"\d|[:/@]|\bor\b",sentence,re.I))
+
+
+def _clean_call_answer(answer, previous, *, trim_offer=False, requested_question=False):
     """Filter repeated spoken sentences only in short, unformatted answers."""
-    if any(c in answer for c in ('\n', '"', '“', '”', chr(96))) or len(answer) > 1600:
+    # The IQ4 call editions often finish a single paragraph with a newline.
+    # Keep real multiline and quoted formatting, but still check that paragraph.
+    if len(answer) > 1600 or any(c in answer.strip() for c in ('\n', '"', '“', '”', chr(96))):
         return answer
+    answer = answer.strip()
     key = _phrase_key(answer)
     if _reused_fragment(key, previous) or (key.endswith('learn create build with zero') and
                                            any(old.endswith('learn create build with zero') for old in previous)):
         return ''
     spoken, seen = [], set()
-    for sentence in re.split(r'(?<=[.!?])\s+', answer.strip()):
+    sentences = re.split(r'(?<=[.!?])\s+', answer)
+    for index, sentence in enumerate(sentences):
+        if trim_offer and spoken and index==len(sentences)-1 and _detail_offer(sentence):
+            continue
         key = _phrase_key(sentence)
         if len(key.split()) >= 4:
-            if key in seen or (_OFFER.match(key) and any(old.endswith(' '+key) or old==key for old in previous)):
+            if key in seen or (not requested_question and _OFFER.match(key) and
+                               any(old.endswith(' '+key) or old==key for old in previous)):
                 continue
             if _STOCK_SIGNOFF.search(key) and _reused_fragment(key, previous):
                 continue
@@ -477,8 +495,11 @@ def _zero_context(history):
 
 class _EchoGuard:
     """Keep potential exact and near-repeats out of both audio and captions."""
-    def __init__(self, question, emit, previous=(), *, short_call=False):
+    def __init__(self, question, emit, previous=(), *, short_call=False, compact=False):
         self.short_call = short_call and not _ASK_TO_REPEAT.match(question)
+        self.requested_question = bool(_REQUESTS_QUESTION.search(question))
+        self.trim_offer = bool(self.short_call and compact and previous and not self.requested_question
+                               and _detail_offer(re.split(r'(?<=[.!?])\s+',previous[-1].strip())[-1]))
         self.fragments = [part for x in previous[-10:] for part in _fragments(x)] if self.short_call else []
         self.emit = emit
         self.buffer = ''
@@ -505,7 +526,8 @@ class _EchoGuard:
             self.buffer = ''
             return
         if self.short_call and kind == 'message':
-            cleaned = _clean_call_answer(value.get('content', ''), self.fragments)
+            cleaned = _clean_call_answer(value.get('content', ''), self.fragments,
+                                         trim_offer=self.trim_offer, requested_question=self.requested_question)
             if not cleaned:
                 self.echo = True
                 return
@@ -759,7 +781,8 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
                    'If asked to improvise or show something, give a specific example now.')
     if any(t['role']=='assistant' for t in history[:-1]):
         prompt += '\nVary the opening and move the conversation on. Never repeat your previous opener.'
-    if model == 'qwen3.5:9b' and not (check or detailed or query or agent.prompt):
+    compact = (model=='qwen3.5:9b' or model in CALL_MODELS) and not (check or detailed or query or agent.prompt)
+    if compact:
         # The short call route does not need the whole list of gestures on
         # every turn. It can steer small models back to the avatar mid-topic.
         prompt = (f'You are {NAMES[character]} in TalkToAi Code, on a voice or text call. '
@@ -768,6 +791,8 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
                   'Only report actions confirmed in this turn. Never invent a search, action or statistic. '
                   'Prefer a direct statement. Leave out generic follow-up questions and offers. '
                   + CALL_STYLES[style][1])
+        if model in CALL_MODELS:
+            prompt += ' Aim for under thirty words. Avoid guessed percentages. Finish on the answer.'
         if re.fullmatch(r"(?:just )?(?:speak freely|say something|tell me something(?: interesting)?)[.!? ]*", body, re.I):
             prompt += ' Pick a subject and share one specific observation about the world right now. No introduction.'
         if re.match(r"(?:tell me more|go on|continue|what else)\b", body, re.I):
@@ -781,7 +806,7 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
     previous_answers = [m['content'] for m in history[-21:-1] if m.get('role') == 'assistant'
                         and not m.get('interrupted') and m.get('source') != 'app']
     short_call = model in CALL_MODELS and not (detailed or check or query)
-    guard = _EchoGuard(question, emit, previous_answers, short_call=short_call)
+    guard = _EchoGuard(question, emit, previous_answers, short_call=short_call, compact=compact)
     context = _call_context(history)
     if faceless:
         context = _zero_context(context)
@@ -797,7 +822,7 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
         if prior:
             retry_turn['content'] = ('Earlier caller remarks:\n' + '\n'.join(t[:350] for t in prior)
                                      + '\n\nCurrent question:\n' + question)
-        retry = _EchoGuard(question, emit, previous_answers, short_call=short_call)
+        retry = _EchoGuard(question, emit, previous_answers, short_call=short_call, compact=compact)
         conversational_reply(url, model, [retry_turn], stop, retry, performance, partial(stream, retry=True), focus=focus,
                              system_prompt=prompt+' Address the current question with a concrete idea. Skip introductions.')
         if retry.echo and not stop.is_set():

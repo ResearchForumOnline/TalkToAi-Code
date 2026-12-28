@@ -45,9 +45,9 @@ def about_question(text):
     for topic, pattern in (
         ('intro', r"(?:who(?: and what)?|what) are you|what(?:'s| is) your name|introduce yourself"),
         ('abilities', r"what can you do(?: for me)?|tell me (?:about yourself|who you are)(?: and what you can do)?"),
-        ('zchip', r"(?:what(?:'s| is)|explain|tell me about) (?:your )?zchip(?: in (?:this model|spectramind q))?"),
-        ('v14', r"(?:what(?:'s| is)|explain|tell me about) (?:your )?v14(?: binary)?"),
-        ('zmath', r"(?:what(?:'s| is)|explain|tell me about) zmath(?: code)?"),
+        ('zchip', r"(?:what(?:'s| is)|(?:can you )?explain|tell me about) (?:your )?z[ -]?chip(?: in (?:this model|spectramind q))?"),
+        ('v14', r"(?:what(?:'s| is)|(?:can you )?explain|tell me about) (?:your )?v[ -]?14(?: binary)?"),
+        ('zmath', r"(?:what(?:'s| is)|(?:can you )?explain|tell me about) z[ -]?math(?: code)?"),
     ):
         if re.fullmatch(pattern, body):
             return topic
