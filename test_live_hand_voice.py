@@ -3,7 +3,36 @@ import unittest
 from unittest.mock import Mock, patch
 
 from hand_actions import Hands, hand_sequence
-from live_voice import LiveVoice
+from live_voice import LiveVoice, Phrases
+
+
+class CallPhrasingTests(unittest.TestCase):
+    def test_pause_at_the_comma_instead_of_breaking_short_phrases(self):
+        first = 'Keep the soil consistently moist but not waterlogged,'
+        rest = "as basil really doesn't like having its roots sit in standing water."
+        text = first + ' ' + rest
+        for size in (1, 2, 7, len(text)):
+            with self.subTest(chunk_size=size):
+                voice = Mock(active=True, responding=True, phrases=Phrases(quick_start=True))
+                for start in range(0, len(text), size):
+                    LiveVoice.feed(voice, text[start:start + size])
+                voice.output.add.assert_called_once_with(first)
+                LiveVoice.finish(voice)
+                self.assertEqual([c.args[0] for c in voice.output.add.call_args_list], [first, rest])
+
+    def test_keep_adjectives_and_short_conjunctions_together(self):
+        phrases = Phrases(quick_start=True)
+        first = 'Ripe strawberries are typically a bright, deep red color.'
+        second = 'Try them with cream and a few mint leaves for dessert.'
+        spoken = [p for char in first + ' ' + second for p in phrases.feed(char)]
+        self.assertEqual(spoken + phrases.feed('', final=True), [first, second])
+
+    def test_long_unpunctuated_stream_starts_at_clause_before_finish(self):
+        phrases = Phrases(quick_start=True)
+        first = 'Cats often purr to communicate contentment and comfort'
+        rest = 'when they feel safe with you'
+        self.assertEqual(phrases.feed(first + ' ' + rest), [first])
+        self.assertEqual(phrases.feed('.', final=True), [rest + '.'])
 
 
 class Call:

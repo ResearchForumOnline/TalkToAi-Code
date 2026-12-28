@@ -75,6 +75,7 @@ class ComputerTests(unittest.TestCase):
         report = json.loads(_observed_action(self.engine, 'fill', old, 'Builder'))
         self.control.set_edit_text.assert_called_once_with('Builder')
         self.assertTrue(report['input_delivered'])
+        self.assertEqual(report['input_method'],'uia_value')
         self.assertEqual(report['window_after']['title'], 'Fixture')
         self.assertNotEqual(report['window_after']['controls'][0]['id'], old)
         with self.assertRaises(ValueError):
@@ -129,6 +130,7 @@ class ComputerTests(unittest.TestCase):
         self.inspect()
         report=json.loads(_observed_action(self.engine,'set_checked',self.control_id,'on'))
         self.assertFalse(report['input_delivered'])
+        self.assertNotIn('input_method', report)
         self.assertTrue(report['observed'])
         self.control.toggle.assert_not_called()
 
@@ -201,6 +203,27 @@ class ComputerTests(unittest.TestCase):
     def test_click_prefers_accessibility_invoke(self):
         self.inspect();self.engine.execute('click',self.control_id)
         self.control.invoke.assert_called_once_with()
+        self.control.click_input.assert_not_called()
+
+    def test_receipt_identifies_accessibility_and_pointer_delivery(self):
+        from pywinauto.uia_defines import NoPatternInterfaceError
+        self.inspect()
+        result=json.loads(_observed_action(self.engine,'click',self.control_id,''))
+        self.assertEqual(result['input_method'],'uia_invoke')
+        self.control.invoke.side_effect=NoPatternInterfaceError()
+        result=json.loads(_observed_action(self.engine,'click','Player name',''))
+        self.assertEqual(result['input_method'],'mouse')
+        self.control.click_input.assert_called_once_with()
+
+    def test_foreground_denial_describes_the_accessible_alternative(self):
+        self.inspect()
+        gui=MagicMock()
+        gui.GetForegroundWindow.return_value=456
+        self.engine.native=True
+        with patch.dict(sys.modules,{'win32gui':gui,'pywintypes':MagicMock()}):
+            with self.assertRaisesRegex(ValueError,'accessible control'):
+                self.engine._activate()
+        self.window.type_keys.assert_not_called()
         self.control.click_input.assert_not_called()
 
     def test_filtered_inspect_cannot_turn_existing_text_into_a_new_result(self):

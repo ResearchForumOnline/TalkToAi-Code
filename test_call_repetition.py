@@ -139,6 +139,52 @@ class RepetitionTests(unittest.TestCase):
             ai_person.reply('.', history, 'auto', Event(), lambda *args: None, character=ZERO)
         stream.assert_called_once()
 
+    def test_auto_prefers_a_local_generalist_with_manual_pin_and_cloud_exclusion(self):
+        from zero_character import PERSON_MODEL, ORIGINAL
+        q = 'qwen3.5:9b'
+        for role, model in ((ZERO, ZERO_MODEL), (ORIGINAL, PERSON_MODEL)):
+            records = [{'name':model}, {'name':q}]
+            self.assertEqual(ai_person.pick_model('auto',records,{},{},character=role),q)
+            self.assertEqual(ai_person.pick_model(model,records,{},{},character=role),model)
+            for field in ('remote_host','remote_model'):
+                remote = dict(name=q, **{field:'remote'})
+                self.assertEqual(ai_person.pick_model('auto',[records[0],remote],{},{},character=role),model)
+                self.assertNotIn(ai_person.pick_model('auto',[remote],{'gpus':[{'vram_bytes':16*1024**3}]},
+                                                     {},character=role),[q])
+
+    def test_personality_guard_handles_sentences_and_all_chunk_sizes(self):
+        before = 'The train is blue. It stops by the river just before noon. Shall I keep going?'
+        events=[]
+        def guarded(text, size=1, question='What else?'):
+            events.clear()
+            guard = _EchoGuard(question, lambda *e:events.append(e), [before], short_call=True)
+            for i in range(0,len(text),size):
+                guard('delta',text[i:i+size])
+            guard('message',dict(content=text))
+            return guard.echo,''.join(v for k,v in events if k=='delta')
+        for size in (1,7,42,500):
+            self.assertEqual(guarded('It stops by the river just before noon!',size), (True,''))
+            self.assertEqual(guarded('It arrives at five. It arrives at five. Shall I keep going?',size),
+                             (False,'It arrives at five.'))
+        self.assertEqual(guarded(before, question='Please repeat that'), (False,before))
+        self.assertEqual(guarded('A '+('cat '*510)), (False,'A '+('cat '*510)))
+        old=ai_person._fragments('Do not open the door while the alarm is ringing.')
+        self.assertFalse(ai_person._reused_fragment('open the door while the alarm is ringing',old))
+        rows=['You are by the tree.', 'I’m everywhere. Learn, Create, Build with Zero.',
+              'I am Zero. I am everywhere. Learn, Create, Build with Zero.']
+        self.assertEqual(ai_person._clean_call_answer(rows[1],ai_person._fragments(rows[2])), '')
+        self.assertTrue(ai_person._stale_examples([dict(role='assistant',content=s) for s in rows]))
+
+    def test_mixed_question_keeps_full_turn_but_sends_only_question_to_the_model(self):
+        question = 'Show me two fingers and tell me what you can do.'
+        original = [dict(role='user',content=question)]
+        with patch('ai_person.installed_choice',return_value=('qwen3.5:9b',True,{})), \
+             patch('agent_core.stream_chat',return_value=[dict(message=dict(content='I can help plan a trip.'),done=True)]) as stream:
+            ai_person.reply('.',original,'auto',Event(),lambda *_:None,character=ZERO,
+                            performance_note='Hand animation requested locally.')
+        self.assertEqual(original[0]['content'],question)
+        self.assertEqual(stream.call_args.args[1]['messages'][-1]['content'],'tell me what you can do.')
+
     def test_mixed_and_ambiguous_hand_requests(self):
         self.assertEqual(mixed_gesture('Show me like three fingers and do some stuff you can do.'),
                          (Hands(None,3),))

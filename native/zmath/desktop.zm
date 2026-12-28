@@ -1,5 +1,5 @@
 # Desktop kernels for Agent Zero. Each function is a bounded, pure operation.
-# A negative result reports an invalid input.
+# Invalid inputs return -1 except mixed_product, which reserves 257.
 fn map_pixel(position: i64, image_size: i64, window_size: i64) -> i64:
     if position < 0 or position >= image_size:
         return -1
@@ -34,6 +34,41 @@ fn exchange_signed(word: i64) -> i64:
     if value < 0:
         return -1
     return encode_payload((value + 16) % 32)
+
+# A matching run of trigrams must cover almost all of a candidate phrase.
+# Count trigrams, not characters. One trigram contains three consecutive words.
+fn call_fragment(hits: i64, total: i64) -> i64:
+    if hits < 0 or hits > total or total > 2147483647:
+        return -1
+    if hits >= 4 and hits * 5 >= total * 4:
+        return 1
+    return 0
+
+# When a local call has accumulated stock answers, discard those examples.
+# Two incidents within three assistant turns are sufficient.
+fn call_reset(attempts: i64, incidents: i64) -> i64:
+    if attempts < 0 or attempts > 3 or incidents < 0 or incidents > attempts:
+        return -1
+    if incidents >= 2:
+        return 1
+    return 0
+
+# Compare raw 14-bit values, including damaged words. Never silently correct.
+fn bit_distance(word: i64, other: i64) -> i64:
+    if word < 0 or word > 16383 or other < 0 or other > 16383:
+        return -1
+    return popcount(word ^ other)
+
+# A signed five-bit input and a ZChip offset-16 weight. The product
+# spans -240 through 256. Invalid words must never contribute to a sum.
+fn mixed_product(activation: i64, weight: i64) -> i64:
+    let left = read_payload(activation)
+    let right = read_payload(weight)
+    if left < 0 or right < 0:
+        return 257
+    if left >= 16:
+        return (left - 32) * (right - 16)
+    return left * (right - 16)
 
 fn main(word: i64) -> i64:
     return exchange_signed(word)

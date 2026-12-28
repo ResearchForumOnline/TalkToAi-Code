@@ -206,16 +206,21 @@ def hand_clarification(text):
 
 def mixed_gesture(text):
     """A gesture followed by a separate question must keep its spoken answer."""
+    return split_gesture(text)[0]
+
+
+def split_gesture(text):
+    """Keep both the renderer instruction and the independent spoken question."""
     if len(text)>600 or not _FINGERS.search(text.lower()):
-        return ()
+        return (), text
     for split in re.finditer(r'(?:[.,!?;]\s*|\s+(?:and |then |and then ))'
                              r'(?=(?:tell|explain|say|read|describe|ask|what|how|why|who|when|where|can you|'
                              r'(?:\w+ ){0,5}(?:something|some (?:stuff|things)) (?:else )?you can do)\b)',
                              text,re.I):
         steps=hand_sequence(text[:split.start()])
         if steps and steps!=(Hands(),):
-            return steps
-    return ()
+            return steps, text[split.end():].strip()
+    return (), text
 
 
 def invites_demo(text):

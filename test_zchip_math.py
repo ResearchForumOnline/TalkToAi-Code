@@ -127,12 +127,35 @@ class NativeTests(unittest.TestCase):
         for longer in range(151):
             for shared in range(longer+1):
                 self.assertEqual(math.call_overlap(shared, longer), shared >= 8 and shared*10 >= longer*7)
+        for total in range(25):
+            for hits in range(total+1):
+                self.assertEqual(math.call_fragment(hits, total), hits >= 4 and hits * 5 >= total * 4)
+        for turns in range(4):
+            for n in range(turns+1):
+                self.assertEqual(math.call_reset(turns, n), n >= 2)
+        for a,b in ((-1, 4), (0, 16384), (2**63-1, 123)):
+            self.assertEqual(lib.talktoai_bit_distance_v1(a, b), -1)
+        self.assertIn('passed for all 16,384', math.v14_command('/v14 check'))
+        self.assertIn('1 bit away', math.v14_command('/v14 inspect 3628'))
+        self.assertIn('2 bits away', math.v14_command('/v14 inspect 3630'))
+        self.assertNotIn('away', math.v14_command('/v14 inspect 16384'))
         # Primary table from Quantum Seal V. Compare with an independent
         # fixture for every possible 14-bit input, including invalid aliases.
         primary = (3629,7257,6325,4461,733,1465,2929,5857,6458,2894,4002,1658,5578,4782,7270,502,
                    15882,9114,11602,10806,14726,12382,13490,9926,10525,13453,14917,15649,11921,10057,9125,12753)
+        self.assertIn('→ **-23**', math.v14_command('/v14 dot 3 -4 | -5 2'))
+        self.assertIn('→ **4096**', math.v14_command('/v14 dot '+ ' '.join(['-16']*16)+' | '+' '.join(['-16']*16)))
+        for malformed in ('3 | -5 2','3 2 | 1 16','32 | 5','3 | echo 1', '3 | 5\n', '3 | -16|4'):
+            self.assertIn('Use **/v14', math.v14_command('/v14 dot '+malformed))
+        for a in range(-16,16):
+            for b in range(-16,16):
+                self.assertEqual(lib.talktoai_mixed_product_v1(primary[a&31],primary[b+16]), a*b)
+        self.assertEqual(lib.talktoai_mixed_product_v1(0, 12382), 257)
+        self.assertEqual(lib.talktoai_mixed_product_v1(12382, 0), 257)
         reverse = {w:i for i,w in enumerate(primary)}
         for word in range(-1, 16385):
+            if 0 <= word < 16384:
+                self.assertEqual(lib.talktoai_bit_distance_v1(word, 3629), (word ^ 3629).bit_count())
             val = reverse.get(word, -1)
             self.assertEqual(lib.talktoai_v14_read_v1(word), val)
             converted = primary[val ^ 16] if val >= 0 else -1

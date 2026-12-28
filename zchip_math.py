@@ -6,7 +6,7 @@ import re
 import sys
 from threading import Lock
 
-__all__ = ('calculate', 'map_pixel', 'call_overlap', 'v14_command')
+__all__ = ('calculate', 'map_pixel', 'call_overlap', 'call_fragment', 'call_reset', 'v14_command')
 _LIMIT = 10**18  # Reserved by the ZMath program as the refusal sentinel.
 _LOAD_LOCK = Lock()
 # In general chat, "What is 2026-12-27?" can be a calendar question.
@@ -98,7 +98,8 @@ def _desktop_backend():
             lib = run.library
             try:
                 for name, count in (('map_pixel', 3), ('call_overlap', 2), ('v14_encode', 1),
-                                    ('v14_read', 1), ('v14_exchange', 1)):
+                                    ('v14_read', 1), ('v14_exchange', 1), ('call_fragment', 2),
+                                    ('call_reset', 2), ('bit_distance', 2), ('mixed_product', 2)):
                     fn = getattr(lib, 'talktoai_' + name + '_v1')
                     fn.argtypes = (ctypes.c_int64,) * count
                     fn.restype = ctypes.c_int64
@@ -108,7 +109,13 @@ def _desktop_backend():
                         and lib.talktoai_v14_encode_v1(5) == 1465
                         and lib.talktoai_v14_read_v1(12382) == 21
                         and lib.talktoai_v14_exchange_v1(1465) == 12382
-                        and lib.talktoai_v14_exchange_v1(0) == -1):
+                        and lib.talktoai_v14_exchange_v1(0) == -1
+                        and lib.talktoai_call_fragment_v1(4, 5) == 1
+                        and lib.talktoai_call_fragment_v1(3, 4) == 0
+                        and lib.talktoai_call_reset_v1(3, 2) == 1
+                        and lib.talktoai_bit_distance_v1(0, 16383) == 14
+                        and lib.talktoai_mixed_product_v1(1465, 3629) == -80
+                        and lib.talktoai_mixed_product_v1(0, 3629) == 257):
                     raise ValueError('Unexpected desktop core response')
                 run.desktop = lib
             except _ERRORS:
@@ -142,11 +149,29 @@ def call_overlap(shared_words: int, longer_words: int) -> bool:
     return lib.talktoai_call_overlap_v1(shared_words, longer_words) == 1
 
 
+def call_fragment(hits: int, total: int) -> bool:
+    """A six-word or longer phrase mostly covered by previously seen trigrams."""
+    if type(hits) is not int or type(total) is not int or not 0 <= hits <= total <= _MAX_DIMENSION:
+        return False
+    lib = _desktop_backend()
+    return (hits >= 4 and hits * 5 >= total * 4 if lib is None
+            else lib.talktoai_call_fragment_v1(hits, total) == 1)
+
+
+def call_reset(attempts: int, incidents: int) -> bool:
+    """Discard unhelpful examples after two bad turns in the most recent three."""
+    if type(attempts) is not int or type(incidents) is not int or not 0 <= incidents <= attempts <= 3:
+        return False
+    lib = _desktop_backend()
+    return incidents >= 2 if lib is None else lib.talktoai_call_reset_v1(attempts, incidents) == 1
+
+
 _V14_USAGE = (
     'ZMath · V14\n\n'
     'Use **/v14 encode -7** for a signed value from −16 to 15. '
     'Use **/v14 inspect 3629** for a raw word in decimal, or prefix exactly 14 bits with 0b. '
-    'Both signed conventions are shown because a word alone cannot identify its mapping.'
+    'Use **/v14 dot 3 -4 | -5 2** for two signed vectors of equal length (up to 16 values). '
+    'Use **/v14 check** for an offline check of all 16,384 inputs. Both signed conventions are shown.'
 )
 
 
@@ -154,6 +179,45 @@ def v14_command(text: str) -> str | None:
     """Explicit offline inspection. Unknown text never becomes a program or model request."""
     if not re.match(r'^/v14(?:\s|$)', text, re.I):
         return None
+    if len(text) > 256 or not text.isascii() or not text.isprintable():
+        return _V14_USAGE
+    # Only signed decimal inputs. The separator cannot invoke a shell or a tool.
+    vector = r'(-?\d{1,2}(?: +-?\d{1,2}){0,15})'
+    dot = re.fullmatch(r'/v14 +dot +'+vector+r' *\| *'+vector, text, re.I)
+    if dot:
+        x, w = ([int(n) for n in part.split()] for part in dot.groups())
+        if len(x) != len(w) or not all(-16 <= n <= 15 for n in x+w):
+            return _V14_USAGE
+        lib = _desktop_backend()
+        if lib is None:
+            return 'The local ZMath V14 core is unavailable. Check the desktop installation.'
+        inputs = [lib.talktoai_v14_encode_v1(n & 31) for n in x]
+        weights = [lib.talktoai_v14_encode_v1(n + 16) for n in w]
+        products = [lib.talktoai_mixed_product_v1(a,b) for a,b in zip(inputs,weights)]
+        if any(p != a*b for p,a,b in zip(products,x,w)):
+            return 'V14 dot product failed verification. Check the bundled ZMath library.'
+        return (f'V14 dot product → **{sum(products)}**\n\n'
+                f'- Input words (zmath-twos5) → {", ".join(map(str,inputs))}\n'
+                f'- Weight words (zchip-offset16) → {", ".join(map(str,weights))}\n'
+                f'- Products → {", ".join(map(str,products))}')
+    if re.fullmatch(r'/v14 +check', text, re.I):
+        lib = _desktop_backend()
+        if lib is None:
+            return 'The local ZMath V14 core is unavailable. Check the desktop installation.'
+        words = [lib.talktoai_v14_encode_v1(i) for i in range(32)]
+        reverse = {word:i for i,word in enumerate(words)}
+        if (len(reverse) != 32 or min(words) < 0 or max(words) >= 16384 or
+                any(lib.talktoai_v14_read_v1(word) != reverse.get(word, -1) for word in range(16384)) or
+                any(lib.talktoai_v14_exchange_v1(word) != words[i ^ 16] for i,word in enumerate(words))):
+            return 'V14 self-check failed. Check the bundled ZMath library.'
+        if any(lib.talktoai_mixed_product_v1(words[a & 31],words[b + 16]) != a*b
+               for a in range(-16,16) for b in range(-16,16)):
+            return 'V14 self-check failed. A signed product did not match.'
+        distance = min(lib.talktoai_bit_distance_v1(a,b) for i,a in enumerate(words) for b in words[:i])
+        if distance != 6:
+            return 'V14 self-check failed. Unexpected minimum distance between primary words.'
+        return ('V14 self-check passed for all 16,384 inputs. 32 primary words, 16,352 rejected inputs. '
+                'All 1,024 mixed products matched. The minimum bit distance is 6.')
     match = re.fullmatch(r'/v14 +(encode|inspect) +(-?[0-9]{1,5}|0b[01]{14})', text, re.I)
     if not match:
         return _V14_USAGE
@@ -176,7 +240,13 @@ def v14_command(text: str) -> str | None:
                 f'- zchip-offset16 → {show(converted)}')
     payload = lib.talktoai_v14_read_v1(value)
     if payload < 0:
-        return f'{value} is not a valid primary V14 word. No conversion was made.'
+        hint = ''
+        if 0 <= value < 16384:
+            words = [lib.talktoai_v14_encode_v1(i) for i in range(32)]
+            distance, nearest = min((lib.talktoai_bit_distance_v1(value,w),w) for w in words)
+            if 1 <= distance <= 2:
+                hint = f' The nearest primary word is {show(nearest)}, {distance} bit' + ('s' if distance > 1 else '') + ' away.'
+        return f'{value} is not a valid primary V14 word. No conversion was made.' + hint
     other = lib.talktoai_v14_exchange_v1(value)
     return (f'ZMath · V14 word **{show(value)}** carries payload {payload}.\n\n'
             f'- zmath-twos5 reads {(payload ^ 16) - 16}\n'

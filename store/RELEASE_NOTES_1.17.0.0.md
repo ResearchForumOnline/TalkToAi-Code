@@ -1,4 +1,4 @@
-# TalkToAi Code 9.8.0 desktop preview
+# TalkToAi Code 9.8.0 desktop
 
 ## Choose a picture or an editable model
 
@@ -8,10 +8,12 @@ Open **Models → Media → Test local engine** to check a selected workflow. Th
 
 ## Conversations and calls
 
+* Choose **Type and listen** to start with the microphone off. Interrupt, switch characters or end the call to stop old audio. You can keep typing while you listen.
+* Auto prefers an installed Qwen3.5 9B when the alternative is one of the two 9B character models. Select a model directly to keep it pinned. This changes call routing without replacing any weights.
 * Ask **What model are you?** for the model selected in that conversation. Calls can use a different model from Chat.
 * Agent Zero checks recent answers before speaking and retries a near-duplicate with fresh context. The check can briefly delay the first words. Explicit requests to repeat remain available.
-* Type **Calculate 38 * 57** or **/v14 encode -7** in AI Person. Chat also supports **/v14 inspect 3629**. Signed ZMath and ZChip readings are labeled separately.
+* Type **Calculate 38 * 57** or **/v14 encode -7** in AI Person. Try **/v14 inspect 3629**, **/v14 check** or **/v14 dot 3 -4 | -5 2** to trace a signed calculation. Signed ZMath and ZChip readings are labeled separately.
 
 ## PC Pilot on Windows
 
-Vision models use the coordinates of the screenshot they receive. A point click requires a fresh preview. The app limits desktop input to one action per model turn and reports when the requested change cannot be verified. Existing permission settings still apply.
+Vision models use the coordinates of the screenshot they receive. A point click requires a fresh preview. The app limits desktop input to one action per model turn and reports when the requested change cannot be verified. Windows controls can be located by name and checked again after an action. Duplicate requests and stale targets are rejected. Existing permission settings still apply.

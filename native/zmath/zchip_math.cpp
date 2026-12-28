@@ -43,3 +43,19 @@ extern "C" ZCHIP_API std::int64_t talktoai_v14_read_v1(std::int64_t word) noexce
 extern "C" ZCHIP_API std::int64_t talktoai_v14_exchange_v1(std::int64_t word) noexcept {
     return zchip_desktop::exchange_signed(word);
 }
+extern "C" ZCHIP_API std::int64_t talktoai_call_fragment_v1(
+    std::int64_t first, std::int64_t second) noexcept {
+    return zchip_desktop::call_fragment(first, second);
+}
+extern "C" ZCHIP_API std::int64_t talktoai_call_reset_v1(
+    std::int64_t first, std::int64_t second) noexcept {
+    return zchip_desktop::call_reset(first, second);
+}
+extern "C" ZCHIP_API std::int64_t talktoai_bit_distance_v1(
+    std::int64_t first, std::int64_t second) noexcept {
+    return zchip_desktop::bit_distance(first, second);
+}
+extern "C" ZCHIP_API std::int64_t talktoai_mixed_product_v1(
+    std::int64_t activation, std::int64_t weight) noexcept {
+    return zchip_desktop::mixed_product(activation, weight);
+}

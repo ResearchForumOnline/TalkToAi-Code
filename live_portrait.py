@@ -72,6 +72,8 @@ class Motion:
         self.look_at = self.beat_at = self.blink = -math.inf
         self.ack_at = self.voice_at = self.onset = -math.inf
         self.energy = self.baseline = self.beat = self.stress = 0.
+        self.voiced = 0.
+        self.last_voiced = self.settle_at = -math.inf
         self.tone = ''
         self.tone_until = -math.inf
         self.active = False
@@ -105,6 +107,16 @@ class Motion:
         listening = phase == 'listening' and responsive
         reflecting = phase in ('thinking', 'transcribing', 'waiting_audio')
         if phase != self.phase:
+            # Let the chin and shoulders settle once at handoff. Waiting for
+            # the next synthesized chunk is still part of the same turn.
+            if phase in ('ready', 'listening', 'muted', 'typed'):
+                if self.voiced >= .32 and now-self.last_voiced < 1.:
+                    self.settle_at = now
+                self.voiced = 0.
+            elif phase != 'waiting_audio':
+                self.settle_at = -math.inf
+                if not talking or now-self.last_voiced >= 1.:
+                    self.voiced = 0.
             self.phase = phase
             self.gaze_at = now + rand(.04, .18)
             self.posture_at = now + rand(.28, .63)
@@ -115,6 +127,9 @@ class Motion:
 
         # Fast and slow envelopes distinguish stresses from a sustained vowel.
         value = min(1., max(0., level)) if talking or listening else 0.
+        if talking and value > .12:
+            self.voiced = min(1., self.voiced+dt)
+            self.last_voiced = now
         self.energy += (value-self.energy)*(1.-math.exp(-dt*(23 if value>self.energy else 9)))
         self.baseline += (self.energy-self.baseline)*(1.-math.exp(-dt*2.8))
         if listening:
@@ -160,6 +175,8 @@ class Motion:
             self.breath -= 1.
             self.period = rand(3.2, 5.3)
         chest = _ease(self.breath/.39)*_ease((1.-self.breath)/.61)-.46
+        release = now-self.settle_at
+        settle = _ease(release/.18)*_ease((.82-release)/.58)
         elapsed = now-self.beat_at
         nod = _ease(elapsed/.16)*_ease((.53-elapsed)/.36)
         recoil = _ease((elapsed-.33)/.22)*_ease((.82-elapsed)/.27)
@@ -175,10 +192,10 @@ class Motion:
         emphasis = 1.24 if self.hood else 1.
         target = (
             yaw*emphasis + self.stress*nod,
-            pitch - emphasis*(accent + .025*voice) + .009*chest - .018*attend,
+            pitch - emphasis*(accent + .025*voice + .018*settle) + .009*chest - .018*attend,
             roll + self.stress*nod*.56,
             -.017*attend-.009*voice + .008*chest,
-            tilt, lean, sway, .007*chest+.003*voice, lean*.23,
+            tilt, lean, sway, .007*chest+.003*voice-.003*settle, lean*.23,
             lid, self.focus[0]*3.7, self.focus[1]*2.25,
             brow + .33*voice+.28*nod, smile,
         )

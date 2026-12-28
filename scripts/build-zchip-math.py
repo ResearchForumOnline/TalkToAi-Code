@@ -11,8 +11,8 @@ import tempfile
 
 _SOURCE = Path(__file__).resolve().parents[1] / 'native' / 'zmath'
 _PINNED = {
-    'desktop.zm': '48bb5382c199dbda1951b426928ad94e7e03c91495037929816f23315ccecfff',
-    'desktop.hpp': 'bed96b5555b97b10b01f4717636031e1d7ffa21cc896161af27ec0d2e960998f',
+    'desktop.zm': 'acc561340724e9cebabc16fcb97dd2f0f67663da9ef6cc6f316d1179c9fa6082',
+    'desktop.hpp': 'e583698b3899d16d0cc86cb007ac61f4db08dc7b3f09959d0e42b2fbb8173618',
     'arithmetic.zm': '899407e4d79dfc7db46019b2fe15fff2623252872511752efdde09348a61010a',
     'zmath_calculate.hpp': 'a4df58748520c56598b1865011973c986318542c1c1093e57825badb8c83f497',
 }

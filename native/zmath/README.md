@@ -71,6 +71,12 @@ adaptations and [the upstream notice](ZMath-Code/NOTICE) for attribution.
 
 The V14 inspector requires the compiled core. Use **/v14 encode 5** to compare 1465 under zmath-twos5 and 12382 under zchip-offset16. Use **/v14 inspect 0b00010110111001** for a raw word. A valid primary word carries a five-bit payload. Converted values preserve the signed integer by changing bit 4 of the payload and looking up the new primary word. Invalid words are rejected. The inspector never modifies a file or the GGUF.
 
+**/v14 check** verifies the strict interchange table, the minimum pairwise distance of six bits, and all 1,024 pairs of signed values from −16 through 15. The expected count of accepted inputs is 32. The other 16,352 inputs fail strict decoding. A nearest-word hint is diagnostic only. ZChip Auto's storage recovery is a separate operation.
+
+**/v14 dot 3 -4 | -5 2** uses zmath-twos5 inputs on the left and zchip-offset16 weights on the right. The generated kernel multiplies decoded integers. The example gives −15 and −8, summed to −23 before any scaling. These are small, inspectable integer calculations. They do not run or modify a model.
+
+The call guard also uses generated integer functions for phrase coverage. The host normalises text, compares recent answers and preserves changes in numbers and negation before it can request another answer.
+
 To reproduce desktop.hpp, run the following with the pinned Windows ZMath Code compiler.
 
 ~~~powershell

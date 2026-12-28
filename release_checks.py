@@ -757,6 +757,8 @@ def smoke(destination):
                                     and zchip_math.map_pixel(639, 1280, 3840) == 1918
                                     and zchip_math.call_overlap(35, 36)
                                     and '12382' in zchip_math.v14_command('/v14 encode 5')
+                                    and 'V14 self-check passed' in zchip_math.v14_command('/v14 check')
+                                    and '**-23**' in zchip_math.v14_command('/v14 dot 3 -4 | -5 2')
                                     and (zmath_dir / 'desktop.zm').is_file()
                                     and (zmath_dir / 'arithmetic.zm').is_file()
                                     and (zmath_dir / 'ZMath-Code' / 'NOTICE').is_file()

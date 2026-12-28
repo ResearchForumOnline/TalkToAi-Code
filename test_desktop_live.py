@@ -1,6 +1,7 @@
 """Opt-in Windows UIA acceptance against a disposable native test window.
 
-Set TALKTOAI_NATIVE_ACCEPTANCE=1 to run; never drives an existing user window.
+Set TALKTOAI_UIA_FIXTURE=1 for a scoped accessibility-only test. The separate
+TALKTOAI_NATIVE_ACCEPTANCE=1 test also exercises physical clicks and captures.
 """
 import json
 import os
@@ -10,7 +11,122 @@ import tempfile
 import threading
 import time
 import unittest
-from computer_tools import ComputerSession
+import uuid
+from computer_tools import ComputerSession, ComputerTools, _observed_action
+
+
+@unittest.skipUnless(os.name == 'nt' and os.environ.get('TALKTOAI_UIA_FIXTURE') == '1',
+                     'Private Windows control fixture is opt-in')
+class ScopedDesktopAcceptance(unittest.TestCase):
+    def test_isolated_uia_fill_and_click(self):
+        """No window enumeration, screenshots, clipboard, key events or pointer fallback."""
+        import win32gui
+        import win32process
+        token = uuid.uuid4().hex[:12]
+        title = 'TalkToAi PC Pilot - temporary control test ' + token
+        program = r'''
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'TalkToAi PC Pilot - temporary control test TOKEN'
+$form.Width = 480; $form.Height = 212
+$form.StartPosition = 'CenterScreen'
+$form.MaximizeBox = $false
+$field = New-Object System.Windows.Forms.TextBox
+$field.AccessibleName = 'Fixture input'
+$field.Left = 22; $field.Top = 52; $field.Width = 246
+$apply = New-Object System.Windows.Forms.Button
+$apply.Text = 'Test input'; $apply.Left = 282; $apply.Top = 50; $apply.Width = 145
+$status = New-Object System.Windows.Forms.Label
+$status.Text = 'PC Pilot control test. This window will close automatically.'
+$status.Left = 22; $status.Top = 16; $status.Width = 418
+$script:clicks = 0
+$apply.Add_Click({
+    $script:clicks++
+    if ($field.Text -ceq 'Pilot sample' -and $script:clicks -eq 1) {
+        $status.Text = 'One verified click'
+    } else { $status.Text = 'Fixture mismatch' }
+})
+$form.Controls.AddRange(@($field, $apply, $status))
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 20000
+$timer.Add_Tick({ $form.Close() })
+$form.Add_Shown({
+    $timer.Start()
+    [IO.File]::WriteAllText((Join-Path $env:TEMP 'TOKEN.hwnd'), $form.Handle.ToInt64().ToString())
+})
+[System.Windows.Forms.Application]::Run($form)
+'''.replace('TOKEN', token)
+        with tempfile.TemporaryDirectory(prefix='TalkToAi-UIA-') as folder:
+            ready = Path(folder, token + '.hwnd')
+            environment = dict(os.environ, TEMP=folder, TMP=folder)
+            # Initialize the native provider before showing the short-lived window.
+            provider = ComputerTools(folder,threading.Event())
+            provider.connect()
+            fixture = subprocess.Popen(['powershell.exe','-NoProfile','-NonInteractive','-STA','-Command',program],
+                cwd=folder, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+            try:
+                # Load UIA in this process, targeting only the test form's own handle.
+                def require_owner():
+                    if (fixture.poll() is not None or not win32gui.IsWindow(handle)
+                            or win32process.GetWindowThreadProcessId(handle)[1] != fixture.pid
+                            or win32gui.GetWindowText(handle) != title):
+                        raise InterruptedError('The test window was closed or replaced.')
+
+                class FixturePilot(ComputerTools):
+                    def _windows(self):
+                        require_owner()
+                        self.window_processes = {handle:self._process(handle)}
+                        return [{'handle':str(handle), 'title':title, 'pid':fixture.pid}]
+
+                    def _validate_window(self):
+                        require_owner()
+                        return super()._validate_window()
+
+                    def _validate_control(self, observed):
+                        control = super()._validate_control(observed)
+                        require_owner()
+                        if control.element_info.process_id != fixture.pid or control.top_level_parent().handle != handle:
+                            raise AssertionError('Control was not owned by the private fixture.')
+                        return control
+
+                    def _click_control(self, observed):
+                        raise AssertionError('Physical mouse input is disabled in this fixture.')
+
+                    def _activate(self):
+                        raise AssertionError('Foreground changes are disabled in this fixture.')
+
+                engine = FixturePilot(folder,threading.Event())
+                engine.desktop = provider.desktop
+                deadline = time.monotonic() + 40
+                while time.monotonic() < deadline and fixture.poll() is None:
+                    if ready.is_file() and ready.stat().st_size:
+                        break
+                    time.sleep(.05)
+                self.assertTrue(ready.is_file(), 'The private form did not start.')
+                handle = int(ready.read_text())
+                require_owner()
+                snapshot = json.loads(engine.execute('find_window',title))
+                self.assertEqual(snapshot['handle'], str(handle))
+                edit = next(item for item in snapshot['controls'] if item['type']=='Edit')
+                receipt = json.loads(_observed_action(engine,'fill',edit['id'],'Pilot sample'))
+                self.assertTrue(receipt['input_delivered'])
+                self.assertEqual(receipt['input_method'], 'uia_value')
+                self.assertTrue(receipt['text_verified'])
+                self.assertNotIn('Pilot sample', str(receipt))
+                button = next(item for item in receipt['window_after']['controls'] if item['name']=='Test input')
+                click = json.loads(_observed_action(engine,'click_and_wait',button['id'],'One verified click'))
+                self.assertTrue(click['input_delivered'] and click['observed'])
+                self.assertEqual(click['input_method'], 'uia_invoke')
+                snapshot = json.loads(engine.execute('inspect',str(handle),'Test input'))
+                with self.assertRaisesRegex(ValueError, 'already visible'):
+                    _observed_action(engine,'click_and_wait',snapshot['controls'][0]['id'],'One verified click')
+                snapshot = json.loads(engine.execute('inspect',str(handle)))
+                self.assertIn('One verified click', [c['name'] for c in snapshot['controls']])
+            finally:
+                if fixture.poll() is None:
+                    fixture.terminate()
+                fixture.wait(timeout=5)
 
 
 @unittest.skipUnless(os.name == 'nt' and os.environ.get('TALKTOAI_NATIVE_ACCEPTANCE') == '1',

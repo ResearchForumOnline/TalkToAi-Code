@@ -163,6 +163,11 @@ class Direction:
         return None, self.buffer
 
 
+def _local_call_models(records):
+    return [r for r in records if not r.get("remote_host") and not r.get("remote_model")
+            and not r["name"].lower().endswith((":cloud", "-cloud"))]
+
+
 def pick_model(choice, records, hardware, residency, *, qwen4_ready=False, character=ORIGINAL):
     from routing import matching_model
     from runtime_diagnostics import resident_model
@@ -171,9 +176,14 @@ def pick_model(choice, records, hardware, residency, *, qwen4_ready=False, chara
     if choice in (DEFAULT_LOCAL_MODEL,QWEN_LOCAL_MODEL,QWEN4_MODEL,'qwen3.5:9b','qwen3:8b'):
         return choice
     if choice == 'auto':
+        records = _local_call_models(records)
+        # Both editions of the local 9B call fine-tune can overuse Zero's
+        # persona. A local generalist can speak for the same avatar. Respect
+        # manual pins. Only substitute a model that is already installed.
         preferred = ZERO_MODEL if character == ZERO else PERSON_MODEL
-        if any(record['name']==preferred for record in records):
-            return preferred
+        installed = {r['name'] for r in records}
+        if preferred in installed:
+            return 'qwen3.5:9b' if 'qwen3.5:9b' in installed else preferred
     vram = max((int(g.get('vram_bytes') or 0) for g in hardware.get('gpus', [])), default=0)
     unified = hardware.get('unified_memory') and (hardware.get('ram_bytes') or 0)>=48*1024**3
     if qwen4_ready and (vram>=32*1024**3 or unified):
@@ -202,6 +212,8 @@ def installed_choice(state, choice, qwen4_ready=False, native_default=DEFAULT_LO
         records = installed_model_records(timeout=2)
     except ConnectionError:
         records = []
+    if choice == 'auto':
+        records = _local_call_models(records)
     residency = running_probe(LOCAL_PORT) if records else {}
     model = pick_model(choice, records, cached(state), residency, qwen4_ready=qwen4_ready,character=character)
     if choice == 'auto' and model == QWEN4_MODEL:
@@ -367,9 +379,107 @@ def _call_context(history):
     return context
 
 
+_STOCK_SIGNOFF = re.compile(r"\b(?:learn create build with zero|i (?:m|am) everywhere|"
+                             r"(?:the path|the one) that does the most good|blackness given a voice)\b")
+_OFFER = re.compile(r"^(?:shall i|want me to|should i|would you like (?:me to|another)|do you want me to)\b")
+
+
+def _phrase_key(text):
+    return re.sub(r"\bi m\b", "i am", _words(text))
+
+
+def _trigrams(words):
+    return set(zip(words, words[1:], words[2:]))
+
+
+def _reused_fragment(key, previous):
+    """Detect a whole reply copied from inside a longer previous one."""
+    words = key.split()
+    if not 6 <= len(words) <= 100:
+        return False
+    grams = _trigrams(words)
+    for old in previous:
+        if not zchip_math.call_fragment(len(grams & _trigrams(old.split())), len(grams)):
+            continue
+        # Only withhold a literal excerpt, or one with a new filler. A changed
+        # fact, direction, or word such as "not" may completely reverse meaning.
+        excerpt = re.sub(r'^(?:well|alright|okay|sure|so) ', '', key)
+        # Restrict matches to whole earlier sentences. Otherwise dropping a
+        # leading condition or negation could turn a warning into its opposite.
+        if excerpt == old or key == old:
+            return True
+    return False
+
+
+def _fragments(text):
+    """Index complete sentence boundaries and the whole spoken turn."""
+    text = text[:2000]
+    parts = re.split(r'(?<=[.!?])\s+', text.strip())
+    return list(dict.fromkeys(_phrase_key(s) for s in (text, *parts) if s.strip()))
+
+
+def _stale_examples(history):
+    """Find restored loops without editing or truncating the saved transcript."""
+    earlier = []
+    flags = deque(maxlen=3)
+    for turn in history[-22:]:
+        if (turn.get('role') != 'assistant' or turn.get('interrupted') or
+                turn.get('source') == 'app' or turn.get('failed')):
+            continue
+        key = _phrase_key(turn.get('content', '')[:2000])
+        flags.append(bool(_STOCK_SIGNOFF.search(key)) or _reused_fragment(key, earlier)
+                     or any(_same_ending(key, old) for old in earlier))
+        earlier.extend(_fragments(turn.get('content', '')))
+    return zchip_math.call_reset(len(flags), sum(flags))
+
+
+def _clean_call_answer(answer, previous):
+    """Filter repeated spoken sentences only in short, unformatted answers."""
+    if any(c in answer for c in ('\n', '"', '“', '”', chr(96))) or len(answer) > 1600:
+        return answer
+    key = _phrase_key(answer)
+    if _reused_fragment(key, previous) or (key.endswith('learn create build with zero') and
+                                           any(old.endswith('learn create build with zero') for old in previous)):
+        return ''
+    spoken, seen = [], set()
+    for sentence in re.split(r'(?<=[.!?])\s+', answer.strip()):
+        key = _phrase_key(sentence)
+        if len(key.split()) >= 4:
+            if key in seen or (_OFFER.match(key) and any(old.endswith(' '+key) or old==key for old in previous)):
+                continue
+            if _STOCK_SIGNOFF.search(key) and _reused_fragment(key, previous):
+                continue
+        seen.add(key)
+        spoken.append(sentence)
+    return ' '.join(spoken)
+
+
+def _zero_context(history):
+    """Keep scripted introductions and legacy sign-offs out of the model's examples."""
+    reset = _stale_examples(history[:-1])
+    clean = []
+    for i, turn in enumerate(history):
+        if turn.get('role') == 'assistant':
+            answer = _words(turn.get('content', ''))
+            if (i and history[i - 1].get('role') == 'user' and
+                    introduction(_ZERO_ADDRESS.sub('', history[i - 1].get('content', '')))):
+                if clean and clean[-1] is history[i - 1]:
+                    clean.pop()
+                continue
+            if answer.endswith('learn create build with zero') or (reset and _STOCK_SIGNOFF.search(answer)):
+                continue
+            if reset and _reused_fragment(_phrase_key(turn['content']), [
+                    phrase for item in clean[-16:] if item['role']=='assistant' for phrase in _fragments(item['content'])]):
+                continue
+        clean.append(turn)
+    return clean
+
+
 class _EchoGuard:
     """Keep potential exact and near-repeats out of both audio and captions."""
-    def __init__(self, question, emit, previous=()):
+    def __init__(self, question, emit, previous=(), *, short_call=False):
+        self.short_call = short_call and not _ASK_TO_REPEAT.match(question)
+        self.fragments = [part for x in previous[-10:] for part in _fragments(x)] if self.short_call else []
         self.emit = emit
         self.buffer = ''
         self.echo = False
@@ -384,6 +494,24 @@ class _EchoGuard:
         self.checking = bool(self.previous.exact or self.question)
 
     def __call__(self, kind, value):
+        # Local personality models can recycle individual sentences. Inspect
+        # bounded casual replies before speaking. Other models retain streaming.
+        if self.short_call and kind == 'delta':
+            self.buffer += value
+            if len(self.buffer) <= 1600:
+                return
+            self.short_call = self.checking = False
+            self.emit('delta', self.buffer)
+            self.buffer = ''
+            return
+        if self.short_call and kind == 'message':
+            cleaned = _clean_call_answer(value.get('content', ''), self.fragments)
+            if not cleaned:
+                self.echo = True
+                return
+            self.buffer = cleaned
+            value = dict(value, content=cleaned)
+            self.checking = True
         if not self.checking or kind not in ('delta', 'message'):
             self.emit(kind, value)
             return
@@ -423,6 +551,8 @@ def _typed_math_reply(body):
         if result:
             text = result.replace('**','')
             speech = re.sub(r' \(0b[01]{14}\)', '', text).replace(' → ', ' gives ')
+            if text.startswith('V14 dot product'):
+                speech = speech.partition('\n')[0]
             return {'role':'assistant','content':text,'spoken':speech}
     if re.match(r'(?:please )?(?:calculate|compute|evaluate) ', body, re.I):
         answer = zchip_math.calculate(body)
@@ -550,6 +680,14 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
                 return
         if stop.is_set():
             return
+    # Only the language model gets the separated clause. Preserve the whole
+    # utterance for history, tool routing, permissions and explicit replay.
+    if 'Hand animation requested locally.' in performance_note:
+        from hand_actions import split_gesture
+        poses, remainder = split_gesture(question)
+        if poses and remainder:
+            question = body = remainder
+            history = [*history[:-1], dict(history[-1], content=question)]
     style = call_style if call_style in CALL_STYLES else 'natural'
     detailed = style == 'deep' or bool(re.search(r'\b(?:detail(?:ed)?|in depth|step by step|think (?:deeply|hard)|at length)\b', body, re.I))
     check = faceless and style != 'quick' and (detailed or review_needed(body))
@@ -578,7 +716,9 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
             # Keep the KV allocation stable when a chat alternates between quick and checked turns.
             options['num_ctx'] = 8192
         if faceless:
-            options.update(temperature=min(options.get('temperature', .7), 0. if check else .25))
+            options.update(temperature=0. if check else min(options.get('temperature', .7), .5))
+            if model in CALL_MODELS and not check:
+                options.update(repeat_penalty=1.09)
         if retry and model in CALL_MODELS and not check:
             # The original low-temperature personality settings can reproduce
             # the same stock reply even when stale examples have been removed.
@@ -596,6 +736,11 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
         if check:
             performance['effort'] = 'max'
     prompt = person_prompt(character) + '\n' + performance_note + '\n' + CALL_STYLES['deep' if detailed else style][1]
+    if faceless and not detailed and not check:
+        prompt += ('\nGive one useful detail about the latest topic. Leave out slogans, introductions, '
+                   'made-up statistics, automatic offers to continue and references to previous hand poses. '
+                   'For a free choice of topic, share a surprising everyday observation or a tiny story. '
+                   'Finish on the answer. Do not ask a question just to keep the conversation going.')
     if recovering:
         prompt += '\nAnswer the missed question directly. No fresh web or GitHub lookup ran. Say what you cannot verify.'
     if faceless:
@@ -614,11 +759,33 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
                    'If asked to improvise or show something, give a specific example now.')
     if any(t['role']=='assistant' for t in history[:-1]):
         prompt += '\nVary the opening and move the conversation on. Never repeat your previous opener.'
+    if model == 'qwen3.5:9b' and not (check or detailed or query or agent.prompt):
+        # The short call route does not need the whole list of gestures on
+        # every turn. It can steer small models back to the avatar mid-topic.
+        prompt = (f'You are {NAMES[character]} in TalkToAi Code, on a voice or text call. '
+                  'Reply in one or two natural spoken sentences. Focus on what the caller just asked. '
+                  'Only describe yourself if directly asked. You cannot see the caller. '
+                  'Only report actions confirmed in this turn. Never invent a search, action or statistic. '
+                  'Prefer a direct statement. Leave out generic follow-up questions and offers. '
+                  + CALL_STYLES[style][1])
+        if re.fullmatch(r"(?:just )?(?:speak freely|say something|tell me something(?: interesting)?)[.!? ]*", body, re.I):
+            prompt += ' Pick a subject and share one specific observation about the world right now. No introduction.'
+        if re.match(r"(?:tell me more|go on|continue|what else)\b", body, re.I):
+            prompt += ' Continue the last topic with a new example. Preserve the subject of the last exchange.'
+        if re.search(r"\b(?:your|you|hands?|fingers?|tools?|voice|call|camera)\b", body, re.I):
+            prompt += (' Your hooded avatar has no face.' if faceless else ' Your avatar has a visible face.')
+            prompt += '\n' + performance_note
+        if recovering:
+            prompt += ' Answer the missed question directly. No fresh lookup ran.'
     focus = 'quantum' if resolve_focus('auto', question) == 'quantum' else None
     previous_answers = [m['content'] for m in history[-21:-1] if m.get('role') == 'assistant'
                         and not m.get('interrupted') and m.get('source') != 'app']
-    guard = _EchoGuard(question, emit, previous_answers)
-    conversational_reply(url, model, _call_context(history), stop, guard, performance, stream,
+    short_call = model in CALL_MODELS and not (detailed or check or query)
+    guard = _EchoGuard(question, emit, previous_answers, short_call=short_call)
+    context = _call_context(history)
+    if faceless:
+        context = _zero_context(context)
+    conversational_reply(url, model, context, stop, guard, performance, stream,
                          focus=focus, system_prompt=prompt)
     if guard.echo and not stop.is_set():
         emit('status', 'The model repeated itself. Trying the latest question with fresh context…')
@@ -630,7 +797,7 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
         if prior:
             retry_turn['content'] = ('Earlier caller remarks:\n' + '\n'.join(t[:350] for t in prior)
                                      + '\n\nCurrent question:\n' + question)
-        retry = _EchoGuard(question, emit, previous_answers)
+        retry = _EchoGuard(question, emit, previous_answers, short_call=short_call)
         conversational_reply(url, model, [retry_turn], stop, retry, performance, partial(stream, retry=True), focus=focus,
                              system_prompt=prompt+' Address the current question with a concrete idea. Skip introductions.')
         if retry.echo and not stop.is_set():
@@ -683,6 +850,8 @@ class PersonPage(QWidget):
         self.voice_turn = None
         self.voice_entry = None
         self.retry_text = ''
+        self._drafts = {}
+        self._turn_failed = False
         self.loading_started = None
         self.live_caption = ''
         self.turn_agent = 'zero'
@@ -756,7 +925,7 @@ class PersonPage(QWidget):
         self.choice.setMinimumWidth(198)
         self.choice.setMaximumWidth(330)
         self.choice.setAccessibleName('Conversation model')
-        self.choice.setToolTip('Auto chooses a local model for this computer. A selected model stays pinned for calls.')
+        self.choice.setToolTip('Auto prefers local Qwen3.5 9B over the 9B call editions when both are installed. Select a model to pin it for calls.')
         for title, model in [('Auto · responsive local calls', 'auto'), ('OpenZero 1.7B',DEFAULT_LOCAL_MODEL),
                              ('Qwen3.5 9B','qwen3.5:9b'), ('Qwen3 8B','qwen3:8b'),
                              (QWEN4_LABEL+' · Original',QWEN4_MODEL),('Qwen3.6 35B A3B',QWEN_LOCAL_MODEL)]:
@@ -811,6 +980,11 @@ class PersonPage(QWidget):
         self.caption.setTextFormat(Qt.PlainText)
         self.caption.setAlignment(Qt.AlignCenter)
         self.caption.setWordWrap(True)
+        # Avoid moving the camera every time a partial caption wraps or clears.
+        from PySide6.QtWidgets import QSizePolicy
+        self.caption.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.caption.setStyleSheet('color:#e7f2f6; background:#101d25; padding:3px 9px; border-radius:6px;')
+        self.caption.setFixedHeight(2*self.caption.fontMetrics().lineSpacing()+12)
         self.caption.setAccessibleName('Live call captions')
         self.caption.hide()
         video.addWidget(self.caption)
@@ -927,6 +1101,11 @@ class PersonPage(QWidget):
         self.controls.bind(self.voice)
         self.controls.toggle.connect(self.toggle_call)
         self.controls.configure.connect(self.setup)
+        self.type_listen = QPushButton('Type and listen')
+        self.type_listen.setToolTip('Hear spoken replies without opening the microphone. You can unmute during the call.')
+        self.type_listen.clicked.connect(self._typed_call)
+        self.controls.layout().insertWidget(1, self.type_listen)
+        self.voice.changed.connect(lambda *_: self.type_listen.setVisible(not self.voice.active))
         outer.addWidget(self.controls)
         self.voice.changed.connect(self.stage.status)
         self.voice.capture.speechStarted.connect(self.stage.listen_cue)
@@ -997,8 +1176,9 @@ class PersonPage(QWidget):
         if key not in NAMES or key == self.character:
             return
         # Invalidate callbacks before placing any messages in the other chat.
-        if self.voice.responding:
-            self.voice.interrupt()
+        self._drafts[self.character] = self.input.text()
+        if self.voice.active:
+            self.voice.interrupt(resume=False)
         self.cancel_reply()
         if self.preload_stop:
             self.preload_stop.set()
@@ -1018,6 +1198,7 @@ class PersonPage(QWidget):
         self.info.setText('On this device')
         self.warn('')
         self._restore_character()
+        self.input.setText(self._drafts.pop(key, ''))
         self.draw_transcript()
         self.save()
         if self.voice.active:
@@ -1025,6 +1206,7 @@ class PersonPage(QWidget):
                 self.voice.output.stop(close=True)
                 self.voice.output.warm()
             self.warm_model()
+            self.voice.listen()
         self.input.setFocus()
 
     def _list_title(self):
@@ -1194,7 +1376,10 @@ class PersonPage(QWidget):
     def _test_speech(self):
         if self.voice.active and not self.stop_event and not self.voice.responding:
             self.voice.begin_reply()
-            self.voice.feed('Maybe. Blue balloons, five red flowers, and a really big smile.')
+            if self.stage.faceless and self.stage.motion:
+                self.stage.perform(['wave'])
+            self.voice.feed('Hello. This is my voice in TalkToAi Code. You can type or speak to me here.' if self.stage.faceless
+                            else 'Maybe a few fresh flowers would brighten up the room. How does my voice sound?')
             self.voice.finish()
 
     def _ultra_motion(self):
@@ -1241,6 +1426,9 @@ class PersonPage(QWidget):
             menu.addAction(title,partial(self.submit,title))
         menu.addAction('Count to ten',lambda:self.submit('Count to ten on your fingers'))
         if self.stage.faceless:
+            if self.voice.active:
+                demo = menu.addAction('Test voice and wave', self._test_speech)
+                demo.setEnabled(not self.stop_event and not self.voice.responding and self.stage.motion)
             return
         timing=self.speech_menu
         timing.clear()
@@ -1370,6 +1558,18 @@ class PersonPage(QWidget):
         if done is self.preload_done and not self.stop_event:
             self.info.setText('Ready to talk  ·  '+model if model else 'Warm-up unavailable. Check the selected model in Models.')
 
+    def _typed_call(self):
+        """Start hands-free output without requesting microphone access."""
+        if self.voice.active:
+            return
+        self.cancel_reply()
+        self.warn('')
+        self.controls.mic.setChecked(True)
+        self.voice.start(muted=True)
+        self.controls.mic.setText('Unmute mic')
+        self.warm_model()
+        self.input.setFocus()
+
     def toggle_call(self):
         if self.voice.active:
             self.leave()
@@ -1388,7 +1588,7 @@ class PersonPage(QWidget):
             self.preload_stop = self.preload_done = None
         if self.stop_event:
             self.cancel_reply()
-        if self.voice.responding:
+        if self.voice.active:
             self.voice.interrupt()
         self._release_call_model()
         self.save()
@@ -1441,10 +1641,34 @@ class PersonPage(QWidget):
         prefix = self.speaker if self.part or latest.get('role') == 'assistant' else 'You'
         tail = caption[-190:].split(' ', 1)[-1] if len(caption) > 190 else caption
         text = self.live_caption or (prefix + ' · ' + tail if tail else '')
-        self.caption.setText(text if len(text)<=210 else text[:6]+'… '+text[-194:])
-        self.caption.setVisible(bool(text and self.captions.isChecked()))
+        self.caption.setToolTip('<qt>'+escape(text)+'</qt>' if text else '')
+        text = ' '.join(text.split())
+        metrics = self.caption.fontMetrics()
+        # Keep the speaker and the latest words even on a narrow split view.
+        width = max(80, self.caption.width()-24)
+        if metrics.horizontalAdvance(text) > width:
+            name, sep, words = text.partition(' · ')
+            lead = name + sep if sep else ''
+            if not sep:
+                words = name
+            def fits(s):
+                return metrics.boundingRect(0, 0, width, 1000, Qt.TextWordWrap, s).height() <= 2*metrics.lineSpacing()+3
+            if not fits(text):
+                left, right = 0, len(words)
+                while left < right:
+                    mid = (left+right)//2
+                    if fits(lead+'… '+words[mid:]):
+                        right = mid
+                    else:
+                        left = mid+1
+                tail = words[left:]
+                if left and words[left-1] != ' ' and ' ' in tail:
+                    tail = tail.split(' ', 1)[1]
+                text = lead+'… '+tail
+        self.caption.setText(text)
+        self.caption.setVisible(self.captions.isChecked())
 
-    def call_control(self, text, *, hands_only=False):
+    def call_control(self, text, *, hands_only=False, spoken=False):
         from run_control import control_intent
         from hand_actions import (Hands, hand_sequence, sequence_reference, missed_gesture, hand_clarification,
                                   keep_requested, last_missed_pose)
@@ -1464,7 +1688,14 @@ class PersonPage(QWidget):
         missed=missed_gesture(body)
         if missed and previous is None:
             previous=last_missed_pose(self.history)
-        poses = (previous,) if missed and previous else hand_sequence(text, previous)
+        # A short spoken follow-up after a visible count can come back from
+        # recognition as "now for". Keep the original transcript and never
+        # reinterpret typed text, longer phrases or unrelated speech.
+        instruction = text
+        if (spoken or hands_only) and previous and previous != Hands() and re.fullmatch(
+                r'(?:now|then)[, ]+(?:for|fore)[ .!?…]*', body, re.I):
+            instruction = 'Now four'
+        poses = (previous,) if missed and previous else hand_sequence(instruction, previous)
         cue=() if poses else live_gestures.direction(text)
         if hands_only and (not self.voice.responding or not (poses or cue)):
             return False
@@ -1599,7 +1830,7 @@ class PersonPage(QWidget):
                 self.connections(*setup)
             return
         text = clean_run_links(text)
-        if self.call_control(text):
+        if self.call_control(text, spoken=not typed):
             return
         self.retry_text=''
         self.retry_button.hide()
@@ -1718,6 +1949,7 @@ class PersonPage(QWidget):
         else:
             self.history.append({'role':'user','content':text})
         self.turn_started = time.monotonic()
+        self._turn_failed = False
         self.turn_metrics = {}
         self.turn_model_label = None
         self.first_text_seconds = None
@@ -1815,11 +2047,14 @@ class PersonPage(QWidget):
             self.turn_repo = data
         elif kind=='error':
             self.warn(data)
-            if not self.part.strip() and self.history and self.history[-1]['role']=='user':
-                self.history[-1]['failed']=True
+            self._turn_failed = True
+            if self.history and self.history[-1]['role']=='user':
+                if not self.part.strip():
+                    self.history[-1]['failed']=True
                 self.retry_text=self.history[-1]['content']
                 self.retry_button.show()
-                self.info.setText('No answer received · retry or change the model')
+                if not self.part.strip():
+                    self.info.setText('No answer received · retry or change the model')
         elif kind=='finished':
             self.stop_event = None
             self.take(*self.direction.feed('',final=True))
@@ -1846,6 +2081,9 @@ class PersonPage(QWidget):
                         entry['timings']=self.turn_metrics
                 if self.first_voice_seconds is not None:
                     entry['first_voice_seconds']=self.first_voice_seconds
+                if self._turn_failed:
+                    entry['interrupted']=True
+                    self.info.setText('Answer interrupted · retry or change the model')
                 self.voice_entry=entry
                 self.history.append(entry)
             self.part = ''

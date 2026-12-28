@@ -109,6 +109,7 @@ class ComputerTools:
         self.native=desktop is None
         self.window_processes={}
         self.window_titles={}
+        self.last_input_method=None
 
     def _validate_window(self):
         if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
@@ -172,7 +173,9 @@ class ComputerTools:
                 try:win32gui.SetForegroundWindow(self.window_handle)
                 except pywintypes.error:pass
             if win32gui.GetForegroundWindow()!=self.window_handle:
-                raise ValueError('Windows denied foreground access. Bring the target window to the front and inspect it again.')
+                raise ValueError('Windows denied foreground access. No pointer or keyboard input was sent. '
+                                 'Inspect the window for an accessible control instead. For physical input, '
+                                 'bring the target to the front and inspect it again.')
 
     def _assert_point_visible(self, x, y):
         if self.native:
@@ -268,6 +271,7 @@ class ComputerTools:
             click_point={'coords':(x,y),'absolute':True}
         if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
         control.click_input(**click_point)
+        self.last_input_method='mouse'
 
     def _set_checked(self, observed, value):
         from pywinauto.uia_defines import NoPatternInterfaceError
@@ -287,6 +291,7 @@ class ComputerTools:
             if self.cancel.is_set():
                 raise InterruptedError('Computer control stopped.')
             control.toggle()
+            self.last_input_method='uia_toggle'
             self._validate_control(observed)
             state = control.get_toggle_state()
         return json.dumps({'requested': value, 'changed': changed, 'observed': state == expected,
@@ -464,6 +469,7 @@ class ComputerTools:
         observed=self._control_for_target(target) if targets_control else None
         control=self._validate_control(observed) if observed else None
         self.observed=0
+        self.last_input_method=None
         if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
         if action=='click':
             # Invoke the observed accessibility control directly when supported.
@@ -471,12 +477,16 @@ class ComputerTools:
             from pywinauto.uia_defines import NoPatternInterfaceError
             invoke=getattr(control,'invoke',None)
             if callable(invoke):
-                try:invoke()
+                try:
+                    invoke()
+                    self.last_input_method='uia_invoke'
                 except NoPatternInterfaceError:
                     self._click_control(observed)
             else:
                 self._click_control(observed)
-        elif action=='fill':control.set_edit_text(value)
+        elif action=='fill':
+            control.set_edit_text(value)
+            self.last_input_method='uia_value'
         elif action=='select':
             if observed.role in _ITEM_ROLES:
                 if value and value!=observed.name:
@@ -485,7 +495,9 @@ class ComputerTools:
             else:
                 control.select(value)
         elif action=='set_checked':return self._set_checked(observed, value)
-        elif action=='focus':control.set_focus()
+        elif action=='focus':
+            control.set_focus()
+            self.last_input_method='uia_focus'
         elif action=='activate':self._activate()
         elif action=='key':
             keys={'enter':'{ENTER}','escape':'{ESC}','tab':'{TAB}','up':'{UP}','down':'{DOWN}',
@@ -499,6 +511,7 @@ class ComputerTools:
                 self._activate()
                 self._validate_window()
             self.window.type_keys(keys[value.lower()],set_foreground=True)
+            self.last_input_method='keyboard'
         elif action=='scroll':
             # Use the observed UI Automation scroll pattern, never global mouse wheel input.
             try:
@@ -517,6 +530,7 @@ class ComputerTools:
                     raise ValueError('The observed scroll target is now hidden or disabled. Inspect again.')
                 if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
                 recipient.scroll(direction,amount,count=1,retry_interval=0)
+                self.last_input_method='uia_scroll'
         else:
             if not self.pixel_observed or time.monotonic()-self.pixel_observed>30:
                 raise ValueError('Take a fresh screenshot of the inspected window before a point click.')
@@ -543,7 +557,17 @@ class ComputerTools:
             if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
             if self.native:self.window.click_input(coords=(rect.left+x,rect.top+y),absolute=True)
             else:self.window.click_input(coords=(x,y))
+            self.last_input_method='mouse'
         return 'Input delivered. Inspect the window again to verify the result; input delivery alone does not establish success.'
+
+
+def _input_receipt(engine):
+    """Report how input was delivered separately from the following verification."""
+    report = {'input_delivered': True}
+    method = getattr(engine, 'last_input_method', None)
+    if isinstance(method, str):
+        report['input_method'] = method
+    return report
 
 
 def _observed_action(engine, action, target, value):
@@ -556,7 +580,7 @@ def _observed_action(engine, action, target, value):
         engine._check_before_click(expected)
         handle=str(engine.window_handle)
         engine.execute('click',target,'')
-        report={'input_delivered':True,'observed':False,'expected':expected,'handle':handle}
+        report={**_input_receipt(engine),'observed':False,'expected':expected,'handle':handle}
         try:
             report.update(json.loads(engine.execute('wait_for',handle,expected)))
         except InterruptedError:
@@ -572,7 +596,7 @@ def _observed_action(engine, action, target, value):
     result = engine.execute(action, target, value)
     if action not in INPUT_ACTIONS:
         return result
-    report = {'input_delivered': True}
+    report = _input_receipt(engine)
     if verdict:
         report[verdict] = None
     if action == 'set_checked':

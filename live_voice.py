@@ -29,7 +29,7 @@ class Phrases:
             split = None
             for match in re.finditer(r'[.!?]+[”"’)]*(?=\s)|\n+|[,;:—](?=\s)', self.text):
                 prefix = self.text[:match.end()]
-                if match.group()[0] in ',;:—' and len(prefix) < (22 if self.quick_start else 38 if self.call else 86):
+                if match.group()[0] in ',;:—' and len(prefix) < (44 if self.call else 86):
                     continue
                 # Render a short greeting with its next clause so it cannot end
                 # while the voice is still synthesizing the rest of the sentence.
@@ -39,17 +39,18 @@ class Phrases:
                     continue
                 split = match.end()
                 break
-            # Let a complete opening thought speak while the model finishes
-            # the sentence. Wait for context after a conjunction, never split
-            # punctuation inside a number, URL or abbreviation.
-            if split is None and self.call and len(self.text) >= 31:
-                offset = 22 if self.quick_start else 38
-                clause = re.search(r'\s+(?=(?:but|so|because|which|while|and|although|unless|where|with)\s)',self.text[offset:],re.I)
+            # Every chunk restarts the voice's intonation. Give punctuation a
+            # chance to arrive before guessing a break in a long spoken turn.
+            limit = 72 if self.quick_start and not final else 112 if self.call else 190
+            if split is None and self.call and len(self.text) > limit:
+                offset = 32 if self.quick_start else 48
+                clause = re.search(r'\s+(?=(?:but|so|because|which|while|when|although|unless|where)\s)',
+                                   self.text[offset:limit], re.I)
                 if clause:
                     split = offset + clause.start()
-            limit = 48 if self.quick_start else 82 if self.call else 190
             if split is None and len(self.text) > limit:
-                split = self.text.rfind(' ', limit // 2, limit - 5)
+                # Leave enough context for the next call clip to stand alone.
+                split = self.text.rfind(' ', limit // 2, limit - (12 if self.call else 5))
                 if split < 0:
                     split = None
             if split is None:
@@ -121,6 +122,16 @@ def voice_backend(state, persona, preference='auto'):
     if not persona and files(('piper_cli','piper_voice')):
         return 'piper', [values['piper_cli'], '--model', values['piper_voice']]
     return 'system', []
+
+
+def _discard_wav(path):
+    # A media backend can release its file handle after reporting Ready.
+    # Keep the queue moving. The renderer's private directory is also
+    # cleaned up when its worker exits.
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 class Renderer(threading.Thread):
@@ -202,7 +213,7 @@ class Renderer(threading.Thread):
                             if one.returncode:
                                 raise OSError('Piper could not render this phrase.')
                         if identifier <= self.discard_through:
-                            file.unlink(missing_ok=True)
+                            _discard_wav(file)
                             continue
                         track = SpeechTrack.from_wav(file, text, phones=phones) if phones else SpeechTrack.from_wav(file, text)
                         if self.owner.persona and not self.cancel.is_set():
@@ -335,7 +346,7 @@ class SpeechOutput(QObject):
 
     def _ready(self, runner, job, result):
         if runner is not self.runner or job not in self.waiting:
-            result[0].unlink(missing_ok=True)
+            _discard_wav(result[0])
             return
         self.ready[job] = result
         self.prepared.emit(*result)
@@ -355,7 +366,7 @@ class SpeechOutput(QObject):
         self.current = None
         self.deadline.stop()
         if getattr(self, 'playing_file', None):
-            self.playing_file.unlink(missing_ok=True)
+            _discard_wav(self.playing_file)
             self.playing_file = None
         self.quiet.emit()
         if state.name == 'Error':
@@ -401,11 +412,11 @@ class SpeechOutput(QObject):
         self.pending.clear()
         self.waiting.clear()
         for file, _track in self.ready.values():
-            file.unlink(missing_ok=True)
+            _discard_wav(file)
         self.ready.clear()
         self.player.stop()
         if getattr(self, 'playing_file', None):
-            self.playing_file.unlink(missing_ok=True)
+            _discard_wav(self.playing_file)
             self.playing_file = None
         if self.system is not None:
             self.system.stop()
@@ -488,21 +499,30 @@ class LiveVoice(QObject):
         self.phase = phase
         self.changed.emit(phase, label)
 
-    def start(self):
+    def start(self, *, muted=False):
         if self.active:
             return
         self.serial += 1
-        self.active, self.mic_available, self.muted = True, True, False
+        self.active, self.mic_available, self.muted = True, True, muted
         self.speech_played = False
         self.overlap = False
+        if not muted:
+            self._open_recognizer()
+        self.output.warm()
+        if muted:
+            self.set_phase('muted', 'Microphone off · type to hear replies')
+        else:
+            self.listen()
+
+    def _open_recognizer(self):
+        if self.capture.stream:
+            return
         from stream_dictation import StreamDictation
         self.capture.stream = StreamDictation.open(self.output.state, self.capture)
         if self.capture.stream:
             self.capture.stream.complete.connect(self.capture.stream_finished)
             self.capture.stream.partial.connect(self._partial)
             self.capture.stream.stopCue.connect(self._stop_cue)
-        self.output.warm()
-        self.listen()
 
     def _partial(self, sequence, text):
         if self.active and sequence==self.capture.sequence and self.capture.phase=='recording':
@@ -524,6 +544,8 @@ class LiveVoice(QObject):
                 self.set_phase('muted', 'Microphone muted')
         else:
             self.mic_available = True
+            if self.active:
+                self._open_recognizer()
             self.listen()
 
     def _input(self, phase, message):
@@ -588,9 +610,12 @@ class LiveVoice(QObject):
             if not text:
                 QTimer.singleShot(0,self.listen)
                 return
-        serial = self.serial
+        # Dictation is emitted just before the recognizer returns to idle.
+        # A mute, switch or new recording can retire this input between the
+        # signal and the queued submission without ending the entire call.
+        serial, sequence = self.serial, self.capture.sequence
         def submit():
-            if self.active and self.serial == serial:
+            if self.active and self.serial == serial and self.capture.sequence == sequence:
                 self.utterance.emit(text)
         QTimer.singleShot(0, submit)
 
@@ -625,7 +650,7 @@ class LiveVoice(QObject):
                 self.overlap = True
             if self.capture.stream:
                 self.capture.stream.listen_for_stop(self.headphones)
-            self.set_phase('speaking', 'Speaking · say “Stop Zero” to interrupt' if self.headphones else 'Speaking')
+            self.set_phase('speaking', 'Speaking · say “Stop Zero” to interrupt' if self.headphones and not self.muted else 'Speaking')
             self.playback.emit(track)
 
     def _drained(self):
@@ -655,7 +680,7 @@ class LiveVoice(QObject):
             self.speech_played = False
             self.listen()
 
-    def interrupt(self, *, keep_mic=False):
+    def interrupt(self, *, keep_mic=False, resume=True):
         if not self.active:
             return
         self.phrase_gap.stop()
@@ -673,7 +698,8 @@ class LiveVoice(QObject):
             if self.muted:
                 self.set_phase('muted','Microphone muted')
             elif self.mic_available:
-                self.listen()
+                if resume:
+                    self.listen()
             else:
                 self.set_phase('typed','Type to talk · microphone unavailable')
 

@@ -252,25 +252,35 @@ class PersonStage(QWidget):
             image=rig.render(self.pose,now) if self.motion else faceless_portrait.artwork()
             faceless_portrait.camera(p,bounds,image,seconds,self.voice_light,self.motion,self.effects)
             return
-        if self.procedural or not rig.available:
+        picture = None
+        if not self.procedural and rig.available:
+            tint=self.effect_agent() if eye_colour(self.effect_agent()) else None
+            picture=rig.render(self.pose,now,speaking,tint)
+            if picture.isNull():
+                rig.available=False
+                self.warning.emit('The camera materials could not be loaded. Using the 3D portrait.')
+        if picture is None or picture.isNull():
             p.setRenderHint(QPainter.Antialiasing)
             attitude=self.portrait_motion.sample(seconds,self.phase,self.mood,self.motion)
             paint_portrait(p,bounds,seconds=seconds,attitude=attitude,
                            lips=lip_pose(self.track if speaking else None,now-self.track_start),
                            motion=self.motion,eye_tint=eye_colour(self.effect_agent()))
             return
-        tint=self.effect_agent() if eye_colour(self.effect_agent()) else None
-        picture=rig.render(self.pose,now,speaking,tint)
-        if picture.isNull():
-            self.warning.emit('The camera materials could not be loaded. Using the 3D portrait.')
-            self.update()
-            return
         sw=picture.width()*bounds.height()/picture.height()
         if bounds.width()>sw:
-            p.save()
-            p.setOpacity(.40)
-            p.drawImage(bounds,picture.scaled(18,14))
-            p.restore()
+            # Continue the actual studio backdrop to the edges of wide windows.
+            # Only the outermost column is extended. Keep face and shoulders
+            # at the native aspect ratio and shade the far edges gently.
+            margin = (bounds.width()-sw)/2
+            for left in (True,False):
+                x = bounds.left() if left else bounds.right()-margin
+                band = QRectF(x, bounds.top(), margin+.5, bounds.height())
+                source = QRectF(0 if left else picture.width()-1, 0, 1, picture.height())
+                p.drawImage(band, picture, source)
+                shade = QLinearGradient(x if left else x+margin, 0, x+margin if left else x, 0)
+                shade.setColorAt(0, QColor(5, 11, 16, 100))
+                shade.setColorAt(1, QColor(5, 11, 16, 0))
+                p.fillRect(band, shade)
         p.drawImage(QRectF(bounds.center().x()-sw/2,bounds.top(),sw,bounds.height()),picture)
 
     def paintEvent(self,event):

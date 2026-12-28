@@ -63,6 +63,9 @@ static inline I divop(I a,I b,int op){
  I q=a/b,r=a%b,adjust=r&&((a<0)!=(b<0));
  return op==0?q:op==1?q-adjust:op==2?r:adjust?r+b:r;
 }
+static inline I zm_popcount(I x){
+    U v=(U)x; I n=0; for(;v;v&=v-1)n++; return n;
+}
 static inline I map_pixel(I r0,I r1,I r2){
 I r3={0};
 I r4={0};
@@ -296,5 +299,229 @@ r9=(I)UINT64_C(32);
 r10=divop(r8,r9,2);
 r11=encode_payload(r10);
 return r11;
+}
+static inline I call_fragment(I r0,I r1){
+I r2={0};
+I r3={0};
+I r4={0};
+I r5={0};
+I r6={0};
+I r7={0};
+I r8={0};
+I r9={0};
+I r10={0};
+I r11={0};
+I r12={0};
+I r13={0};
+I r14={0};
+I r15={0};
+I r16={0};
+I r17={0};
+I r18={0};
+I r19={0};
+I r20={0};
+L0:
+r2=(I)UINT64_C(0);
+r3=r0<r2;
+r4=(I)UINT64_C(1);
+if(r3)goto L6;
+L4:
+r5=r0>r1;
+r4=!!r5;
+L6:
+r6=(I)UINT64_C(1);
+if(r4)goto L11;
+L8:
+r7=(I)UINT64_C(2147483647);
+r8=r1>r7;
+r6=!!r8;
+L11:
+if(!r6)goto L15;
+L12:
+r9=(I)UINT64_C(1);
+r10=(I)(-(U)r9);
+return r10;
+L15:
+r11=(I)UINT64_C(4);
+r12=r0>=r11;
+r13=(I)UINT64_C(0);
+if(!r12)goto L25;
+L19:
+r14=(I)UINT64_C(5);
+r15=(I)((U)r0*(U)r14);
+r16=(I)UINT64_C(4);
+r17=(I)((U)r1*(U)r16);
+r18=r15>=r17;
+r13=!!r18;
+L25:
+if(!r13)goto L28;
+L26:
+r19=(I)UINT64_C(1);
+return r19;
+L28:
+r20=(I)UINT64_C(0);
+return r20;
+}
+static inline I call_reset(I r0,I r1){
+I r2={0};
+I r3={0};
+I r4={0};
+I r5={0};
+I r6={0};
+I r7={0};
+I r8={0};
+I r9={0};
+I r10={0};
+I r11={0};
+I r12={0};
+I r13={0};
+I r14={0};
+I r15={0};
+I r16={0};
+I r17={0};
+L0:
+r2=(I)UINT64_C(0);
+r3=r0<r2;
+r4=(I)UINT64_C(1);
+if(r3)goto L7;
+L4:
+r5=(I)UINT64_C(3);
+r6=r0>r5;
+r4=!!r6;
+L7:
+r7=(I)UINT64_C(1);
+if(r4)goto L12;
+L9:
+r8=(I)UINT64_C(0);
+r9=r1<r8;
+r7=!!r9;
+L12:
+r10=(I)UINT64_C(1);
+if(r7)goto L16;
+L14:
+r11=r1>r0;
+r10=!!r11;
+L16:
+if(!r10)goto L20;
+L17:
+r12=(I)UINT64_C(1);
+r13=(I)(-(U)r12);
+return r13;
+L20:
+r14=(I)UINT64_C(2);
+r15=r1>=r14;
+if(!r15)goto L25;
+L23:
+r16=(I)UINT64_C(1);
+return r16;
+L25:
+r17=(I)UINT64_C(0);
+return r17;
+}
+static inline I bit_distance(I r0,I r1){
+I r2={0};
+I r3={0};
+I r4={0};
+I r5={0};
+I r6={0};
+I r7={0};
+I r8={0};
+I r9={0};
+I r10={0};
+I r11={0};
+I r12={0};
+I r13={0};
+I r14={0};
+I r15={0};
+I r16={0};
+L0:
+r2=(I)UINT64_C(0);
+r3=r0<r2;
+r4=(I)UINT64_C(1);
+if(r3)goto L7;
+L4:
+r5=(I)UINT64_C(16383);
+r6=r0>r5;
+r4=!!r6;
+L7:
+r7=(I)UINT64_C(1);
+if(r4)goto L12;
+L9:
+r8=(I)UINT64_C(0);
+r9=r1<r8;
+r7=!!r9;
+L12:
+r10=(I)UINT64_C(1);
+if(r7)goto L17;
+L14:
+r11=(I)UINT64_C(16383);
+r12=r1>r11;
+r10=!!r12;
+L17:
+if(!r10)goto L21;
+L18:
+r13=(I)UINT64_C(1);
+r14=(I)(-(U)r13);
+return r14;
+L21:
+r15=r0^r1;
+r16=zm_popcount(r15);
+return r16;
+}
+static inline I mixed_product(I r0,I r1){
+I r2={0};
+I r3={0};
+I r4={0};
+I r5={0};
+I r6={0};
+I r7={0};
+I r8={0};
+I r9={0};
+I r10={0};
+I r11={0};
+I r12={0};
+I r13={0};
+I r14={0};
+I r15={0};
+I r16={0};
+I r17={0};
+I r18={0};
+I r19={0};
+I r20={0};
+I r21={0};
+L0:
+r2=read_payload(r0);
+r3=r2;
+r4=read_payload(r1);
+r5=r4;
+r6=(I)UINT64_C(0);
+r7=r3<r6;
+r8=(I)UINT64_C(1);
+if(r7)goto L11;
+L8:
+r9=(I)UINT64_C(0);
+r10=r5<r9;
+r8=!!r10;
+L11:
+if(!r8)goto L14;
+L12:
+r11=(I)UINT64_C(257);
+return r11;
+L14:
+r12=(I)UINT64_C(16);
+r13=r3>=r12;
+if(!r13)goto L23;
+L17:
+r14=(I)UINT64_C(32);
+r15=(I)((U)r3-(U)r14);
+r16=(I)UINT64_C(16);
+r17=(I)((U)r5-(U)r16);
+r18=(I)((U)r15*(U)r17);
+return r18;
+L23:
+r19=(I)UINT64_C(16);
+r20=(I)((U)r5-(U)r19);
+r21=(I)((U)r3*(U)r20);
+return r21;
 }
 }

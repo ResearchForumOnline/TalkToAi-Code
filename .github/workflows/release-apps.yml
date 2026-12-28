@@ -39,7 +39,7 @@ jobs:
         run: >-
           python -m unittest -v
           test_zchip_math test_zchip_chat test_zchip_weights test_computer
-          test_agent_zero_scene test_call_repetition test_call_fingers test_live_hand_voice test_hand_directions test_hand_surface
+          test_agent_zero_scene test_call_repetition test_call_lifecycle test_call_fingers test_live_hand_voice test_hand_directions test_hand_surface
       - name: Check release flows against a local site in a real browser
         run: |
           python -m playwright install --with-deps chromium

@@ -9,8 +9,8 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 PINS = {
     'zmath.exe': 'ac264c82ed4d32eb7d1b7e2496c8e5ac63a435d1c01600510dcfdab8115386d7',
-    'desktop.zm': '48bb5382c199dbda1951b426928ad94e7e03c91495037929816f23315ccecfff',
-    'desktop.c': '14a46c7fb5d9c35da20e57e8f0ab5e1b01f61b5310d7ce73b1b3bb693e4e35b1',
+    'desktop.zm': 'acc561340724e9cebabc16fcb97dd2f0f67663da9ef6cc6f316d1179c9fa6082',
+    'desktop.c': 'e311a65a77fc554cbda3b45c8f8dcbfb6aa8c30086b04adb4f54b2732f62c8c4',
 }
 
 
@@ -46,20 +46,23 @@ def adapt(code):
     helpers = re.sub(r'stop\("[^"]+"\);', 'return -1;', helpers)
     # Only acyclic functions from this exact reviewed export. Omit VM fuel,
     # retain every branch target and keep the host process alive on error.
-    body = section('static I f0(I r0,I r1,I r2){', 'static I f5(I r0){')
+    body = section('static I f0(I r0,I r1,I r2){', 'static I f9(I r0){')
     body = re.sub(r'^(?:(L\d+): )?charge\(\d+\);\n',
                   lambda m: m[1] + ':\n' if m[1] else '', body, flags=re.M)
     for index, function in enumerate(('map_pixel', 'call_overlap', 'encode_payload',
-                                      'read_payload', 'exchange_signed')):
+                                      'read_payload', 'exchange_signed', 'call_fragment',
+                                      'call_reset', 'bit_distance', 'mixed_product')):
         body = body.replace(f'f{index}(', f'{function}(')
     if any(token in helpers + body for token in ('charge(', 'stop(', 'exit(', 'malloc(', '#')):
         raise ValueError('Unexpected runtime dependency')
+    # The compiler's portable fallback works on every C++17 toolchain.
+    pop = "static inline I zm_popcount(I x){\n" + section("    U v=(U)x; I n=0;", "#endif") + "}\n"
     return (
         '// Generated from desktop.zm by ZMath Code 0.1.9-preview.1 and export_desktop.py.\n'
         '// Adapted for C++17 embedding. See ZMath-Code/PORTABLE-NOTICE.txt.\n'
         '#pragma once\n#include <cstdint>\nnamespace zchip_desktop {\n'
         'using I = std::int64_t;\nusing U = std::uint64_t;\n' +
-        table + helpers + body.replace('static I ', 'static inline I ') + '}\n'
+        table + helpers + pop + body.replace('static I ', 'static inline I ') + '}\n'
     )
 
 

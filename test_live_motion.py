@@ -12,6 +12,41 @@ from person_audio import SpeechTrack
 
 
 class ConversationMotion(unittest.TestCase):
+    def test_spoken_handoff_settles_chin_then_shoulders(self):
+        for hood in (False, True):
+            for fps in (15, 30, 60):
+                with self.subTest(hood=hood, fps=fps):
+                    live, ended = Motion(hood,seed=2), Motion(hood,seed=2)
+                    for i in range(fps):
+                        for rig in (live, ended):
+                            rig.sample(i/fps,'speaking',.5)
+                    # Ending the call has no handoff. Otherwise both rigs
+                    # follow the same seeded gaze, posture, blinks and breath.
+                    delta = []
+                    for i in range(2*fps+1):
+                        now = 1+i/fps
+                        a = live.sample(now, 'ready' if i==0 else 'listening')
+                        b = ended.sample(now, 'idle' if i==0 else 'listening')
+                        row = [x-y for x,y in zip(a,b)]
+                        self.assertTrue(all(d==0. for j,d in enumerate(row) if j not in (1,7)))
+                        delta.append(row)
+                    self.assertEqual(delta[0],[0.]*14)
+                    pitch, shoulders = ([row[j] for row in delta] for j in (1,7))
+                    self.assertTrue(-.023 < min(pitch) < -.014)
+                    self.assertTrue(-.0031 < min(shoulders) < -.0018)
+                    self.assertLess(pitch.index(min(pitch)), shoulders.index(min(shoulders)))
+                    self.assertLess(max(map(abs,delta[-1])),.00001)
+
+    def test_no_settle_for_click_silence_or_playback_gap(self):
+        for frames, level, next_phase, delay in (
+                (4, .7, 'listening', 0.), (30, 0., 'ready', 0.),
+                (30, .7, 'waiting_audio', 0.), (30, .7, 'ready', 5.)):
+            rig=Motion(seed=3)
+            for i in range(frames):
+                rig.sample(i/30,'speaking',level)
+            rig.sample(frames/30+delay,next_phase)
+            self.assertEqual(rig.settle_at,-math.inf)
+
     def test_no_short_idle_loop_or_fixed_blink(self):
         motion = Motion(seed=1)
         samples = [motion.sample(i/30, 'listening') for i in range(1800)]
@@ -105,8 +140,8 @@ class LiveStage(unittest.TestCase):
         stage=self.stage
         stage.set_faceless(True)
         rig=stage.rigs[True]
-        for i in range(14):
-            pose=rig.motion.sample(i/12,'speaking',.67 if i%3 else 0.)
+        for i in range(21):
+            pose=rig.motion.sample(i/12,'speaking' if i<14 else 'ready',.67 if i%3 else 0.)
             image=rig.render(pose,i/12)
             self.assertFalse(image.isNull())
             self.assertLess(max(image.pixelColor(576,152).getRgb()[:3]),9)
