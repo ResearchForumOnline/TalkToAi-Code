@@ -13,7 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
-from chat_intent import MEDIA_SECONDS, self_portrait_mode, video_aspect
+from chat_intent import MEDIA_SECONDS, media_clarification, self_portrait_mode, video_aspect
 
 
 SETUP_URL = 'https://docs.comfy.org/installation/system_requirements'
@@ -655,6 +655,8 @@ def generate_media(kind, prompt, state, cancel, emit, output_dir=None):
         raise ValueError('Enter a media prompt between 1 and 6,000 characters.')
     seconds = video_seconds(prompt) if kind == 'video' else None
     _check_cancel(cancel)
+    if explanation := media_clarification(prompt, prompt_kind=kind):
+        raise ValueError(explanation)
     state = Path(state)
     directory = Path(output_dir if output_dir is not None else state / 'media' / 'generated').resolve()
     portrait = self_portrait_mode(prompt) if kind == 'image' else ''

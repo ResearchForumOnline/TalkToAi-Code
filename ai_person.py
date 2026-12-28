@@ -18,7 +18,7 @@ import live_gestures
 import task_checklist
 import connection_requests
 from call_agents import AGENTS, agent_key, requested_agent
-from chat_intent import chat_web_query, media_request, neutral_greeting, requests_new_blender_scene
+from chat_intent import chat_web_query, media_clarification, media_request, neutral_greeting, requests_new_blender_scene
 from chat_web import lookup_chat_web, public_source_url
 from github_connector import clean_run_links, workflow_report, workflow_request
 from model_library import DEFAULT_LOCAL_MODEL, QWEN_LOCAL_MODEL
@@ -591,6 +591,9 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
     if typed and (math_reply := _typed_math_reply(body)):
         emit('message', math_reply)
         return
+    if explanation := media_clarification(body):
+        emit('message', {'role':'assistant', 'source':'local', 'content':explanation})
+        return
     recovering = _REPEAT_FEEDBACK.fullmatch(body.replace('’', "'"))
     if recovering:
         missed = _missed_question(history)
@@ -685,7 +688,7 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
     emit('model', model)
     from model_identity import identity_question, route_identity, call_about_question, about_answer
     topic, clarification = call_about_question(body, typed=typed)
-    if topic in ('zchip', 'v14', 'zmath') and not query:
+    if topic in ('zchip', 'v14', 'zmath', 'zba', 'training') and not query:
         text = clarification + about_answer(topic, '', fit3=model == 'spectramind-q').replace('**', '')
         emit('message', {'role':'assistant', 'content':text, 'spoken':text.split(' Try ')[0]})
         return

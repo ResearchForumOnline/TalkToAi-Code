@@ -253,6 +253,7 @@ def requests_new_blender_scene(text):
     """Use the scene builder for direct local authoring with Blender or no named format."""
     body = request_body(text)
     return bool(requests_project_creation(body) and (_SCENE.search(body) or _scene_target(body))
+                and not media_clarification(text)
                 and not re.search(r"\b(?:using|with) (?:three\.js|unity|godot|maya|unreal)\b|"
                                   r"\b(?:export|import|from|upload|script|game|website|animation|video)\b|(?<!^)\brender\b|"
                                   r"\b(?:obj|stl|glb|gltf|fbx|usdz|usd|three\.js)\b|"
@@ -386,24 +387,42 @@ def video_aspect(text):
 MEDIA_SECONDS = re.compile(r'(?<![\w.])(\d{1,4}(?:\.\d{1,3})?)\s*[- ]?\s*(?:seconds?|secs?|s)\b', re.I)
 
 
+_NO_COMFY = re.compile(
+    r"\b(?:but )?(?:(?:do not|don['’]t|never) (?:use|start|launch|open|run)|"
+    r"without(?: using| starting| launching)?|no|avoid(?: using)?) "
+    r"(?:(?:an? |the )?(?:image )?model|(?:the )?comfy[ -]?ui(?: (?:model|backend|server))?)\b", re.I)
+_NO_DRAW = re.compile(
+    r"\b(?:(?:don['’]t|(?:do )?not|never) (?:actually )?(?:draw|paint|illustrate|render|"
+    r"(?:create|make|generate) (?:(?:any|an?|the) )?(?:images?|pictures?|portraits?|videos?|artwork))"
+    r"|(?:stop|without|no) (?:drawing|painting|rendering))\b", re.I)
+_PERSONAL_PORTRAIT = re.compile(
+    r"\b(?:(?:of|depicting|showing|and|with) (?:me|myself|the user)|my (?:face|portrait|likeness))\b|"
+    r"^(?:(?:paint|illustrate|draw) )?(?:me|myself)(?=$|[,?!.]| (?:and|with|as|in|wearing|standing|sitting|please)\b)", re.I)
 _PLAIN_PORTRAIT = re.compile(
-    r'(?:(?:draw|paint|illustrate|make|create|generate|render|produce|design) )?(?:me )?(?:(?:an?|the) )?'
-    r'(?:self[- ]?portrait|agent[ -]?zero portrait|(?:(?:image|picture|portrait|illustration) (?:of|showing) )?'
-    r'(?:agent[ -]?zero|yourself|your (?:own )?(?:avatar|character)|you))'
-    r'(?:[, ]+(?P<offline>offline|without (?:using )?comfyui|with the built-in renderer))?'
-    r'(?:[, ]+please)?[.!?]*', re.I)
+    r'(?:(?:draw|paint|illustrate|make|create|generate|render|produce|design|show) )?(?:me )?(?:(?:an?|the) )?'
+    r'(?:self[- ]?portrait(?: of (?:your ?self|you|agent[ -]?zero))?|agent[ -]?zero portrait|'
+    r'(?:(?:image|picture|portrait|illustration|drawing|avatar) (?:of|showing) )?'
+    r'(?:agent[ -]?zero|your ?self|your (?:own )?(?:avatar|character)|you))'
+    r'(?:[, ]+(?:locally|without (?:using )?blender))?'
+    r'(?:[, ]+(?P<offline>offline|with the built-in renderer))?'
+    r'(?:[, ]+(?:please|sir)){0,2}[.!?]*', re.I)
 
 
 def self_portrait_mode(prompt):
     """Only an unqualified Agent Zero portrait can use the fixed local scene."""
-    match = _PLAIN_PORTRAIT.fullmatch(' '.join(prompt.split()))
+    body, offline = _NO_COMFY.subn('', ' '.join(prompt.split()))
+    match = _PLAIN_PORTRAIT.fullmatch(body.strip(' ,;.!?'))
     if not match:
         return ''
-    return 'offline' if match['offline'] else 'auto'
+    return 'offline' if offline or match['offline'] else 'auto'
 
 
-def media_request(text, *, previous=None):
-    body = request_body(text)
+def _media_body(text):
+    body = request_body(' '.join(text.split()))
+    # Capture renderer exclusions before discarding conversational lead-ins.
+    excluded = _NO_COMFY.search(body)
+    if excluded and not excluded.start():
+        body = request_body(body[excluded.end():].lstrip(' ,;:.!?-'))
     # A short conversational lead-in can precede a direct request in a call.
     body = re.sub(r'^(?:hmm|okay|ok|interesting)[, .]+', '', body, flags=re.I)
     direct = re.search(r'\b(?:can|could|would) you (?:make|create|generate|render|draw)\b|\btry (?:to )?(?:make|do|generate)\b', body, re.I)
@@ -411,10 +430,47 @@ def media_request(text, *, previous=None):
         body = re.sub(r'^try (?:to )?(?:make|do|generate)\b', 'make', request_body(body[direct.start():]), flags=re.I)
     body = re.split(r'\b(?:the last (?:\d+ )?(?:videos?|clips?|images?)|the previous (?:video|clip|image))\s+you\b',
                     body, maxsplit=1, flags=re.I)[0].strip()
+    if excluded and not _NO_COMFY.search(body):
+        body = body.rstrip(' ?!.') + ' without ComfyUI'
+    return body
+
+
+def media_clarification(text, *, prompt_kind=None):
+    """Resolve explicit limits locally, including on a replayed renderer prompt."""
+    source = ' '.join(text.split())
+    if not prompt_kind:
+        source = request_body(source)
+    if not (_NO_DRAW.search(source) or _PERSONAL_PORTRAIT.search(source) or _NO_COMFY.search(source)):
+        return ''
+    if not prompt_kind and (_ADVICE.match(source) or _TEXT_FORMAT.search(source) or _VIDEO_GAME.match(source)):
+        return ''
+    # Renderer prompts may begin with the subject "Agent Zero". It isn't a salutation here.
+    body = source if prompt_kind else _media_body(source)
+    visual = (prompt_kind or _DRAW.match(body) or _MEDIA.match(body) or
+              (_VISUAL_ACTION.match(body) and re.search(r'\b(?:portrait|drawing|avatar|picture|image)\b', body, re.I)))
+    if negation := _NO_DRAW.match(source):
+        if not prompt_kind and _WRITING_DRAW.search(source[negation.end():].strip()):
+            return ''
+    if negation or (visual and _NO_DRAW.search(source)):
+        return 'I haven’t started a render. I can describe the scene in words instead.'
+    if not visual:
+        return ''
+    if _PERSONAL_PORTRAIT.search(body):
+        return ('What should the person look like? Describe the details in a prompt such as “Draw a person with …”, '
+                'or use a reference photo in a suitable local workflow. I haven’t generated an image.')
+    if (_NO_COMFY.search(body) and (prompt_kind == 'video' or not self_portrait_mode(body))
+            and (prompt_kind or not _scene_target(body))):
+        return ('I left ComfyUI off. The built-in renderer can make the standard Agent Zero portrait. '
+                'Try “Draw yourself offline” to use it.')
+    return ''
+
+
+def media_request(text, *, previous=None):
+    body = _media_body(text)
+    if media_clarification(text):
+        return None
     if _TEXT_FORMAT.search(body) or _VIDEO_GAME.match(body) or _scene_target(body):
         return None
-    if '\n' in body:
-        body = ' '.join(body.split())
     if previous and previous[0] == 'video' and _VIDEO_ASPECT_FOLLOWUP.fullmatch(body):
         # The last aspect request wins. Retain the subject, duration and style.
         word = re.search(r'\b(vertical|portrait|horizontal|landscape|square)\b', body, re.I)
@@ -434,7 +490,7 @@ def media_request(text, *, previous=None):
     drawing = _DRAW.match(body)
     if drawing and not _WRITING_DRAW.search(drawing[1]):
         return 'image', drawing[1].strip()
-    if (re.match(r'^(?:make|create|generate|render|produce|design) .*(?:portrait|avatar)\b', body, re.I)
+    if (re.match(r'^(?:make|create|generate|render|produce|design|show me) .*(?:portrait|avatar|drawing|picture|image|illustration)\b', body, re.I)
             and self_portrait_mode(body)):
         return 'image', body
     if previous and (_MEDIA_RETRY.fullmatch(MEDIA_SECONDS.sub('', body).strip()) or
@@ -454,9 +510,11 @@ def recent_media_request(history):
             continue
         saved = item.get('media_request')
         if isinstance(saved, dict) and saved.get('kind') in ('image', 'video') and isinstance(saved.get('prompt'), str):
+            if media_clarification(saved['prompt'], prompt_kind=saved['kind']):
+                return None
             return saved['kind'], saved['prompt']
         text = item.get('typed_content') or item.get('content') or ''
-        if _BLENDER_SWITCH.fullmatch(request_body(text)) or requests_new_blender_scene(text):
+        if media_clarification(text) or _BLENDER_SWITCH.fullmatch(request_body(text)) or requests_new_blender_scene(text):
             return None
         if request := media_request(text):
             return request

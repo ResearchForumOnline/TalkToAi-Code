@@ -77,7 +77,7 @@ from project_templates import create_project_template
 from model_storage import clean_stale_partials
 
 from chat_intent import chat_requests_tools, chat_web_query, media_request, neutral_greeting, request_body, scene_creation_brief
-from chat_intent import recent_media_request, scene_location_question, scene_revision_request
+from chat_intent import media_clarification, recent_media_request, scene_location_question, scene_revision_request
 from activity_bar import create_activity_bar
 from zero_avatar import ZeroAvatar
 from effort import LEVELS as EFFORT_LEVELS, PROFILES as EFFORT_PROFILES, DEFAULT_EFFORT, normalize_effort
@@ -2949,6 +2949,15 @@ class Studio(QMainWindow):
             if self.accept_saved_scene(text) or self.natural_control(text):return
             text=self.prompt.toPlainText().strip()
         media_history = messages[:index] if retry else messages
+        if (not self.attachments and not (retry and original.get('document_refs'))
+                and (explanation := media_clarification(text))):
+            if retry:
+                del messages[index:]
+                self.task.pop('chat_retry_index', None)
+            self.begin_local_run(text)
+            self.handle_event('app_reply', 'Local media · ' + explanation)
+            self.handle_event('finished', None)
+            return
         if (generation := media_request(text, previous=recent_media_request(media_history))) and (not retry or not original.get('document_refs')):
             if retry:
                 del messages[index:]

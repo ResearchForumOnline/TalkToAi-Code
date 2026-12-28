@@ -19,6 +19,19 @@ ENDING = 'the bicycle by the station has a light and a bell on its handlebars.'
 
 
 class RepetitionTests(unittest.TestCase):
+    def test_portrait_limits_do_not_trigger_model_or_tools(self):
+        with patch('ai_person.installed_choice') as model, patch('ai_person._call_tools') as tools:
+            for typed in (False, True):
+                for question in ('Zero, draw me.', 'Do not draw anything.', 'Draw a cat without ComfyUI.'):
+                    events = []
+                    ai_person.reply('.', [dict(role='user',content=question)], ZERO_MODEL, Event(),
+                                    lambda *e:events.append(e), typed=typed, character=ZERO)
+                    self.assertEqual(len(events),1,question)
+                    self.assertEqual(events[0][0],'message')
+                    self.assertEqual(events[0][1].get('source'),'local')
+            model.assert_not_called()
+            tools.assert_not_called()
+
     def test_type_and_listen_recognizes_literal_product_names_without_model_inference(self):
         from model_identity import call_about_question
         with patch('ai_person.installed_choice',return_value=(ZERO_MODEL,True,{})), \

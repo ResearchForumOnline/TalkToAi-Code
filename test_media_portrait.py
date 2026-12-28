@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from chat_intent import media_request, scene_creation_brief, self_portrait_mode
+from chat_intent import media_clarification, media_request, recent_media_request, scene_creation_brief, self_portrait_mode
 import media_generation as media
 import media_portrait as portrait
 from media_provenance import provenance_caption
@@ -33,7 +33,11 @@ class PortraitTests(unittest.TestCase):
 
     def test_direct_requests_and_explicit_scene_followup(self):
         for prompt in ('Draw a picture of yourself.', 'Draw yourself', 'Make a self-portrait',
-                       'Please create a portrait of Agent Zero!', 'Draw your avatar'):
+                       'Please create a portrait of Agent Zero!', 'Draw your avatar',
+                       'Please draw a picture of yourself, sir.', 'Show me a picture of yourself',
+                       'Draw me a picture of yourself', 'Create an avatar of yourself',
+                       'Create a drawing of yourself', 'Make a self-portrait of you', 'Draw your self',
+                       'Draw a picture of yourself locally', 'Draw yourself without Blender'):
             kind, text = media_request(prompt)
             self.assertEqual((kind, self_portrait_mode(text)), ('image', 'auto'), prompt)
         for prompt in ('Draw yourself offline', 'Draw Agent Zero without using ComfyUI',
@@ -46,6 +50,48 @@ class PortraitTests(unittest.TestCase):
         _, prompt = media_request('Draw a picture of yourself.')
         history = [{'role': 'user', 'media_request': {'kind': 'image', 'prompt': prompt}}]
         self.assertEqual(scene_creation_brief('Use Blender instead', history), 'Make a Blender design of yourself')
+
+    def test_opt_out_overrides_running_comfy_and_user_workflow_without_a_probe(self):
+        (self.area / 'models.json').write_text('{"image":"custom"}', encoding='utf-8')
+        with (patch.object(media, '_local_workflow') as workflow,
+              patch.object(portrait, 'generate_portrait') as render):
+            for text in ("Draw a picture of yourself, but don't use ComfyUI",
+                         'Do not use ComfyUI. Can you draw yourself?',
+                         'Please draw yourself without a model?', 'Draw Agent Zero, no Comfy UI please.',
+                         'Draw yourself without using the ComfyUI backend.',
+                         'Without using ComfyUI, make a self-portrait of yourself.',
+                         'Please don’t launch ComfyUI. Draw a picture of yourself, sir!'):
+                self.assertEqual(self_portrait_mode(media_request(text)[1]), 'offline', text)
+                self.assertIs(self.generate(text), render.return_value)
+                render.assert_called_once()
+                render.reset_mock()
+            workflow.assert_not_called()
+
+    def test_no_generation_for_withdrawn_requests_unsupported_exclusions_or_missing_reference(self):
+        saved = {'role':'user','media_request':{'kind':'image','prompt':'a tree'}}
+        with (patch.object(media, '_local_workflow') as workflow,
+              patch.object(portrait, 'generate_portrait') as render):
+            for text in ('Draw a picture of me', 'Draw a portrait of you and me', 'Draw me',
+                         'Draw yourself and me', 'Make my portrait', 'Generate a portrait of me',
+                         'Draw a cat without ComfyUI', 'Draw yourself in red, no ComfyUI',
+                         "Don't draw yourself", "Don’t draw. Can you draw yourself?",
+                         'Draw a 3D portrait of yourself, but do not draw anything yet.'):
+                self.assertIsNone(media_request(text, previous=('image','a tree')), text)
+                self.assertTrue(media_clarification(text), text)
+                self.assertFalse(scene_creation_brief(text), text)
+                self.assertIsNone(recent_media_request([saved, {'role':'user','content':text}]))
+                with self.assertRaises(ValueError, msg=text):
+                    media.generate_media('image', text, self.state, self.cancel, self.emit, self.folder)
+            self.assertIsNone(recent_media_request([saved, {'role':'user','media_request':
+                                                           {'kind':'image','prompt':'a picture of me'}}]))
+            with self.assertRaises(ValueError):
+                media.generate_media('video', 'yourself without ComfyUI', self.state, self.cancel, self.emit)
+            for text in ('How do I draw myself?', 'Write a tutorial on how to draw me.',
+                         'Do not draw a conclusion yet.', 'Do not generate any code.',
+                         'Draw me a house', 'Draw a person with glasses', 'Create a video game about me'):
+                self.assertFalse(media_clarification(text), text)
+            workflow.assert_not_called()
+            render.assert_not_called()
 
     def test_unavailable_service_and_explicit_offline_render_same_mesh(self):
         # A reserved but non-listening port prevents contact with a real server.
@@ -90,7 +136,7 @@ class PortraitTests(unittest.TestCase):
     def test_no_fallback_for_styles_other_subjects_video_or_custom_workflows(self):
         with (patch.object(media, '_local_workflow', side_effect=ConnectionError) as workflow,
               patch.object(portrait, 'generate_portrait') as render):
-            for prompt in ('Draw yourself in a blue coat', 'Draw a picture of me', 'Draw a portrait of you and me',
+            for prompt in ('Draw yourself in a blue coat', 'Draw a picture of my desk', 'Draw me a portrait of a cat',
                            'Draw a picture of yourself using ComfyUI', 'Draw Agent Zero’s desk',
                            'Draw a house yourself', 'Make a video of yourself for 4 seconds'):
                 with self.assertRaises(ConnectionError, msg=prompt):

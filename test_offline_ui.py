@@ -53,6 +53,25 @@ class OfflineWorkspaceTests(unittest.TestCase):
         for method in (self.route, self.agent, self.tunnel, self.local_model):
             method.assert_not_called()
 
+    def test_portrait_clarification_is_local_in_chat_and_code(self):
+        w = self.window
+        with patch.object(w, 'start_media_request') as media, patch.object(w, 'start_local_scene') as scene:
+            for area in ('code','chat'):
+                w.switch_workspace(area)
+                for request, expected in [('Draw a picture of me', 'reference photo'),
+                                          ('Draw a cat without ComfyUI', 'left ComfyUI off'),
+                                          ('Do not draw a picture of yourself', 'haven’t started')]:
+                    w.prompt.setPlainText(request)
+                    w.send()
+                    answer = w.task['messages'][-1]
+                    self.assertFalse(w.busy)
+                    self.assertEqual(answer.get('source'), 'app')
+                    self.assertIn('Local media', answer['content'])
+                    self.assertIn(expected, answer['content'])
+            scene.assert_not_called()
+            media.assert_not_called()
+        self.assert_no_model()
+
     def test_zmath_starter_editor_and_review_remain_local_and_explicit(self):
         import zmath_project as zm
         from zmath_workbench import ZMathDialog
