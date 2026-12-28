@@ -1537,16 +1537,29 @@ class ResponsiveCallTests(unittest.TestCase):
             window.close()
 
     def test_known_or_unobservable_result_never_repeats_desktop_input(self):
-        engine = Mock(window_handle=71,controls={'c1':SimpleNamespace(name='Finished')})
-        with self.assertRaises(ValueError):
+        # A filtered snapshot can miss a result already visible in the live window.
+        engine = SimpleNamespace(
+            window_handle=71, controls={'c1': SimpleNamespace(name='Finished')},
+            _visible_matches=Mock(side_effect=[iter([object()]), iter(())]),
+            execute=Mock(return_value='ok'),
+            _wait_for=Mock(side_effect=RuntimeError('Window changed')),
+        )
+        with self.assertRaisesRegex(ValueError, 'already visible'):
             _observed_action(engine,'click_and_wait','c2','finished')
+        engine._visible_matches.assert_not_called()
+        with self.assertRaisesRegex(ValueError, 'already visible'):
+            _observed_action(engine,'click_and_wait','c2','Ready')
+        engine._visible_matches.assert_called_once_with('Ready')
         engine.execute.assert_not_called()
-        engine.execute.side_effect = ['ok',RuntimeError('Window changed')]
+        engine._wait_for.assert_not_called()
         result = json.loads(_observed_action(engine,'click_and_wait','c2','Ready'))
         self.assertTrue(result['input_delivered'])
         self.assertFalse(result['observed'])
+        self.assertEqual(result['observation_error'], 'Window changed')
         self.assertIn('Do not repeat',result['next'])
-        self.assertEqual([call.args[0] for call in engine.execute.call_args_list],['click','wait_for'])
+        self.assertEqual(engine._visible_matches.call_count, 2)
+        engine.execute.assert_called_once_with('click', 'c2', '')
+        engine._wait_for.assert_called_once_with('71', 'Ready', stable=True)
 
 
 if __name__ == '__main__':
