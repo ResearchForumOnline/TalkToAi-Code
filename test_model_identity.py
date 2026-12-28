@@ -1,10 +1,19 @@
 """Regression examples from a local chat and calls about the selected model."""
 import unittest
 
-from model_identity import about_answer, about_question, call_about_question, route_identity
+from model_identity import about_answer, about_question, call_about_question, identity_question, route_identity
 
 
 class IdentityTests(unittest.TestCase):
+    def test_short_llm_questions_are_standalone_only(self):
+        for text in ('what LLM?', 'which llm', '  WhAt   LlM?! ', 'Which LLM.',
+                     'Hey, Agent Zero, which LLM?', 'What LLM, please?'):
+            self.assertTrue(identity_question(text), text)
+        for text in ('what LLM should I use?', 'Which LLM runs best offline?',
+                     'What LLM did I use yesterday?', 'What LLM? Compare two options.',
+                     'What is an LLM?', 'Tell me what LLM means.', 'LLM', 'what model?'):
+            self.assertFalse(identity_question(text), text)
+
     def test_fit3_details_require_the_native_catalog_route(self):
         for route in ('provider', 'server', 'local', 'inkling', 'auto', 'local_large'):
             with self.subTest(route=route):
@@ -13,6 +22,26 @@ class IdentityTests(unittest.TestCase):
         last = route_identity('Agent Zero', 'spectramind-q', 'local_large', previous=True)
         self.assertIn('last model', last)
         self.assertNotIn('Fit 3', route_identity('Agent Zero', '', 'auto'))
+
+    def test_standalone_brief_definitions_only(self):
+        for topic, prompt, key in (
+                ('v14', 'Explain V14 in one sentence.', '32 possible values'),
+                ('v14', 'Please explain V-14-bit binary in 1 short sentence, sir!', '14 bits'),
+                ('zchip', 'What is ZChip, briefly?', 'simulated circuit'),
+                ('zmath', 'Tell me about ZMath Code in a simple sentence.', 'programming language'),
+                ('zba', 'What is ZBA in one sentence?', 'six labels')):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(about_question(prompt), topic)
+                text = about_answer(topic, 'Agent Zero', question=prompt)
+                self.assertIn(key, text)
+                self.assertEqual(text.count('.'), 1)
+                self.assertNotIn('Try ', text)
+        for prompt in ('Explain V14 in one sentence and write a program.',
+                       'What is V14 in my database in one sentence?',
+                       'Explain ZChip briefly and compare it with other models.',
+                       'What is ZBA in a contract?', 'Explain a ZMath exception briefly.'):
+            self.assertIsNone(about_question(prompt), prompt)
+        self.assertIn('/v14 inspect', about_answer('v14', 'Agent Zero', question='What is V14?'))
 
     def test_training_answer_distinguishes_simulation_and_other_models(self):
         for question in ('so you was trained using quantum research did you know that?',

@@ -9,6 +9,7 @@ def identity_question(text):
     return bool(re.fullmatch(
         r"(?:what|which) (?:exact |actual |local |ai |language |underlying |base )*(?:llm|model)(?: version| name)? "
         r"(?:are you(?: (?:using|running)(?: on)?)?|is (?:running|selected|active)|(?:do|did) you use|powers (?:you|this chat))"
+        r"|(?:what|which) llm"
         r"|(?:what(?:'s| is)|tell me) your (?:actual |underlying |current )?(?:model|llm)(?: name| id| version)?"
         r"|are you (?:running (?:on )?|using )?(?:gpt[- ]?[0-9][\w.-]*|chatgpt|qwen[\w.:-]*)"
         r"(?: or (?:gpt[- ]?[0-9][\w.-]*|chatgpt|qwen[\w.:-]*))?", body))
@@ -39,6 +40,18 @@ FIT3_CONTEXT = (
 )
 
 
+# Technical names must form a complete question. Style requests change the
+# length of a local definition, never the topic or the user's transcript.
+_DEFINITIONS = {
+    'v14': 'V14 uses 14 bits to encode one of 32 possible values.',
+    'zchip': 'In SpectraMind Q Fit 3, ZChip refers to a simulated circuit experiment that adjusted model weights.',
+    'zmath': 'ZMath Code is a programming language the app uses for calculations, voice timing and desktop checks.',
+    'zba': 'Zero Boundary Algebra uses six labels for entry, boundary, emergence and their mirrors.',
+}
+_BRIEF_DEFINITION = re.compile(
+    r"[, ]+(?:briefly|in (?:one|1|a) (?:short |simple )?sentence)(?:[, ]+(?:please|sir))?[ .!?]*$", re.I)
+
+
 def about_question(text):
     """Route only standalone questions about this app. Keep combined tasks with the model."""
     body = " ".join(text.casefold().replace("’", "'").split()).strip(' .!?')
@@ -56,7 +69,8 @@ def about_question(text):
         ('zba', r"(?:what(?:'s| is)|(?:can you )?explain|tell me about) (?:zero boundary algebra|zba)"),
         ('zmath', r"(?:what(?:'s| is)|(?:can you )?explain|tell me about) z[ -]?math(?: code)?"),
     ):
-        if re.fullmatch(pattern, body):
+        target = _BRIEF_DEFINITION.sub('', body) if topic in _DEFINITIONS else body
+        if re.fullmatch(pattern, target):
             return topic
     return None
 
@@ -76,7 +90,7 @@ def call_about_question(text, *, typed):
         r" (?:your )?(.+?)(?:,? (?:please|sir))?", line)
     if not match:
         return None, ''
-    name = match[1]
+    name = _BRIEF_DEFINITION.sub('', match[1])
     if re.fullmatch(r'z(?:ee|ed)?[ -]?chip', name):
         return 'zchip', ''
     if re.fullmatch(r'z(?:ee|ed)?[ -]?math(?: code)?', name):
@@ -94,7 +108,9 @@ def call_about_question(text, *, typed):
     return None, ''
 
 
-def about_answer(topic, agent, *, fit3=False, pc_pilot=False):
+def about_answer(topic, agent, *, fit3=False, pc_pilot=False, question=''):
+    if topic in _DEFINITIONS and _BRIEF_DEFINITION.search(' '.join(question.split())):
+        return _DEFINITIONS[topic]
     # The assistant, the selected model and the actions available in this
     # workspace are different answers, even when asked in consecutive turns.
     if topic == 'intro':

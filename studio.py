@@ -2517,7 +2517,8 @@ class Studio(QMainWindow):
                                          'server':'server_model', 'inkling':'inkling_model'}.get(route, ''), '')
             agent = 'Quantum Zero' if task_workspace(self.task) == 'quantum' else 'Agent Zero'
             if topic:
-                reply = about_answer(topic, agent, fit3=route == 'local_large' and model == 'spectramind-q',
+                reply = about_answer(topic, agent, question=body,
+                                     fit3=route == 'local_large' and model == 'spectramind-q',
                                      pc_pilot=bool(self.config.get('pc_pilot', True))
                                      and self.config.get('access_mode', 'full_user') == 'full_user')
             elif not model and route != 'auto':

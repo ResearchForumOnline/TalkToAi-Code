@@ -391,6 +391,9 @@ _MORE_DETAIL = re.compile(
     r"(?:explain|elaborate|go into|say more|tell you more|give you (?:an|another) example)\b")
 _REQUESTS_QUESTION = re.compile(
     r"\b(?:ask|questions?|quiz|interview|follow[ -]?up|offer|role[ -]?play|dialogue|script)\b", re.I)
+_KEEP_INTRO = re.compile(
+    r"\b(?:repeat\w*|again|recite|quote\w*|verbatim|copy|exactly|introduc\w*|code|script|dialogue|"
+    r"who (?:and what )?are you|tell me about yourself|your (?:name|avatar))\b", re.I)
 
 
 def _phrase_key(text):
@@ -516,7 +519,8 @@ def _zero_context(history):
 class _EchoGuard:
     """Keep potential exact and near-repeats out of both audio and captions."""
     def __init__(self, question, emit, previous=(), *, short_call=False, compact=False):
-        self.short_call = short_call and not _ASK_TO_REPEAT.match(question)
+        repeat = bool(_ASK_TO_REPEAT.match(question))
+        self.short_call = short_call and not repeat
         self.brief = bool(compact and _BRIEF_REPLY.search(question))
         self.requested_question = bool(_REQUESTS_QUESTION.search(
             re.sub(r"\bno (?:follow[ -]?up(?: questions?)?|questions?)\b", "", question, flags=re.I)))
@@ -528,13 +532,26 @@ class _EchoGuard:
         self.echo = False
         self.previous = _RecentReplies()
         self.question = ''
-        if not _ASK_TO_REPEAT.match(question):
+        self.intros = tuple(block + ' ' for block in (INTRO, _PERSON_INTRO) if block in previous)
+        self.keep_intro = repeat or self.requested_question or bool(_KEEP_INTRO.search(question))
+        if not repeat:
             for old in previous:
                 self.previous.add(_words(old))
             words = _words(question)
             if len(words.split()) >= 5:
                 self.question = words
         self.checking = bool(self.previous.exact or self.question)
+
+    def _fresh_text(self, text):
+        # Match only the app's complete, verbatim previous introduction. The
+        # existing prefix check already holds it up to the first new word.
+        # Decide on that word's first character so chunk boundaries don't matter.
+        if not self.keep_intro:
+            for block in self.intros:
+                if (text.startswith(block) and len(text) > len(block) and text[len(block)].isalnum()
+                        and speech_decision('keep_sentence', len(block.split()), 0, 1, 1, 0, 1, 0, 0) == 0):
+                    return text[len(block):]
+        return text
 
     def __call__(self, kind, value):
         # Local personality models can recycle individual sentences. Inspect
@@ -544,9 +561,16 @@ class _EchoGuard:
             if len(self.buffer) <= 1600:
                 return
             self.short_call = self.checking = False
-            self.emit('delta', self.buffer)
+            self.emit('delta', self._fresh_text(self.buffer))
             self.buffer = ''
             return
+        if kind == 'message' and self.intros and value.get('content', '').startswith(self.intros):
+            fresh = self._fresh_text(value['content'])
+            if fresh != value['content']:
+                value = dict(value, content=fresh)
+            elif self.short_call:
+                # Keep quoted, structured or requested introductions intact.
+                self.short_call = False
         if self.short_call and kind == 'message':
             cleaned = _clean_call_answer(value.get('content', ''), self.fragments,
                                          trim_offer=self.trim_offer, requested_question=self.requested_question, brief=self.brief)
@@ -566,6 +590,7 @@ class _EchoGuard:
             prefix = _words(self.buffer)
             if self.question.startswith(prefix) or self.previous.possible_prefix(prefix):
                 return
+            self.buffer = self._fresh_text(self.buffer)
         else:
             answer = _words(value.get('content', ''))
             if (self.question and answer == self.question) or self.previous.matches(answer):
@@ -721,7 +746,8 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
     emit('model', model)
     from model_identity import identity_question, route_identity, about_answer
     if topic in ('zchip', 'v14', 'zmath', 'zba', 'training') and not query:
-        text = clarification + about_answer(topic, '', fit3=model == 'spectramind-q').replace('**', '')
+        text = clarification + about_answer(
+            topic, '', fit3=model == 'spectramind-q', question=body).replace('**', '')
         emit('message', {'role':'assistant', 'content':text, 'spoken':text.split(' Try ')[0]})
         return
     if identity_question(body):

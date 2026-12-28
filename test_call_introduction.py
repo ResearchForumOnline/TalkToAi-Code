@@ -45,6 +45,28 @@ class CallIntroductionTests(unittest.TestCase):
                     self.assertNotIn('spectramind-q', abilities)
                     self.assertIn('simulated', chip)
 
+    def test_short_llm_followup_names_the_selected_model_without_reintroducing_the_character(self):
+        for character in (ZERO, ORIGINAL):
+            for typed in (True, False):
+                for question in ('what LLM?', 'WHICH llm!'):
+                    with self.subTest(character=character, typed=typed, question=question):
+                        history = []
+                        intro = self.ask(history, 'Who are you?', character, typed)
+                        answer = self.ask(history, question, character, typed)
+                        self.assertIn('spectramind-q', answer)
+                        self.assertNotIn(intro, answer)
+                        self.assertEqual(history[-2]['content'], question)
+
+    def test_brief_v14_explanation_preserves_the_question_and_uses_the_codebook(self):
+        for character in (ZERO, ORIGINAL):
+            for typed, name in ((True, 'V14'), (False, 'vee fourteen')):
+                history = []
+                question = f'Explain {name} in one sentence.'
+                answer = self.ask(history, question, character, typed)
+                self.assertEqual(answer, 'V14 uses 14 bits to encode one of 32 possible values.')
+                self.assertEqual(history[-1]['spoken'], answer)
+                self.assertEqual(history[-2]['content'], question)
+
     def test_personality_and_other_followups_stay_distinct(self):
         with patch('ai_person.installed_choice') as lookup:
             for character, model in ((ZERO, ZERO_MODEL), (ORIGINAL, PERSON_MODEL)):

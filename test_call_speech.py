@@ -71,6 +71,73 @@ class SentencePolicy(unittest.TestCase):
                          'Please do not use the motto Learn, Create, Build with Zero.'):
             self.assertEqual(ai_person._clean_call_answer(original, fragments), original)
 
+    def test_complete_intro_before_fresh_answer_keeps_stream_and_caption_together(self):
+        for intro in (ai_person.INTRO, ai_person._PERSON_INTRO):
+            fact = 'The ferry leaves at 7, not 6. Use the left exit.'
+            for short in (False, True):
+                for step in (1, 7, len(intro), len(intro)+1, len(intro)+2, 500):
+                    events = []
+                    guard = ai_person._EchoGuard('When is the ferry?', lambda *e: events.append(e),
+                                                 [intro], short_call=short, compact=short)
+                    answer = intro + ' ' + fact
+                    for offset in range(0, len(answer), step):
+                        guard('delta', answer[offset:offset+step])
+                        if not short and offset+step > len(intro)+1:
+                            self.assertTrue(events, 'Do not wait for the end of a new sentence')
+                        self.assertNotIn(intro, ''.join(v for k, v in events if k == 'delta'))
+                    message = {'content':answer, 'role':'assistant', 'model':'selected'}
+                    guard('message', message)
+                    self.assertFalse(guard.echo)
+                    self.assertEqual(''.join(v for k, v in events if k == 'delta'), fact)
+                    self.assertEqual([v for k, v in events if k == 'message'], [dict(message, content=fact)])
+                    self.assertEqual(message['content'], answer)
+
+    def test_intro_requires_a_verbatim_previous_block_and_plain_continuation(self):
+        for intro in (ai_person.INTRO, ai_person._PERSON_INTRO):
+            fact = 'The ferry leaves at 7.'
+            full = intro + ' ' + fact
+            for short in (False, True):
+                def check(prompt, previous, answer, expected):
+                    events = []
+                    guard = ai_person._EchoGuard(prompt, lambda *e: events.append(e), previous,
+                                                 short_call=short, compact=short)
+                    for letter in answer:
+                        guard('delta', letter)
+                    guard('message', {'content':answer})
+                    self.assertEqual(''.join(v for k, v in events if k == 'delta'), expected)
+                    self.assertEqual([v['content'] for k, v in events if k == 'message'], [expected])
+
+                for question in ('Please repeat that.', 'Quote your last answer.', 'Say that again.',
+                                 'Could you recite the introduction verbatim?', 'Write a script.',
+                                 'Who are you, and what time is it?'):
+                    check(question, [intro], full, full)
+                check('What time?', [], full, full)
+                check('What time?', ['Earlier. ' + intro], full, full.split('. ', 1)[1] if short else full)
+                changed = 'I’m a different speaker. ' + intro.split('. ', 1)[1] + ' ' + fact
+                check('What time?', [intro], changed, changed)
+                for answer in ('“' + full + '”', chr(96) + full + chr(96), 'He said “' + full + '”',
+                               intro + '\n' + fact, intro + ' “Here is a quote.”', intro + ' ' + chr(96) + 'x=3' + chr(96)):
+                    check('What time?', [intro], answer, answer)
+                check('What time?', [intro], intro + ' 7, not 6.', '7, not 6.')
+                with patch('ai_person.speech_decision', return_value=-1):
+                    check('What time?', [intro], full, full)
+
+    def test_intro_on_message_only_and_large_stream(self):
+        intro = ai_person.INTRO
+        fact = 'The first bus runs at 6. ' + ' '.join(map(str, range(550)))
+        text = intro + ' ' + fact
+        for short in (True, False):
+            for chunks in ([], [text[:1600], text[1600:1601], text[1601:]]):
+                events = []
+                guard = ai_person._EchoGuard('When is the first bus?', lambda *e: events.append(e),
+                                             [intro], short_call=short, compact=short)
+                for chunk in chunks:
+                    guard('delta', chunk)
+                guard('message', {'content':text})
+                self.assertEqual([v['content'] for k, v in events if k == 'message'], [fact])
+                if chunks:
+                    self.assertEqual(''.join(v for k, v in events if k == 'delta'), fact)
+
     def test_live_call_unasked_pitches_and_permissions(self):
         def heard(answer, prompt='Suggest one robot name in one short sentence.'):
             events = []
