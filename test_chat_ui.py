@@ -265,7 +265,10 @@ class ChatUITests(unittest.TestCase):
         self.w.route.setCurrentIndex(studio.MODEL_ROUTES.index('local_large'))
         for text, expected in [('who and what are you?', 'Agent Zero'), ('what llm are you?', 'Fit 3'),
                                ('oh i see so tell me about yourself and what you can do?', 'AI Person'),
+                               ('so you was trained using quantum research did you know that?', 'simulated quantum circuit'),
                                ('what is zchip?', 'simulated circuit'), ('what is v14?', '3629'),
+                               ('what is v14 bit binary?', '3629'), ('what is zero boundary algebra?', 'six labels'),
+                               ('what is zmath code?', 'New ZMath Code task'),
                                ('/v14', 'encode -7')]:
             self.w.prompt.setPlainText(text)
             self.w.send()

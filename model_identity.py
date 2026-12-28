@@ -45,8 +45,13 @@ def about_question(text):
     for topic, pattern in (
         ('intro', r"(?:who(?: and what)?|what) are you|what(?:'s| is) your name|introduce yourself"),
         ('abilities', r"what can you do(?: for me)?|tell me (?:about yourself|who you are)(?: and what you can do)?"),
+        ('training', r"(?:(?:were|was) you|you (?:were|was)) trained (?:with|using|on) "
+                     r"(?:my |the )?quantum (?:research|hardware|computers?)(?:[, ]+did you know that)?"
+                     r"|did you know (?:that )?you (?:were|was) trained using (?:my )?quantum research"
+                     r"|how was (?:spectramind[ -]?q )?(?:zchip )?fit 3 trained"),
         ('zchip', r"(?:what(?:'s| is)|(?:can you )?explain|tell me about) (?:your )?z[ -]?chip(?: in (?:this model|spectramind q))?"),
-        ('v14', r"(?:what(?:'s| is)|(?:can you )?explain|tell me about) (?:your )?v[ -]?14(?: binary)?"),
+        ('v14', r"(?:what(?:'s| is)|(?:can you )?explain|tell me about) (?:your )?v[ -]?14(?:[ -]bit)?(?: binary)?"),
+        ('zba', r"(?:what(?:'s| is)|(?:can you )?explain|tell me about) (?:zero boundary algebra|zba)"),
         ('zmath', r"(?:what(?:'s| is)|(?:can you )?explain|tell me about) z[ -]?math(?: code)?"),
     ):
         if re.fullmatch(pattern, body):
@@ -72,7 +77,7 @@ def call_about_question(text, *, typed):
         return 'zchip', ''
     if re.fullmatch(r'z(?:ee|ed)?[ -]?math(?: code)?', name):
         return 'zmath', ''
-    if re.fullmatch(r'v(?:ee)?[ -]?(?:fourteen|14)(?: binary)?', name):
+    if re.fullmatch(r'v(?:ee)?[ -]?(?:fourteen|14)(?:[ -]bit)?(?: binary)?', name):
         return 'v14', ''
     # Reproduced with English speech recognition delivering "Zen Chimp" for
     # "Z Chip" and "Z-Moth" for "Z Math". Never silently rewrite these.
@@ -90,13 +95,25 @@ def about_answer(topic, identity, *, fit3=False, pc_pilot=False):
         tools = (' With PC Pilot enabled, I can also inspect windows and use desktop controls in Act mode.'
                  if pc_pilot else '')
         return (identity + ' I can explain a project, edit and test code, or work through a problem with you.'
-                ' I can also talk in AI Person and send image or video requests to your local ComfyUI setup.' + tools)
+                ' You can choose ZMath Code for a new task, talk with me in AI Person, or ask for a local '
+                'Agent Zero portrait. Other image and video requests can use ComfyUI.' + tools)
+    if topic == 'training':
+        lead = ('Your selected model is SpectraMind Q ZChip Fit 3. ' if fit3 else
+                'I can describe the Fit 3 study, but I can’t verify the training of your current model. ')
+        return (lead + 'The researchers adapted Qwen4’s attention weights and tested output scales '
+                'from a simulated quantum circuit. The study describes a simulation, with no quantum '
+                'computer needed to run the model.')
+    if topic == 'zba':
+        return ('Zero Boundary Algebra is Shafaet Brady Hussain’s system of six labels for entry, '
+                'boundary, emergence and their mirrors. The V14 codebook uses 32 pairs of labels, '
+                'one for each five-bit input. Try **/v14 inspect 3629**.')
     if topic == 'v14':
         return ('V14 represents each of 32 payloads with a 14-bit word. For example, word 3629 means 0 in '
                 'ZMath’s signed convention and −16 in ZChip’s. Try **/v14 inspect 3629** or **/v14 encode -7**.')
     if topic == 'zmath':
         return ('ZMath Code is the language used for the desktop calculator, V14 word checks, screenshot '
-                'coordinate mapping and a call repeat check. Try **/v14 encode 5**.'
+                'coordinate mapping and a call repeat check. Try **New ZMath Code task** to write a .zm '
+                'program, or **/v14 encode 5** to see a word.'
                 + (' You can also ask **What is 18 * (7 + 2)?** in Chat.' if fit3 else ''))
     if topic == 'zchip':
         return (('Your selected Fit 3 model' if fit3 else 'The optional SpectraMind Q ZChip Fit 3 model')
