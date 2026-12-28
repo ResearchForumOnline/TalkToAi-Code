@@ -47,6 +47,19 @@ class ActivityFeedTests(unittest.TestCase):
         self.assertEqual(feed.line(), 'Done · 1 action')
         self.assertFalse(feed.busy)
 
+    def test_delivery_cards_distinguish_page_pane_and_verification(self):
+        def detail(tool, action, text):
+            return surface_observation(tool, action, text, '.')['detail']
+        self.assertIn('Page moved', detail('browser','scroll','{"scrolled":true}'))
+        self.assertIn('Pane stayed', detail('browser','scroll','{"scroll_scope":"control","scrolled":false}'))
+        self.assertIn('100% · reached edge', detail('computer','scroll',
+                      '{"scrolled":true,"after_percent":100,"at_edge":true}'))
+        self.assertIn('position unavailable',detail('computer','scroll','{"scrolled":null}'))
+        self.assertEqual(detail('computer','select','{"selection_verified":true}'),'Selection verified')
+        self.assertIn('no input sent',detail('browser','set_checked','{"input_delivered":false,"observed":true}'))
+        self.assertIn('Clicked once',detail('computer','click_and_wait','{"input_delivered":true,"observed":false}'))
+        self.assertIn('Page observed',detail('browser','click','{"input_delivered":true,"page":"sample"}'))
+
 
 if __name__ == '__main__':
     unittest.main()

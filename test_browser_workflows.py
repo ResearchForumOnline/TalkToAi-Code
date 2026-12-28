@@ -11,7 +11,53 @@ import time
 import unittest
 from unittest.mock import patch
 from urllib.request import urlopen
-from browser_tools import BrowserTools, browser_port, find_browser_program
+from browser_tools import (BrowserTools, browser_port, find_browser_program,
+                           compact_browser_observation, _tree_for_model)
+
+
+class BrowserObservationTests(unittest.TestCase):
+    def test_whole_refs_and_delivery_survive_two_rounds_of_compaction(self):
+        lines = [f'- button "Item {i}" [ref=s12345678:e{i}]' for i in range(700)]
+        lines.append('- button "Finish" [ref=s12345678:e700] [in-view]')
+        data = {'page':'\n'.join(lines)+'\n\nVisible page text\nSaved', 'input_delivered':True,
+                'text_verified':False, 'observed':False, 'next':'Inspect the form before trying again.',
+                'url':'https://fixture.invalid/', 'title':'Local test',
+                'links':[{'title':'Example','url':'https://fixture.invalid/'+'x'*5000}]}
+        raw = json.dumps(data)
+        for bound in (24000,2400,682):
+            raw = compact_browser_observation(raw,bound)
+            view = json.loads(raw)
+            self.assertLessEqual(len(raw),bound)
+            self.assertTrue(view['input_delivered'])
+            self.assertFalse(view['observed'] or view['text_verified'])
+            self.assertIn('button "Finish" [ref=s12345678:e700]',view['page'])
+            self.assertIn('Saved',view['page'])
+            for line in view['page'].splitlines():
+                if '[ref=' in line:
+                    self.assertIn(line,lines)
+
+    def test_nested_scroll_region_clips_box_priority(self):
+        raw = ('- region "Files" [ref=e1] [box=0,100,400,120]:\n'
+               '  - button "Below pane" [ref=e2] [box=0,350,40,40]\n'
+               '  - button "In pane" [ref=e3] [box=0,120,40,40]\n'
+               '- button "Outside" [ref=e4] [box=0,350,40,40]')
+        tree, refs, counts, omitted, roles = _tree_for_model(raw,'gen',set(),(640,500),'button')
+        self.assertEqual(roles,{'button':3,'region':1})
+        self.assertEqual(omitted,0)
+        self.assertEqual(len(refs),3)
+        self.assertEqual(counts['Files'],1)
+        rows = tree.splitlines()
+        self.assertNotIn('[in-view]',rows[0])
+        self.assertIn('[in-view]',rows[1])
+        self.assertIn('[in-view]',rows[2])
+
+    def test_clipped_control_uses_exact_visible_area_from_zmath(self):
+        import zchip_math
+        raw='- button "Clipped" [ref=e8] [box=-20,460,80,80]'
+        with patch.object(zchip_math,'control_coverage',wraps=zchip_math.control_coverage) as calc:
+            tree, *_ = _tree_for_model(raw,'gen',set(),(640,500))
+        calc.assert_called_once_with(2400,6400)
+        self.assertIn('[partial=37%]',tree)
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -104,6 +150,171 @@ class BrowserWorkflowTests(unittest.TestCase):
     def test_accessible_name_click(self):
         result=json.loads(self.tools.execute('click','Save project'))
         self.assertIn('Saved successfully',result['page'])
+
+    def test_long_page_filter_and_bottom_refs_keep_duplicate_detection(self):
+        rows=''.join(f'<div style="height:36px"><button>Item {n}</button></div>' for n in range(420))
+        self.tools.page.set_content('<button>Archive</button>'+rows+
+            '<button>Archive</button><button onclick="this.textContent=\'Done\'">Final action</button>')
+        initial=json.loads(self.tools.execute('inspect'))
+        self.assertGreater(initial['omitted'],0)
+        with self.assertRaisesRegex(ValueError,'2 visible controls'):
+            self.tools.execute('click','Archive')
+        part=json.loads(self.tools.execute('inspect','item 313'))
+        self.assertIn('button "Item 313" [ref=',part['page'])
+        self.assertNotIn('Item 312',part['page'])
+        end=json.loads(self.tools.execute('scroll','bottom'))
+        self.assertTrue(end['at_end'])
+        self.assertIn('button "Final action" [ref=',end['page'])
+        self.assertTrue(json.loads(self.tools.execute('click_and_wait','Final action','Done'))['observed'])
+
+    def test_nested_scroll_no_page_fallback_or_stale_region(self):
+        self.tools.page.set_content('''<section tabindex=0 aria-label="Scroll panel"
+            style="width:240px;height:130px;overflow:auto">
+            <div style="width:960px;height:1200px">Panel start</div>
+            <button>Bottom</button></section><div style="height:3000px">Next section</div>''')
+        snap=json.loads(self.tools.execute('inspect'))
+        ref=re.search(r'region "Scroll panel" \[ref=([^\]]+)',snap['page'])[1]
+        down=json.loads(self.tools.execute('scroll',ref,'down'))
+        self.assertTrue(down['scrolled'] and not down['at_end'])
+        self.assertEqual(down['scroll_scope'],'control')
+        with self.assertRaisesRegex(ValueError,'latest browser inspection'):
+            self.tools.execute('scroll',ref,'down')
+        end=json.loads(self.tools.execute('scroll','Scroll panel','bottom'))
+        self.assertTrue(end['at_end'])
+        self.assertFalse(json.loads(self.tools.execute('scroll','Scroll panel','down'))['scrolled'])
+        sideways=json.loads(self.tools.execute('scroll','Scroll panel','right'))
+        self.assertTrue(sideways['scrolled'])
+        self.assertEqual(sideways['axis'],'horizontal')
+        with self.assertRaisesRegex(ValueError,'No scrollable area'):
+            self.tools.execute('scroll','Bottom','up')
+        self.assertEqual(self.tools.page.evaluate('window.scrollY'),0)
+
+    def test_dynamic_duplicate_or_preexisting_status_cannot_trigger_a_click(self):
+        self.tools.page.set_content('''<button onclick="window.count++">Confirm</button>
+            <p id="msg">Ready</p><script>window.count=0</script>''')
+        self.tools.execute('inspect','Confirm')
+        self.tools.page.locator('#msg').evaluate("el=>el.textContent='Already done'")
+        with self.assertRaisesRegex(ValueError,'already visible'):
+            self.tools.execute('click_and_wait','Confirm','Already done')
+        self.tools.execute('inspect')
+        self.tools.page.locator('button').evaluate('el=>el.after(el.cloneNode(true))')
+        with self.assertRaisesRegex(ValueError,'ambiguous'):
+            self.tools.execute('click','Confirm')
+        self.assertEqual(self.tools.page.evaluate('window.count'),0)
+
+    def test_pending_submit_cannot_be_replayed_by_name_new_ref_or_enter(self):
+        for method in ('name','ref','enter'):
+            self.tools.page.set_content('''<form onsubmit="window.submits++;event.preventDefault()">
+                <button>Send request</button></form><script>window.submits=0</script>''')
+            self.tools.execute('inspect')
+            first=json.loads(self.tools.execute('click','Send request'))
+            ref=re.search(r'button "Send request" \[ref=([^\]]+)',first['page'])[1]
+            self.assertTrue(first['input_delivered'])
+            with self.assertRaisesRegex(ValueError,'No second input'):
+                if method=='enter':
+                    self.tools.execute('press','Send request','Enter')
+                else:
+                    self.tools.execute('click',ref if method=='ref' else 'Send request')
+            self.assertEqual(self.tools.page.evaluate('window.submits'),1)
+
+    def test_focused_frame_cannot_replay_submit_with_untargeted_enter(self):
+        self.tools.page.set_content('''<iframe srcdoc="<form onsubmit='window.calls++;event.preventDefault()'>
+            <button>Request</button></form><script>window.calls=0</script>"></iframe>''')
+        self.tools.execute('inspect')
+        self.tools.execute('click','Request')
+        frame=self.tools.page.frames[1]
+        self.assertTrue(frame.evaluate("document.activeElement.matches('button')"))
+        with self.assertRaisesRegex(ValueError,'No second input'):
+            self.tools.execute('press','Enter')
+        self.assertEqual(frame.evaluate('window.calls'),1)
+
+    def test_filtered_view_does_not_allow_duplicate_button_input(self):
+        self.tools.page.set_content('''<button onclick="window.calls++">Run once</button>
+            <h2>Unrelated heading</h2><script>window.calls=0</script>''')
+        self.tools.execute('inspect','Run once')
+        first=json.loads(self.tools.execute('click','Run once'))
+        self.assertIn('Do not repeat',first['next'])
+        with self.assertRaisesRegex(ValueError,'No second input'):
+            self.tools.execute('click','Run once')
+        self.assertEqual(self.tools.page.evaluate('window.calls'),1)
+
+    def test_transient_success_needs_stable_readback(self):
+        self.tools.page.set_content('''<button onclick="window.calls++;
+            document.querySelector('output').textContent='Saved';
+            setTimeout(()=>document.querySelector('output').textContent='Checking',120);
+            setTimeout(()=>{window.final=true;document.querySelector('output').textContent='Saved'},600)
+        ">Commit</button><output>Pending</output><script>window.calls=0</script>''')
+        self.tools.execute('inspect')
+        receipt=json.loads(self.tools.execute('click_and_wait','Commit','Saved'))
+        self.assertTrue(receipt['observed'] and receipt['stable'])
+        self.assertEqual(self.tools.page.evaluate('[window.final,window.calls]'),[True,1])
+
+    def test_delayed_field_revert_is_not_confirmed(self):
+        self.tools.page.set_content('''<label>Nickname<input oninput="
+           window.updates=(window.updates||0)+1;setTimeout(()=>this.value='old',140)"></label>''')
+        self.tools.execute('inspect')
+        state=json.loads(self.tools.execute('fill','Nickname','New'))
+        self.assertTrue(state['input_delivered'])
+        self.assertFalse(state['observed'] or state['text_verified'])
+        self.assertEqual(self.tools.page.evaluate('window.updates'),1)
+
+    def test_result_behind_long_text_is_checked_before_and_after_input(self):
+        rows=''.join(f'<p>Long message number {i}</p>' for i in range(600))
+        self.tools.page.set_content('''<button onclick="document.querySelector('#signal').textContent='Report done'">Run report</button>'''
+            +rows+'<div id="signal">Awaiting approval</div>')
+        self.tools.execute('inspect','Run report')
+        with self.assertRaisesRegex(ValueError,'already visible'):
+            self.tools.execute('click_and_wait','Run report','Awaiting approval')
+        self.tools.execute('inspect','Run report')
+        receipt=json.loads(self.tools.execute('click_and_wait','Run report','Report done'))
+        self.assertTrue(receipt['observed'] and receipt['input_delivered'])
+
+    def test_switch_state_is_verified_without_duplicate_activation(self):
+        self.tools.page.set_content('''<button role="switch" aria-label="Grid" aria-checked="false"
+          onclick="window.changes=(window.changes||0)+1;this.setAttribute('aria-checked',this.getAttribute('aria-checked')==='true'?'false':'true')">Grid</button>
+          <div role="checkbox" aria-label="Some" aria-checked="mixed">Some</div>''')
+        self.tools.execute('inspect')
+        for value,changed in [('on',True),('on',False),('off',True)]:
+            state=json.loads(self.tools.execute('set_checked','Grid',value))
+            self.assertTrue(state['observed'])
+            self.assertEqual((state['input_delivered'],state['changed']),(changed,changed))
+        self.assertEqual(self.tools.page.evaluate('window.changes'),2)
+        with self.assertRaisesRegex(ValueError,'known state'):
+            self.tools.execute('set_checked','Some','on')
+
+    def test_ambiguous_options_and_protected_global_keys_are_rejected(self):
+        self.tools.page.set_content('''<select aria-label="Route"><option>Choose</option>
+          <option value=1>Bus</option><option value=2>Bus</option></select>
+          <input autocomplete="one-time-code" aria-label="Code">''')
+        self.tools.execute('inspect')
+        with self.assertRaisesRegex(ValueError,'one exact matching'):
+            self.tools.execute('select','Route','Bus')
+        self.assertEqual(self.tools.page.locator('select').input_value(),'Choose')
+        self.tools.page.locator('input').focus()
+        self.tools.execute('inspect')
+        with self.assertRaisesRegex(ValueError,'verification-code'):
+            self.tools.execute('press','1')
+        self.assertEqual(self.tools.page.locator('input').input_value(),'')
+
+    def test_receipt_survives_page_failure_after_input(self):
+        with patch.object(self.tools,'_observe',side_effect=RuntimeError('Observation failed')):
+            result=json.loads(self.tools.execute('click','Save project'))
+        self.assertTrue(result['input_delivered'])
+        self.assertIn('Do not repeat',result['next'])
+        self.assertEqual(self.tools.page.locator('#status').text_content(),'Saved successfully')
+        with self.assertRaisesRegex(ValueError,'Inspect the current'):
+            self.tools.execute('click','Save project')
+
+    def test_artifact_masks_editable_fields_and_contenteditable(self):
+        from PIL import Image
+        self.tools.page.set_content('''<input value="synthetic marker" style="width:380px;height:60px">
+            <div contenteditable style="width:380px;height:60px">Second marker</div>''')
+        self.tools.execute('inspect')
+        image=json.loads(self.tools.execute('screenshot'))
+        with Image.open(image['artifact']) as screenshot:
+            for selector in ('input','[contenteditable]'):
+                bounds=self.tools.page.locator(selector).bounding_box()
+                self.assertEqual(screenshot.getpixel((int(bounds['x']+25),int(bounds['y']+20)))[:3],(36,49,69))
 
     def test_title_and_headings_are_distinct_observations(self):
         report = json.loads(self.tools.execute('inspect'))

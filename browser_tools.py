@@ -14,7 +14,7 @@ import time
 import uuid
 import base64
 import re
-from collections import deque
+from collections import Counter, deque
 from pathlib import Path
 from urllib.parse import urlsplit, quote_plus, parse_qs
 
@@ -40,24 +40,77 @@ _ACCESSIBLE_NODE = re.compile(r'^(?P<indent>\s*)- (?P<role>[a-z][a-z0-9-]*)(?: (
 _NODE_PROPERTY = re.compile(r'^\s*\[([^\]\r\n]+)\]')
 _MAX_TREE = 9500
 _MAX_TEXT = 4500
-_TEXT_WALKER = r"""body => {
-  const excluded = 'script,style,template,noscript,input,textarea,select,[contenteditable],[hidden],[aria-hidden=true]';
+_MAX_SNAPSHOT = 1000000
+_MODEL_ROLES = frozenset(('button', 'checkbox', 'radio', 'textbox', 'searchbox', 'combobox',
+                         'listbox', 'slider', 'switch', 'menuitem', 'tab', 'spinbutton', 'option'))
+_MASKED = 'input, textarea, select, [contenteditable], [role=textbox], [role=searchbox]'
+_PROTECTED = r"""el => !!el && (el.matches('input[type=password]') ||
+  /(?:^|\s)(?:current-password|new-password|one-time-code)(?:\s|$)/i.test(el.autocomplete || ''))"""
+_ACTIVE = """() => {
+  let el=document.activeElement;
+  while (el?.shadowRoot?.activeElement) el=el.shadowRoot.activeElement;
+  return el;
+}"""
+_CHECK_STATE = """el => {
+  if (!el.isConnected) return null;
+  if (el.matches('input[type=checkbox]')) return el.indeterminate ? null : el.checked;
+  const state=el.getAttribute('aria-checked');
+  return el.matches('[role=checkbox], [role=switch]') && ['true','false'].includes(state)
+    ? state === 'true' : null;
+}"""
+_FORM_SUBMIT = """(element, key) => {
+  if (!element) return null;
+  const el = element.closest('button,input');
+  if (!el?.form) return null;
+  const submit = el.type === 'submit' || el.type === 'image' ||
+      (key === 'Enter' && el.matches('input:not([type=button]):not([type=checkbox]):not([type=radio])'));
+  return submit ? Array.from(el.ownerDocument.forms).indexOf(el.form) : null;
+}"""
+_SCROLL = """(target, direction) => {
+  const page = target === document;
+  const el = page ? document.scrollingElement : target;
+  if (!el || !el.isConnected) return null;
+  const horizontal = ['left','right'].includes(direction);
+  const side = horizontal ? 'Left' : 'Top', dim = horizontal ? 'Width' : 'Height';
+  const size = el['client'+dim], maximum = el['scroll'+dim] - size;
+  if (!page && (maximum <= 0 || size <= 0 ||
+      !['auto','scroll','overlay'].includes(getComputedStyle(el)[horizontal?'overflowX':'overflowY'])))
+    return null;
+  const before = el['scroll'+side], step = Math.max(1, Math.round(size*.8));
+  const next = direction === 'top' ? 0 : direction === 'bottom' ? maximum :
+      before + (['up','left'].includes(direction) ? -step : step);
+  el.scrollTo({[horizontal?'left':'top']:next,behavior:'instant'});
+  const offset=el['scroll'+side], extent=Math.max(0,el['scroll'+dim]-el['client'+dim]);
+  const rtl = horizontal && getComputedStyle(el).direction === 'rtl';
+  return {scrolled:before!==offset,offset:Math.round(offset),previous_offset:Math.round(before),
+          at_start:Math.abs(offset)<1,at_end:(rtl?-offset:offset)>=extent-1,
+          scroll_scope:page?'page':'control',axis:horizontal?'horizontal':'vertical'};
+}"""
+_TEXT_WALKER = r"""(body, query) => {
+  const excluded = 'script,style,template,noscript,input,textarea,select,[contenteditable],[role=textbox],[role=searchbox],[hidden],[aria-hidden=true]';
   const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-  const text = [];
-  let size = 0;
-  let scanned = 0;
-  while (scanned++ < 3000 && size < 5000 && walker.nextNode()) {
+  const onScreen = [], elsewhere = [];
+  let scanned = 0, size = 0, remaining = 5000;
+  while (scanned++ < 12000 && size < 5000 && walker.nextNode()) {
+    const line = walker.currentNode.textContent.replace(/\s+/g, ' ').trim().slice(0, 400);
+    if (!line || (query && !line.toLowerCase().includes(query))) continue;
     const parent = walker.currentNode.parentElement;
     if (!parent || parent.closest(excluded)) continue;
     if (parent.checkVisibility && !parent.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
     if (getComputedStyle(parent).visibility !== 'visible') continue;
     const range = document.createRange();
     range.selectNodeContents(walker.currentNode);
-    if (!range.getClientRects().length) continue;
-    const line = walker.currentNode.textContent.replace(/\s+/g, ' ').trim().slice(0, 400);
-    if (line) { text.push(line); size += line.length + 1; }
+    const rect = range.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    if (rect.bottom>0 && rect.top<innerHeight && rect.right>0 && rect.left<innerWidth) {
+      onScreen.push(line);
+      size += line.length + 1;
+    } else if (remaining > 0) {
+      elsewhere.push(line);
+      remaining -= line.length + 1;
+    }
   }
-  return text.join('\n');
+  return onScreen.concat(elsewhere).join('\n');
 }"""
 
 
@@ -69,22 +122,23 @@ def _accessible_node(line):
     return _ACCESSIBLE_NODE.fullmatch(line)
 
 
-def _tree_for_model(raw, generation, visible_lines):
-    """Expose roles, names and refs, omitting ARIA scalar values and text children."""
-    lines, references = [], {}
-    used = 0
-    for line in raw[:160000].splitlines():
+def _tree_nodes(raw, visible_lines):
+    """Read the tree once, including controls beyond the display budget."""
+    for line in raw[:_MAX_SNAPSHOT].splitlines():
         item = _accessible_node(line)
         if not item:
             continue
         properties = []
         rest = item['rest']
         raw_reference = ''
+        box = None
         while prop := _NODE_PROPERTY.match(rest):
             text = prop[1]
             rest = rest[prop.end():]
             if text.startswith('ref=') and _REF.fullmatch(text[4:]):
                 raw_reference = text[4:]
+            elif re.fullmatch(r'box=-?\d+,-?\d+,\d+,\d+', text):
+                box = tuple(map(int, text[4:].split(',')))
             elif re.fullmatch(r'[a-z]+(?:=(?:true|false|mixed|[0-9]+))?', text):
                 properties.append(prop[0].strip())
         if not raw_reference:
@@ -105,17 +159,126 @@ def _tree_for_model(raw, generation, visible_lines):
             if isinstance(candidate, str) and candidate in visible_lines:
                 name = candidate
                 name_is_text = True
+        yield raw_reference, item['role'], name, name_is_text, item['indent'], properties, box
+
+
+def _tree_for_model(raw, generation, visible_lines, viewport, query=''):
+    """Fit intact refs, giving the current viewport priority on long pages."""
+    from zchip_math import control_coverage
+    rows, counts, roles = [], Counter(), Counter()
+    width, height = viewport
+    panes = []
+    for node in _tree_nodes(raw, visible_lines):
+        raw_reference, role, name, name_is_text, indent, properties, box = node
+        if name:
+            counts[name] += 1
+        if role in _MODEL_ROLES or role in ('heading','link','region','dialog','status','form','iframe'):
+            roles[role] += 1
+        while panes and panes[-1][0] >= len(indent):
+            panes.pop()
+        left, top, right, bottom = panes[-1][1] if panes else (0, 0, width, height)
+        in_view = False
+        if box:
+            x, y, w, h = box
+            clip = max(left, x), max(top, y), min(right, x+w), min(bottom, y+h)
+            in_view = clip[0] < clip[2] and clip[1] < clip[3]
+            if role in ('region','listbox','grid','tree','dialog','list','table'):
+                panes.append((len(indent),clip))
+        if query and query not in role and query not in name.lower():
+            continue
         ref = f'{generation}:{raw_reference}'
-        record = f"{item['indent']}- {item['role']}"
+        record = f"{indent}- {role}"
         if name:
             record += ' ' + json.dumps(name[:250], ensure_ascii=False)
         record += ' ' + ' '.join([f'[ref={ref}]', *properties])
-        used += len(record) + 1
-        if used > _MAX_TREE:
-            break
-        lines.append(record)
-        references[ref] = (raw_reference, item['role'], name, name_is_text)
-    return '\n'.join(lines), references
+        # Geometric overlap, not a prediction about occlusion or click success.
+        # Only clipped, actionable nodes need the scalar ZMath calculation.
+        coverage = 100 if in_view else 0
+        if in_view and (role in _MODEL_ROLES or role in ('link','region')):
+            visible = (clip[2]-clip[0])*(clip[3]-clip[1])
+            if visible != w*h:
+                coverage = control_coverage(visible, w*h)
+        if in_view and coverage >= 0:
+            record += ' [in-view]' if coverage == 100 else f' [partial={coverage}%]'
+        priority = (not in_view, role not in _MODEL_ROLES, -coverage, not name)
+        rows.append((priority, record, ref, (raw_reference, role, name, name_is_text)))
+    if sum(len(row[1])+1 for row in rows) > _MAX_TREE:
+        rows.sort(key=lambda row: row[0])
+    lines, references = [], {}
+    remaining = _MAX_TREE
+    for _, record, ref, identity in rows:
+        if len(record) + 1 <= remaining:
+            lines.append(record)
+            references[ref] = identity
+            remaining -= len(record) + 1
+    return '\n'.join(lines), references, counts, len(rows)-len(references), dict(roles.most_common(10))
+
+
+def compact_browser_observation(raw, limit):
+    """Keep result checks and whole actionable refs when the model has a small context."""
+    if len(raw) <= limit:
+        return raw
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return raw[:limit]
+    if not isinstance(data, dict):
+        return raw[:limit]
+
+    def encode(obj):
+        return json.dumps(obj, ensure_ascii=False, separators=(',', ':'))
+
+    result = {'partial': True}
+    for key in ('input_delivered', 'observed', 'text_verified', 'selection_verified', 'changed',
+                'requested', 'scrolled', 'at_start', 'at_end', 'offset', 'scroll_scope',
+                'unchanged_captures', 'page_closed', 'next', 'expected', 'observation_error',
+                'filter', 'title', 'url', 'search_engine','roles','stable','omitted','tree_incomplete'):
+        if key in data and len(encode({**result, key:data[key]})) <= limit-150:
+            result[key] = data[key]
+    page = data.get('page')
+    if isinstance(page, str) and page and len(encode(result))+110 <= limit:
+        result['target_hint'] = 'Use a listed ref. Inspect with a name or role filter for more.'
+        result['page'] = ''
+    space = limit-len(encode(result))
+    for key in ('tabs', 'links'):
+        rows = data.get(key)
+        if not isinstance(rows,list) or not rows:
+            continue
+        if key=='tabs' and isinstance(page,str) and page:
+            rows = [row for row in rows if isinstance(row, dict) and row.get('current')]
+        room = space if not page else min(space//(2 if data.get('search_engine') else 5), 2500)
+        room -= len(key)+6
+        subset = []
+        for row in rows:
+            size = len(encode(row))+1
+            if size <= room:
+                subset.append(row)
+                room -= size
+        if subset:
+            result[key] = subset
+            space = limit-len(encode(result))
+    if 'page' in result:
+        tree, _, visible = page.partition('\n\nVisible page text\n')
+        def priority(line):
+            node = _accessible_node(line)
+            role = node['role'] if node else ''
+            return ('[in-view]' not in line, '[partial=' not in line,
+                    role not in _MODEL_ROLES, not node or not node['name'])
+        # A ref must not be split in two or separated from its label. Keep a
+        # small amount of independent rendered text for non-interactive results.
+        ordered = sorted(tree.splitlines(), key=priority)
+        rows = []
+        reserve = space//4 if visible else 0
+        marker = '\nVisible page text'
+        for line in ordered + ([marker]+visible.splitlines() if visible else []):
+            if line==marker:
+                reserve = 0
+            size = len(encode(line))  # two JSON quotes cost the same as one escaped newline
+            if line and size <= space-reserve:
+                rows.append(line)
+                space -= size
+        result['page'] = '\n'.join(rows)
+    return encode(result)
 
 
 def find_browser_program(name):
@@ -263,6 +426,10 @@ class BrowserTools:
         self.cdp_port=browser_port(cdp_port) if mode=='attach' else DEFAULT_CDP_PORT
         self.runtime=None;self.browser=None;self.page=None;self.context=None
         self.observed_page=None;self.observed_url='';self.observed_refs={}
+        self.observed_counts=Counter()
+        self.tree_incomplete=False
+        self.pending_activations={}
+        self.resolved_ref=None
         self.page_generations={};self.page_errors={}
         self.active_browser='';self.active_search='';self.search_attempts=[]
         self.tab_ids={}
@@ -356,8 +523,7 @@ class BrowserTools:
         try:
             import io
             from PIL import Image
-            masks = [frame.locator('input, textarea, select, [contenteditable=true], [role=textbox]')
-                     for frame in self.page.frames]
+            masks = [frame.locator(_MASKED) for frame in self.page.frames]
             data = self.page.screenshot(type='jpeg', quality=85 if full_size else 48, mask=masks, timeout=2200 if full_size else 1200,
                                         scale='css', full_page=False)
             if self.cancel.is_set() or self.page.url != self.observed_url or self.page is not self.observed_page:
@@ -378,7 +544,7 @@ class BrowserTools:
             raise ValueError('Inspect the current browser page before interacting with it.')
         if self.cancel.is_set():raise InterruptedError('Task stopped before browser input.')
 
-    def _read_visible_text(self, page):
+    def _read_visible_text(self, page, query=''):
         visible = []
         used = 0
         for frame in page.frames[:8]:
@@ -393,7 +559,7 @@ class BrowserTools:
                             continue
                     finally:
                         parent.dispose()
-                content = frame.locator('body').evaluate(_TEXT_WALKER, timeout=600)
+                content = frame.locator('body').evaluate(_TEXT_WALKER, query, timeout=850)
             except Exception as exc:
                 if not type(exc).__module__.startswith('playwright.'):raise
                 continue
@@ -403,9 +569,10 @@ class BrowserTools:
                 break
         return '\n'.join(visible)[:_MAX_TEXT]
 
-    def _observe(self):
+    def _observe(self, query=''):
         page = self.page
         self.observed_page = None
+        query = str(query or '').strip().lower()[:160]
         for _ in range(2):
             if self.cancel.is_set():raise InterruptedError('Task stopped.')
             if self.partner_signin is not None and urlsplit(page.url).hostname in (
@@ -422,21 +589,26 @@ class BrowserTools:
             if url!='about:blank' and not web_url(url):
                 break
             epoch = self.page_generations.get(page, 0)
-            raw = page.aria_snapshot(mode='ai', timeout=4000)
-            visible = self._read_visible_text(page)
+            raw = page.aria_snapshot(mode='ai', boxes=True, timeout=4000)
+            viewport = page.evaluate('() => [innerWidth, innerHeight]')
+            visible = self._read_visible_text(page, query)
             links = self._links()
             title = page.title()
             if page.is_closed():
                 break
             if url==page.url and self.page_generations.get(page, 0)==epoch:
                 visible_lines = set(visible.splitlines())
-                snapshot, references = _tree_for_model(raw, 's'+uuid.uuid4().hex[:8], visible_lines)
+                snapshot, references, counts, omitted, roles = _tree_for_model(
+                    raw, 's'+uuid.uuid4().hex[:8], visible_lines, viewport, query)
+                self.observed_counts = counts
+                self.tree_incomplete = len(raw) > _MAX_SNAPSHOT
                 return self._record_observation(page,url,title,snapshot,references,visible,links,
-                                                _heading_outline(raw, visible_lines))
+                                                _heading_outline(raw, visible_lines), query, omitted, roles)
         raise ValueError('Page contents changed while they were being inspected. Inspect the current page again.')
 
-    def _record_observation(self,page,url,title,snapshot,references,visible,links,outline):
+    def _record_observation(self,page,url,title,snapshot,references,visible,links,outline,query,omitted,roles):
         self.observed_page=page;self.observed_url=url;self.observed_refs=references
+        self.observed_filtered = bool(query or omitted or self.tree_incomplete)
         self.observed_labels={' '.join(s.split()).casefold() for s in visible.splitlines()}
         self.observed_labels.update(' '.join(entry[2].split()).casefold() for entry in references.values())
         if visible:
@@ -444,7 +616,10 @@ class BrowserTools:
         errors=list(self.page_errors.get(page, ()))
         return json.dumps({
             'browser':self.active_browser,'mode':self.mode,'url':url,'title':title,
-            'page':snapshot,'target_hint':'Use a [ref=...] ID from this observation or a unique exact control name. Re-inspect after changes.',
+            'page':snapshot,'target_hint':'Use a [ref=...] ID or unique exact control name. Inspect with a name or role filter to find more.',
+            **({'filter':query} if query else {}), **({'omitted':omitted} if omitted else {}),
+            **({'tree_incomplete':True} if self.tree_incomplete else {}),
+            'roles':roles,
             'tabs':self._tabs(current_only=self.mode=='attach'),
             'search_engine':self.active_search,'search_attempts':self.search_attempts,
             'links':links,'errors':errors,**outline,
@@ -539,25 +714,15 @@ class BrowserTools:
         elif action=='back':self.page.go_back(wait_until='domcontentloaded',timeout=15000)
         elif action=='forward':self.page.go_forward(wait_until='domcontentloaded',timeout=15000)
         elif action=='scroll':
-            self._require_observation()
-            direction = str(target or value).strip().lower()
-            if direction not in ('up','down','top','bottom'):
-                raise ValueError('Use up, down, top or bottom for page scrolling.')
-            receipt = self.page.evaluate("""direction => {
-                const before = window.scrollY, distance = Math.round(innerHeight * .8);
-                const top = direction === 'top' ? 0 : direction === 'bottom' ? document.documentElement.scrollHeight
-                    : before + (direction === 'down' ? distance : -distance);
-                window.scrollTo({top,behavior:'instant'});
-                return {scrolled: before !== window.scrollY, offset: Math.round(window.scrollY),
-                    at_end: window.scrollY + innerHeight >= document.documentElement.scrollHeight - 1};
-            }""", direction)
+            receipt = self._scroll(target,value)
         elif action=='reload':self.page.reload(wait_until='domcontentloaded',timeout=15000)
         elif action=='screenshot':
             from playwright.sync_api import Error as PlaywrightError
             page = self.page
             url, epoch = page.url, self.page_generations.get(page, 0)
             title = page.title()
-            screenshot = page.screenshot()
+            screenshot = page.screenshot(mask=[frame.locator(_MASKED) for frame in page.frames],
+                                         mask_color='#243145', timeout=5000)
             try:
                 outline = _heading_outline(page.aria_snapshot(mode='ai', timeout=4000),
                                            set(self._read_visible_text(page).splitlines()))
@@ -580,6 +745,35 @@ class BrowserTools:
             return json.dumps({'artifact':str(path),'type':'image','url':url,'browser':self.active_browser,
                                'title':title,'unchanged_captures':self.unchanged_captures,**outline})
         if self.cancel.is_set():raise InterruptedError('Task stopped.')
+        before = self.observed_labels if action=='click' and not self.observed_filtered else None
+        try:
+            result = self._after_action((target or value) if action=='inspect' else '')
+        except InterruptedError:
+            raise
+        except Exception as exc:
+            if not receipt or not receipt.get('input_delivered') or not (
+                    isinstance(exc, (ValueError, RuntimeError, TimeoutError))
+                    or type(exc).__module__.startswith('playwright.')):
+                raise
+            self.observed_page = None
+            return json.dumps({**receipt, 'observation_error':'The page changed or closed after input.',
+                               'next':'Inspect the intended tab. Do not repeat the delivered input.'})
+        pending = self.pending_activations.get(self.page)
+        if action=='inspect' or (action in ('fill','select','set_checked') and receipt and
+                                 receipt.get('input_delivered') and receipt.get('observed')):
+            self.pending_activations.pop(self.page,None)
+        elif action=='click' and pending:
+            # Widening a filtered view can reveal unrelated labels even if the
+            # click had no effect. Compare only complete, unfiltered views.
+            if pending[0]=='control' and before is not None and not self.observed_filtered and before!=self.observed_labels:
+                self.pending_activations.pop(self.page,None)
+            else:
+                receipt['next']='Click delivered. Check the result before any further action. Do not repeat the click.'
+        if receipt is not None:
+            return json.dumps({**json.loads(result), **receipt})
+        return result
+
+    def _after_action(self, query):
         if self.page.is_closed():
             self.observed_page=None
             if self.mode=='attach':
@@ -591,10 +785,29 @@ class BrowserTools:
             self.observed_page=None
             raise ValueError('The browser navigated to a non-web page. List the tabs and select an HTTP or HTTPS page.')
         self.page.wait_for_load_state('domcontentloaded',timeout=8000)
-        result=self._observe()
-        if receipt is not None:
-            return json.dumps({**json.loads(result), **receipt})
-        return result
+        return self._observe(query)
+
+    def _scroll(self, target, value):
+        self._require_observation()
+        direction = str(value or target).strip().lower()
+        if direction not in ('up','down','top','bottom','left','right'):
+            raise ValueError('Use up, down, top, bottom, left or right for scrolling.')
+        element = self._target(target) if target and value else None
+        try:
+            self._require_observation()
+            self.observed_page = None
+            if element:
+                result = element.evaluate(_SCROLL, direction)
+            else:
+                result = self.page.evaluate('direction=>('+_SCROLL+')(document,direction)',direction)
+            if result is None:
+                raise ValueError('No scrollable area found on this target. Inspect and choose a scrolling region or the page.')
+            if not result['scrolled']:
+                result['next'] = 'No movement. Change direction or inspect another region instead of repeating this scroll.'
+            return result
+        finally:
+            if element:
+                element.dispose()
 
     def _upload_partner_package(self, page, element):
         from playwright.sync_api import Error as PlaywrightError
@@ -646,12 +859,12 @@ class BrowserTools:
             raise ValueError('The expected result was already visible. No click sent. Inspect or choose a distinct result.')
         report={'input_delivered':True,'observed':False,'expected':expected}
         try:
-            self._input('click',target,'')
+            self._input('click',target,'',expected)
         except _MultiplePopups as exc:
             report['next']=str(exc)+' Do not click again.'
             return json.dumps(report)
         try:
-            report.update(json.loads(self._wait_for(expected,5)))
+            report.update(json.loads(self._wait_for(expected,5,stable=True)))
         except InterruptedError:
             raise
         except Exception as exc:
@@ -663,7 +876,46 @@ class BrowserTools:
             report['next']='Click already sent. Inspect the tab or use wait_for. Do not click again.'
         return json.dumps(report)
 
-    def _wait_for(self, target, value):
+    def _visible_result(self, expected):
+        """Probe the live page, independently of the display/filter budget."""
+        frames = self.page.frames
+        if len(frames)>24:
+            return None
+        needle = re.compile(r'^\s*'+r'\s+'.join(map(re.escape, expected.split()))+r'\s*$', re.I)
+        for frame in frames:
+            if self.cancel.is_set():
+                raise InterruptedError('Task stopped.')
+            if frame.url not in ('about:blank', 'about:srcdoc') and not web_url(frame.url):
+                return None
+            if frame is not self.page.main_frame:
+                parent = frame.frame_element()
+                try:
+                    if not parent.is_visible():
+                        continue
+                finally:
+                    parent.dispose()
+            if frame.get_by_text(needle).evaluate_all("""nodes => nodes.some(el => {
+              if (el.closest('input,textarea,select,[contenteditable],[role=textbox],[role=searchbox],[hidden],[aria-hidden=true]'))
+                return false;
+              return el.getClientRects().length > 0 && getComputedStyle(el).visibility==='visible' &&
+                (!el.checkVisibility || el.checkVisibility({opacityProperty:true,visibilityProperty:true}));
+            })"""):
+                return True
+        return False
+
+    def _before_click(self, expected):
+        raw = self.page.aria_snapshot(mode='ai', timeout=4000)
+        if len(raw)>_MAX_SNAPSHOT:
+            raise ValueError('The page is too large to check the baseline. No click sent. Inspect the intended control.')
+        names = (node[2] for node in _tree_nodes(raw, set()))
+        present = (any(' '.join(name.split()).casefold() == expected.casefold() for name in names)
+                   or self._visible_result(expected))
+        if present is None:
+            raise ValueError('Could not inspect every frame before clicking. No click sent.')
+        if present:
+            raise ValueError('The expected result was already visible. No click sent. Choose a distinct result.')
+
+    def _wait_for(self, target, value, *, stable=False):
         expected = ' '.join(str(target).split())
         try:
             seconds = float(value or 5)
@@ -673,15 +925,25 @@ class BrowserTools:
             raise ValueError('Use exact visible text up to 250 characters and a timeout from 0 to 10 seconds.')
         page = self.page
         deadline = time.monotonic() + seconds
+        previous = None
         while True:
+            if self.cancel.is_set():
+                raise InterruptedError('Task stopped.')
             if page.is_closed():
                 raise ValueError('The selected page closed during the wait. List tabs before resuming.')
             result = json.loads(self._observe())
             # Check bounded rendered text and independently exposed accessible names.
-            matched = expected.casefold() in self.observed_labels
-            if matched or time.monotonic() >= deadline:
-                result.update(observed=matched, expected=expected)
+            matched = (expected.casefold() in self.observed_labels or
+                       self._visible_result(expected) is True)
+            self._require_observation()
+            generation = self.page_generations.get(page,0)
+            confirmed = matched and (not stable or previous == generation)
+            if confirmed or time.monotonic() >= deadline:
+                result.update(observed=confirmed, expected=expected)
+                if stable:
+                    result['stable'] = confirmed
                 return json.dumps(result)
+            previous = generation if matched else None
             page.wait_for_timeout(200)
 
     def _configure_page(self,page):
@@ -703,6 +965,7 @@ class BrowserTools:
         def closed():
             changed(None)
             self.page_generations.pop(page,None);self.page_errors.pop(page,None)
+            self.pending_activations.pop(page,None)
         page.on('close',lambda _page:closed())
 
     def _target(self, target):
@@ -712,11 +975,22 @@ class BrowserTools:
         record = self.observed_refs.get(target)
         if not record:
             matches=[entry for entry in self.observed_refs.values() if target and entry[2]==target]
-            if len(matches)>1:
-                raise ValueError(f'Observed name matches {len(matches)} visible controls. Use the intended control’s ref ID.')
+            count=self.observed_counts.get(target,0)
+            if count>1:
+                raise ValueError(f'Observed name matches {count} visible controls. Use the intended control’s ref ID.')
             if not matches:
-                raise ValueError('Use a ref ID or exact control name from the latest browser inspection.')
+                raise ValueError('Use a ref ID or exact control name from the latest browser inspection. Inspect with a name or role filter to find more.')
             record=matches[0]
+            # A second control may have appeared since inspection, including
+            # outside the small model-facing snapshot. Never guess by name.
+            raw = self.page.aria_snapshot(mode='ai', timeout=4000)
+            if self.tree_incomplete or len(raw)>_MAX_SNAPSHOT:
+                raise ValueError('The page is too large to check unique names. Inspect and use the intended ref ID.')
+            fresh = [node[0] for node in _tree_nodes(raw, {target}) if node[2]==target]
+            if len(fresh)>1:
+                raise ValueError('The observed name is now ambiguous. Inspect and use the intended ref ID.')
+            if fresh != [record[0]]:
+                raise ValueError('The observed browser control changed or was replaced. Inspect again before acting.')
         raw_ref, role, name, name_is_text = record
         # Playwright 1.63 exposes this selector engine. Newer versions expose
         # the same frame-scoped reference through the public get_by_ref API.
@@ -729,9 +1003,57 @@ class BrowserTools:
         locator=locator.filter(visible=True)
         if locator.count()!=1:
             raise ValueError('The observed browser control moved, changed or was replaced. Inspect again before acting.')
+        self.resolved_ref = raw_ref
         return locator.element_handle(timeout=2500)
 
-    def _input(self,action,target,value):
+    def _activation_key(self, action, target, value, element):
+        """Recognise a repeat even when a new snapshot supplied a new public ref."""
+        key = str(value or target).split('+')[-1] if action == 'press' else ''
+        if key == 'NumpadEnter':
+            key = 'Enter'
+        if key == ' ':
+            key = 'Space'
+        if action != 'click' and not (action == 'press' and key in ('Enter','Space')):
+            return None
+        if element:
+            form = element.evaluate(_FORM_SUBMIT, key)
+        else:
+            # Focus can remain inside an iframe or shadow root. A global Enter
+            # after a pending click is ambiguous even if focus moved since then.
+            if self.page in self.pending_activations:
+                return self.pending_activations[self.page]
+            form = None
+            for frame in self.page.frames:
+                form = frame.evaluate('key=>('+_FORM_SUBMIT+')(('+_ACTIVE+')(),key)', key)
+                if form is not None:
+                    break
+        if form is not None:
+            return ('form',self.page.url,form)
+        if element:
+            return ('control',self.page.url,self.resolved_ref)
+        return None
+
+    def _stable_readback(self, page, compare):
+        """Check twice on the same element. A form can revert after its input event."""
+        from playwright.sync_api import Error as PlaywrightError
+        previous = None
+        for attempt in range(4):
+            if self.cancel.is_set():
+                raise InterruptedError('Task stopped.')
+            if page.is_closed():
+                return None
+            try:
+                if attempt:
+                    page.wait_for_timeout(150)
+                observed = compare()
+            except PlaywrightError:
+                return None
+            if observed is None or (previous is True and observed is True):
+                return observed
+            previous = observed
+        return False if previous is False else None
+
+    def _input(self,action,target,value,expected=''):
         from playwright.sync_api import Error as PlaywrightError
         self._require_observation()
         page=self.page
@@ -744,9 +1066,23 @@ class BrowserTools:
                 return !!link && (link.getAttribute('target') ||
                     link.ownerDocument.querySelector('base[target]')?.target || '').toLowerCase() === '_blank';
             }""")
-            if element and action in ('fill', 'press') and element.evaluate(r"""el => el.matches('input[type=password]') ||
-                    /(?:^|\s)(?:current-password|new-password|one-time-code)(?:\s|$)/i.test(el.autocomplete || '')"""):
+            protected = False
+            if element and action in ('fill','press'):
+                protected = element.evaluate(_PROTECTED)
+            elif action=='press':
+                protected = any(frame.evaluate('()=>('+_PROTECTED+')(('+_ACTIVE+')())') for frame in page.frames)
+            if protected:
                 raise ValueError('The password field or verification-code field requires user input.')
+            if expected:
+                self._before_click(expected)
+            if action=='select':
+                unique = element.evaluate("""(el,label)=>el.matches('select') &&
+                    Array.from(el.options).filter(option=>option.label===label).length===1""",value)
+                if not unique:
+                    raise ValueError('Select needs a native list with one exact matching option label. Inspect its choices first.')
+            activation = self._activation_key(action, target, value, element)
+            if activation and self.pending_activations.get(page)==activation:
+                raise ValueError('A previous activation may still be pending. No second input sent. Use wait_for or inspect the result before continuing.')
             self._require_observation()
             if action != 'upload_package':
                 self.observed_page = None
@@ -769,6 +1105,10 @@ class BrowserTools:
             self.context.on('request', on_request)
             self.context.on('page', on_page)
             try:
+                if self.cancel.is_set():
+                    raise InterruptedError('Task stopped before browser input.')
+                if activation:
+                    self.pending_activations[page] = activation
                 if action=='press':
                     if element:
                         element.press(value, timeout=2500)
@@ -778,15 +1118,18 @@ class BrowserTools:
                 elif action=='select':element.select_option(label=value, timeout=2500)
                 elif action=='set_checked':
                     choice=str(value).strip().lower()
-                    if choice not in ('on','off') or not element.evaluate("el => el.matches('input[type=checkbox]')"):
-                        raise ValueError('Use on or off with a native checkbox.')
+                    before=element.evaluate(_CHECK_STATE)
+                    if choice not in ('on','off') or before is None:
+                        raise ValueError('Use on or off with a checkbox or switch in a known state.')
                     if not element.is_enabled() or not element.is_visible():
                         raise ValueError('The checkbox is disabled or hidden. Inspect the page again.')
                     desired=choice=='on'
-                    before=element.is_checked()
                     if before!=desired:
                         try:
-                            element.set_checked(desired,timeout=2500)
+                            if element.evaluate("el=>el.matches('input[type=checkbox]')"):
+                                element.set_checked(desired,timeout=2500)
+                            else:
+                                element.click(timeout=2500)
                         except PlaywrightError as exc:
                             # Some forms undo a change in their event handler.
                             # Observe the result below without clicking a second time.
@@ -808,26 +1151,30 @@ class BrowserTools:
                 if action in ('fill','select'):
                     # Verify the original control, not a replacement with a
                     # similar name. Only return a comparison, never its value.
-                    verified=None
-                    if not page.is_closed() and not self.cancel.is_set():
-                        try:
-                            verified=element.evaluate("""(el, args) => {
-                                if (!el.isConnected || el.type === 'password') return null;
-                                if (args.select) return el.selectedOptions?.length === 1 &&
-                                    el.selectedOptions[0].label === args.value;
-                                const actual = el.isContentEditable ? el.innerText : el.value;
-                                return typeof actual === 'string' ? actual.replace(/\\r\\n/g, '\\n') === args.value : null;
-                            }""", {'select':action=='select','value':str(value).replace('\r\n','\n')})
-                        except PlaywrightError:
-                            pass
+                    def matches_value():
+                        return element.evaluate("""(el, args) => {
+                            if (!el.isConnected || el.type === 'password') return null;
+                            if (args.select) return el.selectedOptions?.length === 1 &&
+                                el.selectedOptions[0].label === args.value;
+                            const actual = el.isContentEditable ? el.innerText : el.value;
+                            return typeof actual === 'string' ? actual.replace(/\\r\\n/g, '\\n') === args.value : null;
+                        }""", {'select':action=='select','value':str(value).replace('\r\n','\n')})
+                    verified=self._stable_readback(page,matches_value)
                     receipt={'input_delivered':True,'observed':verified is True,
                              'text_verified' if action=='fill' else 'selection_verified':verified}
                     if verified is not True:
                         receipt['next']='Inspect the field before continuing. The requested value was not confirmed.'
                 if action=='set_checked':
-                    state=None if page.is_closed() else element.evaluate(
-                        "el => el.isConnected && !el.indeterminate ? el.checked : null")
-                    receipt={'observed':state is desired,'requested':choice,'changed':before!=desired and state is desired}
+                    def matches_state():
+                        state=element.evaluate(_CHECK_STATE)
+                        return None if state is None else state is desired
+                    verified=self._stable_readback(page,matches_state)
+                    receipt={'input_delivered':before!=desired,'observed':verified is True,
+                             'requested':choice,'changed':before!=desired and verified is True}
+                    if verified is not True:
+                        receipt['next']='State not confirmed. Inspect the control before continuing.'
+                if action in ('click','press'):
+                    receipt={'input_delivered':True}
                 # First responses can arrive in different orders. Wait for outstanding
                 # new pages, then select exclusively from this tab's own popup events.
                 deadline = time.monotonic() + 8
@@ -905,6 +1252,7 @@ class BrowserTools:
             except Exception:pass
         self.runtime=None;self.browser=None;self.page=None;self.context=None;self.observed_page=None
         self.observed_refs.clear();self.page_generations.clear();self.page_errors.clear()
+        self.pending_activations.clear()
         self.tab_ids.clear()
         if self.package_staging is not None:
             self.package_staging.cleanup()

@@ -18,6 +18,9 @@ _CALL_TIMEOUT = 20
 INPUT_ACTIONS = frozenset({'click', 'click_point', 'click_and_wait', 'fill', 'select',
                            'set_checked', 'focus', 'activate', 'key', 'scroll'})
 _ITEM_ROLES = frozenset({'RadioButton', 'ListItem', 'TabItem', 'TreeItem'})
+_EDITABLE = frozenset({'Edit', 'Document', 'ComboBox'})
+_SCROLL_ROLES = frozenset({'List', 'Tree', 'Pane', 'Group', 'Document', 'Edit', 'Table', 'DataGrid', 'Window'})
+_SCROLL_AXES = (('vertical', 'Vertically', 'Vertical'), ('horizontal', 'Horizontally', 'Horizontal'))
 
 
 def preview_size(width, height):
@@ -56,9 +59,9 @@ def compact_observation(raw, limit):
     if field == 'controls':
         # Prioritize active and interactive controls over layout containers.
         roles = {'Button','Edit','CheckBox','ComboBox','RadioButton','TabItem','MenuItem','Hyperlink'}
-        rows.sort(key=lambda row: (not row.get('focused'), not row.get('enabled'),
-                                   row.get('type') not in roles, not row.get('name')))
-        view['instruction'] = 'Use listed IDs. Inspect with a name or type filter for more controls.'
+        rows.sort(key=lambda row: (not row.get('focused'), not row.get('appeared'), not row.get('enabled'),
+                                   not row.get('scroll_percent'), row.get('type') not in roles, not row.get('name')))
+        view['instruction'] = 'Use listed IDs. Filter inspect by name, type or @scroll.'
     else:
         view['instruction'] = 'Use find_window with a title fragment for more windows.'
     if 'title' in view:
@@ -69,8 +72,9 @@ def compact_observation(raw, limit):
         return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
     space = limit - len(encode(report))
     if space < 0:
-        summary = {k:report[k] for k in ('input_delivered','observed','text_verified') if k in report}
-        summary['next'] = 'Result too long. Inspect with a specific filter before any more input.'
+        summary = {k:report[k] for k in ('input_delivered','observed','text_verified','selection_verified',
+                                         'focus_verified','scrolled','at_edge','steps_sent') if k in report}
+        summary['next'] = 'Inspect with a specific filter. Do not repeat a delivered input.'
         return encode(summary)
     for row in rows:
         width = len(encode(row)) + 1
@@ -90,6 +94,35 @@ def _bounds(rect):
     return rect.left, rect.top, rect.right, rect.bottom
 
 
+def _label(control):
+    # UIAWrapper.window_text() can return the entire editable document. Prefer
+    # the accessible label, even if the provider exposes an empty one.
+    info = control.element_info
+    name = getattr(info, 'name', None)
+    if isinstance(name, str):
+        return name
+    if name is None and info.control_type in _EDITABLE:
+        return ''
+    return control.window_text()
+
+
+def _scroll_info(control):
+    """UIA uses -1 for an axis with no available scroll percentage."""
+    try:
+        pattern = control.iface_scroll
+    except Exception:
+        return {}
+    result = {}
+    for key, enabled, axis in _SCROLL_AXES:
+        try:
+            if getattr(pattern, 'Current' + enabled + 'Scrollable') in (1, -1):
+                percent = getattr(pattern, 'Current' + axis + 'ScrollPercent')
+                result[key] = percent if type(percent) in (int, float) and 0 <= percent <= 100 else None
+        except Exception:
+            continue
+    return result
+
+
 @dataclass
 class ObservedControl:
     wrapper: object
@@ -97,6 +130,7 @@ class ObservedControl:
     role: str
     runtime_id: tuple | None
     bounds: tuple
+    automation_id: str = ''
 
 
 class ComputerTools:
@@ -106,10 +140,28 @@ class ComputerTools:
         self.scan_truncated=False
         self.window_bounds=None;self.pixel_observed=0;self.pixel_bounds=None;self.pixel_size=None
         self.window_handle=None;self.window_identity=None
+        self.window_title=None
+        self.pixel_image=None
+        self.filtered=False
+        self.pending_activation=None
         self.native=desktop is None
         self.window_processes={}
         self.window_titles={}
         self.last_input_method=None
+
+    def _title(self):
+        if self.native:
+            import win32gui
+            return win32gui.GetWindowText(self.window_handle)
+        return self.window.window_text()
+
+    def _forget_snapshot(self):
+        self.controls = {}
+        self.observed = 0
+        self.pixel_observed = 0
+        self.pixel_image = self.pixel_bounds = self.pixel_size = None
+        self.window_title = self.window_bounds = None
+        self.pending_activation = None
 
     def _validate_window(self):
         if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
@@ -120,6 +172,8 @@ class ComputerTools:
             raise ValueError('The observed window is owned by a different process. List windows and inspect again.')
         if self.window_identity is not None and _runtime_id(self.window.element_info) != self.window_identity:
             raise ValueError('The observed window was replaced. List windows and inspect again.')
+        if self.window_title is not None and self._title() != self.window_title:
+            raise ValueError('The window title changed since inspection. Inspect the intended window again.')
         rect=self.window.rectangle()
         if (rect.left,rect.top,rect.right,rect.bottom)!=self.window_bounds:
             raise ValueError('The window moved or resized after inspection. Inspect again before acting.')
@@ -165,10 +219,13 @@ class ComputerTools:
         return windows
 
     def _activate(self):
-        self.window.set_focus()
         if self.native:
             import pywintypes
             import win32gui
+            if win32gui.GetForegroundWindow()==self.window_handle:
+                return
+        self.window.set_focus()
+        if self.native:
             if win32gui.GetForegroundWindow()!=self.window_handle:
                 try:win32gui.SetForegroundWindow(self.window_handle)
                 except pywintypes.error:pass
@@ -187,7 +244,7 @@ class ComputerTools:
             if not point_window or win32gui.GetAncestor(point_window, win32con.GA_ROOT)!=self.window_handle:
                 raise ValueError('Another window covers the observed point. Activate and inspect the target again.')
 
-    def _control_for_target(self, target):
+    def _control_for_target(self, target, *, recheck_name=False):
         target=str(target).strip()
         if target in self.controls:
             return self.controls[target]
@@ -198,7 +255,18 @@ class ComputerTools:
             raise ValueError('This control name is ambiguous. Use the intended control id from the latest inspect result.')
         if not matches:
             raise ValueError('Use a control id or unique exact name from the latest inspect result.')
-        return matches[0]
+        observed = matches[0]
+        if recheck_name:
+            # A second control with the same label may appear after inspection.
+            # Recheck the entire window, including controls outside the filter.
+            current = list(self._visible_matches(target))
+            if len(current)>1:
+                raise ValueError('This control name became ambiguous. Inspect again and use a control id.')
+            same = current and (observed.runtime_id == _runtime_id(current[0].element_info)
+                                if observed.runtime_id else current[0].element_info == observed.wrapper.element_info)
+            if not same:
+                raise ValueError('The named control changed identity. Inspect again and use a control id.')
+        return observed
 
     def _validate_control(self, observed):
         control=observed.wrapper
@@ -208,8 +276,13 @@ class ComputerTools:
         if info.element.CurrentIsPassword:
             raise ValueError('The observed control is now a password field. Inspect again before acting.')
         if (observed.runtime_id is not None and _runtime_id(info)!=observed.runtime_id
-                or observed.name!=control.window_text()[:300] or observed.role!=info.control_type):
+                or observed.name!=_label(control) or observed.role!=info.control_type
+                or observed.automation_id and observed.automation_id!=info.automation_id):
             raise ValueError('The observed control changed identity, name or role. Inspect again before acting.')
+        if _bounds(control.rectangle()) != observed.bounds:
+            raise ValueError('The control moved or resized after inspection. Inspect again before acting.')
+        if self.native and control.top_level_parent().handle != self.window_handle:
+            raise ValueError('The control left the inspected window. Inspect the intended window again.')
         return control
 
     def _control_at_point(self, control, x, y):
@@ -220,8 +293,8 @@ class ComputerTools:
             candidate=candidate.parent
         raise ValueError('The observed control is covered at its click point. Inspect again or choose a visible control.')
 
-    def _check_before_click(self, expected):
-        """A filtered or stale snapshot cannot establish that a result is new."""
+    def _visible_matches(self, expected):
+        """A filtered or stale snapshot cannot establish uniqueness or a new result."""
         self._validate_window()
         items = self.window.iter_descendants() if self.native else self.window.descendants()
         deadline = time.monotonic() + 3
@@ -229,15 +302,15 @@ class ComputerTools:
             if self.cancel.is_set():
                 raise InterruptedError('Computer control stopped.')
             if index >= _MAX_SCANNED_CONTROLS or time.monotonic() >= deadline:
-                raise ValueError('Could not inspect the whole window before clicking. No click sent.')
+                raise ValueError('Could not inspect the whole window. No input sent. Inspect again and use a control id.')
             try:
                 if control.element_info.element.CurrentIsPassword or not control.is_visible():
                     continue
-                present = control.window_text().casefold() == expected.casefold()
+                present = _label(control).casefold() == expected.casefold()
             except Exception as exc:
-                raise ValueError('Controls changed during the result check. No click sent. Inspect again.') from exc
+                raise ValueError('Controls changed during the label check. No input sent. Inspect again.') from exc
             if present:
-                raise ValueError('The expected result was already visible. No click sent. Choose a distinct result.')
+                yield control
 
     def _verify_choice(self, observed, action, value):
         """Read the selected state on the same control without returning its contents."""
@@ -255,6 +328,19 @@ class ComputerTools:
                 return None
             return any(item.name == value for item in selected)
         return bool(state) if state in (0, 1) else None
+
+    def _stable_readback(self, check):
+        """Confirm an input on the same control twice without repeating the input."""
+        previous = None
+        for attempt in range(3):
+            if self.cancel.is_set() or (attempt and self.cancel.wait(.15)):
+                raise InterruptedError('Computer control stopped.')
+            self._validate_window()
+            state = check()
+            if state is None or (previous is True and state is True):
+                return state
+            previous = state
+        return False if previous is False else None
 
     def _click_control(self, observed):
         self._activate()
@@ -276,7 +362,7 @@ class ComputerTools:
     def _set_checked(self, observed, value):
         from pywinauto.uia_defines import NoPatternInterfaceError
 
-        if value not in ('on', 'off'):
+        if value not in ('on', 'off') or observed.role != 'CheckBox':
             raise ValueError('Use on or off for a checkbox.')
         control = observed.wrapper
         try:
@@ -286,23 +372,201 @@ class ComputerTools:
         if type(state) is not int or state not in (0, 1):
             raise ValueError('The control has an indeterminate or unavailable checkbox state.')
         expected = int(value == 'on')
-        changed = state != expected
-        if changed:
+        delivered = state != expected
+        if delivered:
+            self._validate_window()
+            self._validate_control(observed)
             if self.cancel.is_set():
                 raise InterruptedError('Computer control stopped.')
             control.toggle()
             self.last_input_method='uia_toggle'
-            self._validate_control(observed)
-            state = control.get_toggle_state()
-        return json.dumps({'requested': value, 'changed': changed, 'observed': state == expected,
+            state = None
+            try:
+                confirmed = self._stable_readback(
+                    lambda: self._validate_control(observed).get_toggle_state() == expected)
+                state = expected if confirmed else None
+            except InterruptedError:
+                raise
+            except Exception:
+                pass  # The toggle was sent. A disappearing item is not proof of success.
+        return json.dumps({'requested': value, 'input_delivered': delivered,
+                           'changed': delivered and state == expected, 'observed': state == expected,
                            'instruction': 'Inspect the window again before another input.'})
+
+    def _scroll(self, observed, value):
+        try:
+            direction, amount, count_text = (part.strip().lower() for part in value.split(','))
+            count = int(count_text)
+        except (AttributeError, TypeError, ValueError):
+            raise ValueError('Scroll value must be direction,amount,count, e.g. down,line,3.') from None
+        if direction not in ('up', 'down', 'left', 'right') or amount not in ('line', 'page') or not 1 <= count <= 5:
+            raise ValueError('Scroll requires up/down/left/right, line/page and count 1 to 5.')
+        recipient = observed.wrapper if observed else self.window
+        axis = 'vertical' if direction in ('up', 'down') else 'horizontal'
+        forward = direction in ('right', 'down')
+        position = _scroll_info(recipient)
+        if (self.native or position) and axis not in position:
+            raise ValueError('This target has no '+axis+' scroll pattern. Inspect with value @scroll and use a listed id.')
+        start = current = position.get(axis)
+        edge = 100 if forward else 0
+        sent = 0
+        issue = None
+        for _ in range(count):
+            if current == edge:
+                break
+            try:
+                self._validate_window()
+                if observed:
+                    self._validate_control(observed)
+                if self.cancel.is_set():
+                    raise InterruptedError('Computer control stopped.')
+                # The UI Automation pattern operates on this control only. Never
+                # redirect a rejected scroll to a parent pane or global wheel.
+                recipient.scroll(direction, amount, count=1, retry_interval=0)
+                sent += 1
+                self.last_input_method = 'uia_scroll'
+                if current is None:
+                    if self.native:
+                        break
+                    continue
+                previous = current
+                for retry in range(4):
+                    if retry and self.cancel.wait(.05):
+                        raise InterruptedError('Computer control stopped.')
+                    self._validate_window()
+                    if observed:
+                        self._validate_control(observed)
+                    current = _scroll_info(recipient).get(axis)
+                    if current != previous:
+                        break
+                if current is None or current == previous or (current > previous) != forward:
+                    issue = 'Requested movement was not confirmed. Inspect before another scroll.'
+                    break
+            except InterruptedError:
+                raise
+            except Exception:
+                if not sent or start is None:
+                    raise
+                current = None
+                issue = 'The target changed after a scroll step. Inspect the intended pane before continuing.'
+                break
+        moved = current != start if current is not None and start is not None else None
+        receipt = {'input_delivered': bool(sent), 'direction': direction, 'steps_sent': sent,
+                   'scrolled': moved, 'before_percent': start, 'after_percent': current,
+                   'at_edge': current == edge if current is not None else None,
+                   'observed': moved is True and issue is None}
+        if current == edge:
+            receipt['next'] = 'Reached the requested edge. Do not repeat this scroll.'
+        elif issue or moved is None:
+            receipt['next'] = issue or 'The provider did not report a position. Check window_after before continuing.'
+        return json.dumps(receipt)
+
+    def _select(self, observed, value):
+        control = observed.wrapper
+        if observed.role in _ITEM_ROLES:
+            if value and value != observed.name:
+                raise ValueError('For an item or radio button, select its exact id and omit the value.')
+            item = control
+        elif not self.native:
+            control.select(value)
+            self.last_input_method = 'uia_selection'
+            return
+        else:
+            # pywinauto ComboBox.select() can retry with physical clicks. Resolve
+            # exactly one descendant and use only its SelectionItem pattern.
+            if observed.role not in ('ComboBox', 'List', 'Tree', 'Tab') or not value:
+                raise ValueError('Use a list or combo with an exact option label, or select an observed item id.')
+            matches = []
+            for index, child in enumerate(islice(control.iter_descendants(), _MAX_SCANNED_CONTROLS + 1)):
+                if self.cancel.is_set():
+                    raise InterruptedError('Computer control stopped.')
+                if index >= _MAX_SCANNED_CONTROLS:
+                    raise ValueError('Too many options to establish a unique match. Inspect and use the item id.')
+                info = child.element_info
+                if info.control_type in _ITEM_ROLES and not info.element.CurrentIsPassword and _label(child) == value:
+                    matches.append(child)
+            if len(matches) != 1:
+                raise ValueError('No unique option was available. Inspect the expanded list and use the intended item id.')
+            item = matches[0]
+            self._validate_window()
+            self._validate_control(observed)
+            if (item.top_level_parent().handle != self.window_handle or not item.is_enabled()
+                    or item.element_info.element.CurrentIsPassword or _label(item) != value):
+                raise ValueError('The option changed or is unavailable. Inspect the list again.')
+        if self.cancel.is_set():
+            raise InterruptedError('Computer control stopped.')
+        if self.native:
+            item.iface_selection_item.Select()
+        else:
+            item.select()
+        self.last_input_method = 'uia_selection'
+
+    def _check_point_target(self, x, y, previous):
+        """Compare the intended area, even if the top-level window never moved."""
+        if self.native:
+            left, top = self.window_bounds[:2]
+            self._assert_point_visible(left+x, top+y)
+            info = self.desktop.from_point(left+x, top+y).element_info
+            for _ in range(32):
+                if info is None or info.element.CurrentIsPassword or not info.enabled:
+                    raise ValueError('The point is unavailable, disabled or protected. Use a visible control instead.')
+                if info.handle == self.window_handle:
+                    break
+                info = info.parent
+            else:
+                raise ValueError('Cannot confirm the point belongs to the inspected window. Inspect it again.')
+        if previous is None:
+            raise ValueError('Take a fresh screenshot before clicking.')
+        # Recheck only this small area; animations elsewhere must not cause
+        # repeated captures. No second screenshot is saved or sent to the model.
+        w, h = previous.size
+        region = (max(x-18, 0), max(y-18, 0), min(x+19, w), min(y+19, h))
+        current = self.window.capture_as_image()
+        if (current is None or current.size != previous.size or
+                current.crop(region).tobytes() != previous.crop(region).tobytes()):
+            raise ValueError('The content at this point changed. No click sent. Inspect and take a fresh screenshot.')
+
+    def _check_keyboard_focus(self):
+        """Do not let a newly focused control consume a key meant for another field."""
+        from pywinauto.uia_defines import IUIA
+        import win32gui
+        if win32gui.GetForegroundWindow() != self.window_handle:
+            raise ValueError('The window lost focus. Inspect again before sending keys.')
+        focused = IUIA().iuia.GetFocusedElement()
+        if not focused or focused.CurrentIsPassword:
+            raise ValueError('No confirmed, non-password control has focus. Inspect and focus a control first.')
+        if self.focused_identity is not None and tuple(focused.GetRuntimeId()) != self.focused_identity:
+            raise ValueError('Keyboard focus moved after inspection. No key sent. Inspect the window again.')
+
+    def _wait_for(self, target, value, *, stable=False):
+        expected = str(value).strip()
+        if not self.window or not expected:
+            raise ValueError('Inspect the target window first and provide the expected control text.')
+        handle = str(self.window_handle)
+        if target and str(target).strip() not in (handle, self.window_titles.get(handle)):
+            raise ValueError('Use the currently inspected window for a result check.')
+        deadline = time.monotonic() + 6
+        previous = None
+        while True:
+            snapshot = json.loads(self.execute('inspect', handle, expected))
+            matches = [row for row in snapshot['controls']
+                       if self.controls[row['id']].name.casefold() == expected.casefold()]
+            if matches and (not stable or previous == (handle, self.window_identity)):
+                return json.dumps({'observed':True,'handle':handle,'expected':expected,'controls':matches,
+                                   **({'stable':True} if stable else {})})
+            if time.monotonic() >= deadline:
+                return json.dumps({'observed':False,'handle':handle,'expected':expected,
+                                   'scan_truncated':snapshot['scan_truncated']})
+            previous = (handle, self.window_identity) if matches else None
+            if self.cancel.wait(.2):
+                raise InterruptedError('Computer control stopped.')
 
     def execute(self, action, target='', value=''):
         if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
         self.connect()
         if action=='windows':
-            self.window=None;self.controls={};self.observed=0
-            self.window_bounds=None;self.pixel_observed=0;self.pixel_bounds=None
+            self.window=None
+            self._forget_snapshot()
             self.handles.clear()
             self.window_titles.clear()
             windows=self._windows()
@@ -326,6 +590,7 @@ class ComputerTools:
                 raise ValueError('The window changed during the search. Find it again.')
             return json.dumps({'observed':True,**result})
         if action=='inspect':
+            self._forget_snapshot()
             selector=str(target).strip()
             title_match=False
             if not selector and self.window is not None:
@@ -337,22 +602,26 @@ class ComputerTools:
                 if not ids:
                     raise ValueError('List windows first, then inspect a returned handle or exact title.')
                 selector=ids[0];title_match=True
-            self.observed=0;self.controls={}
-            self.window_bounds=None;self.pixel_observed=0;self.pixel_bounds=None
             handle=int(selector)
             if self.native and self._process(handle)!=self.window_processes.get(handle):
                 raise ValueError('The listed window changed ownership. List windows again.')
             self.window=self.desktop.window(handle=handle).wrapper_object()
-            if not self.window.is_visible() or not self.window.is_enabled():
+            if self.window.handle != handle or not self.window.is_visible() or not self.window.is_enabled():
                 self.window=None
-                raise ValueError('The listed window is now hidden or disabled. List windows again.')
-            if title_match and self.window.window_text()[:200]!=self.window_titles[selector]:
+                raise ValueError('The listed window is now hidden, disabled or replaced. List windows again.')
+            self.window_handle=handle
+            self.window_title=self._title()
+            if title_match and self.window_title[:200]!=self.window_titles[selector]:
                 self.window=None
                 raise ValueError('The listed window title changed. List windows again.')
-            self.window_handle=self.window.handle
             self.window_identity=_runtime_id(self.window.element_info)
+            self.window_bounds=_bounds(self.window.rectangle())
+            self.focused_identity=None
             entries=[];snapshot=uuid.uuid4().hex[:12]
+            controls={}
             query=str(value).strip().casefold()
+            self.filtered=bool(query)
+            window_scroll=_scroll_info(self.window)
             items=self.window.iter_descendants() if self.native else self.window.descendants()
             deadline=time.monotonic()+8
             truncated=False
@@ -364,17 +633,24 @@ class ComputerTools:
                 try:
                     info=control.element_info
                     if info.element.CurrentIsPassword:continue
-                    name=control.window_text()[:300]
-                    if query and query not in name.casefold() and query not in info.control_type.casefold():continue
+                    role=info.control_type
+                    name=_label(control)
+                    if query and query!='@scroll' and query not in name.casefold() and query not in role.casefold():continue
                     if not control.is_visible():continue
+                    scroll=_scroll_info(control) if role in _SCROLL_ROLES or query=='@scroll' else {}
+                    if query=='@scroll' and not scroll:continue
                     key=f'{snapshot}:{len(entries)}'
                     bounds=_bounds(control.rectangle())
-                    observed=ObservedControl(control,name,info.control_type,_runtime_id(info),bounds)
-                    entry = {'id': key, 'name': name, 'type': observed.role,
+                    aid=getattr(info,'automation_id',None)
+                    observed=ObservedControl(control,name,role,_runtime_id(info),bounds,aid if isinstance(aid,str) else '')
+                    entry = {'id': key, 'name': name[:300], 'type': observed.role,
                              'enabled': bool(control.is_enabled()), 'bounds': list(bounds)}
+                    if scroll:
+                        entry['scroll_percent']=scroll
                     try:
                         if info.element.CurrentHasKeyboardFocus == 1:
                             entry['focused'] = True
+                            self.focused_identity = observed.runtime_id
                     except Exception:
                         pass
                     if observed.role == 'CheckBox':
@@ -384,37 +660,29 @@ class ComputerTools:
                                 entry['checked'] = ('off', 'on', 'mixed')[state]
                         except Exception:
                             pass  # A visible checkbox can lack the Toggle pattern.
+                    if observed.role in _ITEM_ROLES:
+                        try:
+                            state=control.is_selected()
+                            if state in (0,1):
+                                entry['selected']=bool(state)
+                        except Exception:
+                            pass
                     entries.append(entry)
-                    self.controls[key] = observed
+                    controls[key] = observed
                 except Exception:
                     truncated=True
                     continue
+            self._validate_window()
+            self.controls=controls
             self.scan_truncated=truncated
             self.observed=time.monotonic()
-            window_rect=self.window.rectangle()
-            self.window_bounds=(window_rect.left,window_rect.top,window_rect.right,window_rect.bottom)
             targeting = ('Scan incomplete. Use a control id or inspect with a narrower filter.' if truncated else
                          'Use a control id or unique exact name from this snapshot.')
-            return json.dumps({'title':self.window.window_text(),'handle':str(self.window_handle),'window_bounds':list(self.window_bounds),'controls':entries,'scan_truncated':truncated,
+            return json.dumps({'title':self.window_title[:300],'handle':str(self.window_handle),'window_bounds':list(self.window_bounds),'controls':entries,'scan_truncated':truncated,
+                               **({'scroll_percent':window_scroll} if window_scroll else {}),
                                'instruction':targeting+' Input spends it. Inspect again with no target to refresh this window. Point clicks require a fresh screenshot.'})
         if action == 'wait_for':
-            expected = str(value).strip()
-            if not self.window or not expected:
-                raise ValueError('Inspect the target window first and provide the expected control text.')
-            handle = str(self.window_handle)
-            if target and str(target).strip() not in (handle, self.window_titles.get(handle)):
-                raise ValueError('Use the currently inspected window for a result check.')
-            deadline = time.monotonic() + 6
-            while True:
-                snapshot = json.loads(self.execute('inspect', handle, expected))
-                matches = [item for item in snapshot['controls'] if item['name'].casefold() == expected.casefold()]
-                if matches:
-                    return json.dumps({'observed':True, 'handle':handle, 'expected':expected, 'controls':matches})
-                if time.monotonic() >= deadline:
-                    return json.dumps({'observed':False, 'handle':handle, 'expected':expected,
-                                       'scan_truncated':snapshot['scan_truncated']})
-                if self.cancel.wait(.2):
-                    raise InterruptedError('Computer control stopped.')
+            return self._wait_for(target, value)
         if action=='wait':
             seconds=float(value or '1')
             if not 0 <= seconds <= 10:raise ValueError('Computer wait must be between 0 and 10 seconds.')
@@ -424,17 +692,22 @@ class ComputerTools:
             raise ValueError('Inspect the target window first; observations expire after 90 seconds or one input.')
         rect=self._validate_window()
         if action=='verify_text':
-            observed=self._control_for_target(target)
+            observed=self._control_for_target(target, recheck_name=True)
             control=self._validate_control(observed)
             if observed.role not in ('Edit','Document','Text') or not isinstance(value,str) or len(value)>4000:
                 raise ValueError('Verify up to 4000 characters on a text, edit or document control.')
-            try:
-                actual=control.iface_text.DocumentRange.GetText(4001)
-            except Exception:
+            if observed.role == 'Text':
+                actual = _label(control)
+            else:
+                # A CRLF pair consumes two code points. Avoid verifying a
+                # truncated prefix as if it were the entire control.
                 try:
-                    actual=control.get_value()
-                except Exception as exc:
-                    raise ValueError('This control does not expose a readable text value.') from exc
+                    actual=control.iface_text.DocumentRange.GetText(8001)
+                except Exception:
+                    try:
+                        actual=control.get_value()
+                    except Exception as exc:
+                        raise ValueError('This control does not expose a readable text value.') from exc
             self._validate_window()
             self._validate_control(observed)
             if not isinstance(actual,str):
@@ -443,7 +716,7 @@ class ComputerTools:
             return json.dumps({'observed':actual.replace('\r\n','\n')==value.replace('\r\n','\n')})
         if action=='screenshot':
             # A failed recapture must never leave an older image actionable.
-            self.pixel_observed=0;self.pixel_bounds=None;self.pixel_size=None
+            self.pixel_observed=0;self.pixel_bounds=None;self.pixel_size=None;self.pixel_image=None
             if self.native:self._activate()
             rect=self._validate_window()
             bounds=(rect.left,rect.top,rect.right,rect.bottom)
@@ -460,18 +733,24 @@ class ComputerTools:
             size=preview_size(*image.size)
             image.save(path)
             self.pixel_observed=time.monotonic();self.pixel_bounds=bounds;self.pixel_size=size
+            self.pixel_image=image
             return json.dumps({'artifact':str(path),'type':'image','window_bounds':list(bounds),
-                               'coordinate_system':'window-relative x,y','title':self.window.window_text()[:200],
+                               'coordinate_system':'window-relative x,y','title':self.window_title[:200],
                                'preview_size':size,'original_size':image.size,
                                'note':'Use zero-based x,y in the attached preview. PC Pilot scales to the original automatically. Coordinates expire in 30 seconds or on a window move.'})
         if action not in ('click','fill','select','set_checked','focus','activate','key','scroll','click_point'):raise ValueError('Unknown computer action.')
         targets_control=action in ('click','fill','select','set_checked','focus') or (action=='scroll' and target)
-        observed=self._control_for_target(target) if targets_control else None
+        observed=self._control_for_target(target, recheck_name=True) if targets_control else None
         control=self._validate_control(observed) if observed else None
         self.observed=0
+        previous_image=self.pixel_image
+        self.pixel_image=None
         self.last_input_method=None
+        self._validate_window()
         if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
         if action=='click':
+            if self.pending_activation == (observed.role, observed.name, observed.bounds):
+                raise ValueError('The last click is unconfirmed. No second input sent. Use wait_for or inspect the intended window first.')
             # Invoke the observed accessibility control directly when supported.
             # This avoids DPI/occlusion problems with physical coordinates.
             from pywinauto.uia_defines import NoPatternInterfaceError
@@ -485,15 +764,24 @@ class ComputerTools:
             else:
                 self._click_control(observed)
         elif action=='fill':
-            control.set_edit_text(value)
+            if self.native:
+                if observed.role not in ('Edit', 'Document') or not isinstance(value, str):
+                    raise ValueError('Fill requires an editable text or document control.')
+                try:
+                    pattern = control.iface_value
+                except Exception as exc:
+                    raise ValueError('The field has no accessible text setter. Inspect a different field.') from exc
+                if pattern.CurrentIsReadOnly:
+                    raise ValueError('The observed field is read-only.')
+                self._validate_control(observed)
+                self._validate_window()
+                # The wrapper can log submitted text. Call ValuePattern directly.
+                pattern.SetValue(value)
+            else:
+                control.set_edit_text(value)
             self.last_input_method='uia_value'
         elif action=='select':
-            if observed.role in _ITEM_ROLES:
-                if value and value!=observed.name:
-                    raise ValueError('For an item or radio button, select its exact id and omit the value.')
-                control.select()
-            else:
-                control.select(value)
+            self._select(observed, value)
         elif action=='set_checked':return self._set_checked(observed, value)
         elif action=='focus':
             control.set_focus()
@@ -507,30 +795,17 @@ class ComputerTools:
                   'alt+left':'%{LEFT}','ctrl+home':'^{HOME}','ctrl+end':'^{END}',
                   'ctrl+s':'^s','ctrl+a':'^a','ctrl+z':'^z','f5':'{F5}'}
             if value.lower() not in keys:raise ValueError('Supported keys: '+', '.join(keys))
+            if value.lower()=='enter' and self.pending_activation:
+                raise ValueError('The last click is unconfirmed. No second input sent. Check the result before pressing Enter.')
             if self.native:
                 self._activate()
                 self._validate_window()
-            self.window.type_keys(keys[value.lower()],set_foreground=True)
+                self._check_keyboard_focus()
+                if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
+            self.window.type_keys(keys[value.lower()],set_foreground=not self.native)
             self.last_input_method='keyboard'
         elif action=='scroll':
-            # Use the observed UI Automation scroll pattern, never global mouse wheel input.
-            try:
-                direction,amount,count_text=(part.strip().lower() for part in value.split(','))
-                count=int(count_text)
-            except (AttributeError,TypeError,ValueError):
-                raise ValueError('Scroll value must be direction,amount,count; e.g. down,line,3.') from None
-            if direction not in ('up','down','left','right') or amount not in ('line','page') or not 1<=count<=5:
-                raise ValueError('Scroll requires up/down/left/right, line/page and count 1 to 5.')
-            recipient=control if control is not None else self.window
-            for _ in range(count):
-                self._validate_window()
-                if observed:
-                    self._validate_control(observed)
-                elif not recipient.is_visible() or not recipient.is_enabled():
-                    raise ValueError('The observed scroll target is now hidden or disabled. Inspect again.')
-                if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
-                recipient.scroll(direction,amount,count=1,retry_interval=0)
-                self.last_input_method='uia_scroll'
+            return self._scroll(observed, value)
         else:
             if not self.pixel_observed or time.monotonic()-self.pixel_observed>30:
                 raise ValueError('Take a fresh screenshot of the inspected window before a point click.')
@@ -552,6 +827,7 @@ class ComputerTools:
             x,y=map_pixel(x,width,rect.width()),map_pixel(y,height,rect.height())
             if not (0<=x<rect.width() and 0<=y<rect.height()):
                 raise ValueError('Point mapping failed. Inspect and capture the window again.')
+            self._check_point_target(x, y, previous_image)
             self._validate_window()
             if self.native:self._assert_point_visible(rect.left+x,rect.top+y)
             if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
@@ -577,12 +853,13 @@ def _observed_action(engine, action, target, value):
             raise ValueError('Provide the expected visible control text before clicking.')
         if any(c.name.casefold()==expected.casefold() for c in engine.controls.values()):
             raise ValueError('The expected result was already visible. No click sent. Choose a distinct result.')
-        engine._check_before_click(expected)
+        if next(engine._visible_matches(expected), None) is not None:
+            raise ValueError('The expected result was already visible. No click sent. Choose a distinct result.')
         handle=str(engine.window_handle)
         engine.execute('click',target,'')
         report={**_input_receipt(engine),'observed':False,'expected':expected,'handle':handle}
         try:
-            report.update(json.loads(engine.execute('wait_for',handle,expected)))
+            report.update(json.loads(engine._wait_for(handle,expected,stable=True)))
         except InterruptedError:
             raise
         except Exception as exc:
@@ -593,25 +870,44 @@ def _observed_action(engine, action, target, value):
     # Match the same UI Automation element across snapshots, never a similar name.
     verdict = {'fill':'text_verified', 'select':'selection_verified', 'focus':'focus_verified'}.get(action)
     identity = engine._control_for_target(target).runtime_id if verdict else None
+    before = None
+    clicked = engine._control_for_target(target) if action == 'click' else None
+    if action in ('click', 'click_point', 'key', 'scroll') and not engine.filtered and not engine.scan_truncated:
+        before = {(item.role, item.name) for item in engine.controls.values()}
     result = engine.execute(action, target, value)
     if action not in INPUT_ACTIONS:
         return result
     report = _input_receipt(engine)
     if verdict:
         report[verdict] = None
-    if action == 'set_checked':
+    if action in ('set_checked','scroll'):
         report.update(json.loads(result))
-        report['input_delivered'] = report['changed']
     try:
         report['window_after'] = json.loads(engine.execute('inspect'))
+        if before is not None:
+            after = report['window_after']
+            for row in after['controls']:
+                item = engine.controls[row['id']]
+                if item.name and (item.role, item.name) not in before:
+                    row['appeared'] = True
+            if not after['scan_truncated']:
+                report['labels_changed'] = before != {(item.role, item.name) for item in engine.controls.values()}
+                if not report['labels_changed'] and action in ('click','click_point'):
+                    report['next'] = 'Input sent, no label change detected. Check for a dialog or wait_for. Do not repeat the click.'
+        if clicked and clicked.role in ('Button','Hyperlink','MenuItem') and not report.get('labels_changed'):
+            engine.pending_activation = (clicked.role, clicked.name, clicked.bounds)
+            report.setdefault('next','Click delivered. Check for a dialog or wait_for. Do not repeat the click.')
         if verdict and identity:
             ids = [key for key,item in engine.controls.items() if item.runtime_id == identity]
             if len(ids) == 1:
                 if action == 'fill':
-                    check = json.loads(engine.execute('verify_text', ids[0], value))
-                    report['text_verified'] = check['observed']
+                    state = engine._stable_readback(
+                        lambda: json.loads(engine.execute('verify_text', ids[0], value))['observed'])
+                    report['text_verified'] = state
+                    report['observed'] = state is True
                 else:
-                    state = engine._verify_choice(engine.controls[ids[0]], action, value)
+                    state = engine._stable_readback(
+                        lambda: engine._verify_choice(engine.controls[ids[0]], action, value))
                     report[verdict] = state
                     if state is not None:
                         report['observed'] = state

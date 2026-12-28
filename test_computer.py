@@ -241,7 +241,7 @@ class ComputerTests(unittest.TestCase):
     def test_click_and_wait_requires_a_complete_baseline(self):
         self.inspect()
         with patch('computer_tools._MAX_SCANNED_CONTROLS',0):
-            with self.assertRaisesRegex(ValueError,'No click sent'):
+            with self.assertRaisesRegex(ValueError,'No input sent'):
                 _observed_action(self.engine,'click_and_wait',self.control_id,'Saved')
         self.control.invoke.assert_not_called()
 
@@ -290,6 +290,23 @@ class ComputerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'ambiguous'):
             self.engine.execute('click','Player name')
         self.control.invoke.assert_not_called()
+
+    def test_new_duplicate_or_replacement_of_unique_name_requires_reinspection(self):
+        self.control.element_info.runtime_id=[3,2,1]
+        self.inspect()
+        other=MagicMock()
+        other.window_text.return_value='Player name'
+        other.element_info.control_type='Edit'
+        other.element_info.runtime_id=[1,2,3]
+        other.element_info.element.CurrentIsPassword=False
+        self.window.descendants.return_value=[other,self.control]
+        with self.assertRaisesRegex(ValueError,'ambiguous'):
+            self.engine.execute('fill','Player name','Wrong')
+        self.window.descendants.return_value=[other]
+        with self.assertRaisesRegex(ValueError,'changed identity'):
+            self.engine.execute('fill','Player name','Wrong')
+        self.control.set_edit_text.assert_not_called()
+        other.set_edit_text.assert_not_called()
 
     def test_incomplete_scan_requires_explicit_control_id(self):
         self.window.descendants.return_value = [self.control, self.control]
@@ -463,6 +480,184 @@ class ComputerTests(unittest.TestCase):
         self.window.click_input.assert_not_called()
         with self.assertRaisesRegex(ValueError,'Inspect the target'):
             self.engine.execute('scroll',self.control_id,'down,line,1')
+
+    def test_edit_control_name_is_a_label_and_never_the_stored_text(self):
+        self.control.element_info.name = 'Note'
+        self.control.window_text.return_value = 'Private user content'
+        self.control.iface_text.DocumentRange.GetText.return_value = 'Private user content'
+        snap = self.inspect()
+        self.assertIn('Note', snap)
+        self.assertNotIn('Private user content', snap)
+        self.assertTrue(json.loads(self.engine.execute('verify_text','Note','Private user content'))['observed'])
+        self.control.window_text.assert_not_called()
+
+    def test_verify_text_checks_the_entire_normalised_value(self):
+        self.control.element_info.name = 'Draft'
+        self.control.iface_text.DocumentRange.GetText.side_effect = lambda n: ('\r\n'*2500+' hidden suffix')[:n]
+        self.inspect()
+        self.assertFalse(json.loads(self.engine.execute('verify_text','Draft','\n'*2500))['observed'])
+
+    def test_filled_field_remains_identified_after_provider_relabels(self):
+        self.control.element_info.runtime_id = (5,6)
+        self.control.element_info.name = 'Field'
+        self.control.iface_text.DocumentRange.GetText.return_value = 'Ready'
+        self.inspect()
+        self.control.set_edit_text.side_effect = lambda _: setattr(self.control.element_info,'name','Field (edited)')
+        receipt = json.loads(_observed_action(self.engine,'fill',self.control_id,'Ready'))
+        self.assertTrue(receipt['input_delivered'] and receipt['observed'] and receipt['text_verified'])
+
+    def test_geometry_and_title_are_validated_before_invoke_or_value_pattern(self):
+        self.window.rectangle.return_value = MagicMock(left=0,top=0,right=640,bottom=480)
+        for action in ('click','fill','focus','select'):
+            self.inspect()
+            self.control.rectangle.return_value.left += 2
+            with self.assertRaisesRegex(ValueError,'moved or resized'):
+                self.engine.execute(action,self.control_id,'Sample')
+        self.inspect()
+        self.window.window_text.return_value = 'A different document'
+        with self.assertRaisesRegex(ValueError,'title changed'):
+            self.engine.execute('click',self.control_id)
+        self.control.set_edit_text.assert_not_called()
+        self.control.set_focus.assert_not_called()
+        self.control.invoke.assert_not_called()
+        self.control.select.assert_not_called()
+
+    def test_interrupted_or_moving_inspect_never_publishes_ids(self):
+        self.inspect()
+        with self.assertRaisesRegex(ValueError,'List windows'):
+            self.engine.execute('inspect','unknown')
+        with self.assertRaisesRegex(ValueError,'Inspect'):
+            self.engine.execute('click',self.control_id)
+        self.window.rectangle.side_effect = [
+            MagicMock(left=0,top=20,right=120,bottom=160),
+            MagicMock(left=0,top=40,right=120,bottom=180)]
+        with self.assertRaisesRegex(ValueError,'moved or resized'):
+            self.engine.execute('inspect','123')
+        self.assertFalse(self.engine.observed)
+        self.assertFalse(self.engine.controls)
+        self.control.invoke.assert_not_called()
+
+    def test_point_click_checks_local_content_and_ignores_distant_animation(self):
+        from PIL import Image
+        before = Image.new('RGB',(100,40))
+        changed = before.copy()
+        changed.putpixel((10,10),(255,0,0))
+        self.window.capture_as_image.side_effect = [before,changed,before,changed]
+        self.inspect()
+        self.engine.execute('screenshot')
+        with self.assertRaisesRegex(ValueError,'content at this point changed'):
+            self.engine.execute('click_point','','11,11')
+        self.window.click_input.assert_not_called()
+        self.inspect()
+        self.engine.execute('screenshot')
+        self.engine.execute('click_point','','85,20')
+        self.window.click_input.assert_called_once_with(coords=(85,20))
+        self.assertIsNone(self.engine.pixel_image)
+
+    def test_verify_checked_reports_delivery_even_if_provider_reverts_or_detaches(self):
+        self.control.element_info.control_type = 'CheckBox'
+        self.control.get_toggle_state.return_value = 0
+        for detached in (False,True):
+            self.inspect()
+            if detached:
+                self.control.toggle.side_effect = lambda: setattr(self.control.is_visible, 'return_value', False)
+            state=json.loads(_observed_action(self.engine,'set_checked',self.control_id,'on'))
+            self.assertTrue(state['input_delivered'])
+            self.assertFalse(state['changed'] or state['observed'])
+        self.assertEqual(self.control.toggle.call_count,2)
+
+    def test_scroll_pane_discovery_movement_stops_at_edge_and_reports_noop(self):
+        self.control.element_info.control_type='List'
+        pattern=self.control.iface_scroll
+        pattern.CurrentVerticallyScrollable=1
+        pattern.CurrentVerticalScrollPercent=60.0
+        def move(*a,**k):
+            pattern.CurrentVerticalScrollPercent += 20
+        self.control.scroll.side_effect=move
+        snap=json.loads(self.engine.execute('inspect','123','@scroll'))
+        self.assertEqual(snap['controls'][0]['scroll_percent'],{'vertical':60.0})
+        task=json.loads(_observed_action(self.engine,'scroll',snap['controls'][0]['id'],'down,line,5'))
+        self.assertEqual((task['before_percent'],task['after_percent'],task['steps_sent']),(60,100,2))
+        self.assertTrue(task['scrolled'] and task['at_edge'] and task['input_delivered'])
+        again=json.loads(_observed_action(self.engine,'scroll','Player name','down,page,2'))
+        self.assertTrue(again['at_edge'])
+        self.assertFalse(again['input_delivered'] or again['scrolled'])
+        self.assertEqual(self.control.scroll.call_count,2)
+        with self.assertRaisesRegex(ValueError,'@scroll'):
+            self.engine.execute('scroll','Player name','right,page,1')
+        self.control.wheel_mouse_input.assert_not_called()
+
+    def test_scroll_stalled_provider_does_not_replay(self):
+        self.control.element_info.control_type='Pane'
+        pattern=self.control.iface_scroll
+        pattern.CurrentHorizontallyScrollable=True
+        pattern.CurrentHorizontalScrollPercent=20
+        self.inspect()
+        task=json.loads(_observed_action(self.engine,'scroll',self.control_id,'right,page,4'))
+        self.assertEqual(task['steps_sent'],1)
+        self.assertTrue(task['input_delivered'])
+        self.assertFalse(task['at_edge'] or task['scrolled'] or task['observed'])
+        self.assertIn('Inspect',task['next'])
+
+    def test_uncertain_button_click_cannot_be_repeated_from_auto_readback(self):
+        self.control.element_info.control_type='Button'
+        self.inspect()
+        receipt=json.loads(_observed_action(self.engine,'click',self.control_id,''))
+        self.assertTrue(receipt['input_delivered'])
+        self.assertFalse(receipt['labels_changed'])
+        with self.assertRaisesRegex(ValueError,'No second input'):
+            _observed_action(self.engine,'click',receipt['window_after']['controls'][0]['id'],'')
+        self.control.invoke.assert_called_once()
+
+    def test_filtered_inspection_cannot_bypass_duplicate_guard(self):
+        self.control.element_info.control_type='Button'
+        self.engine.execute('inspect','123','Button')
+        receipt=json.loads(_observed_action(self.engine,'click','Player name',''))
+        self.assertNotIn('labels_changed',receipt)
+        self.assertIn('Do not repeat',receipt['next'])
+        with self.assertRaisesRegex(ValueError,'No second input'):
+            _observed_action(self.engine,'click',receipt['window_after']['controls'][0]['id'],'')
+        self.control.invoke.assert_called_once()
+
+    def test_enter_after_unconfirmed_button_click_does_not_submit_twice(self):
+        self.control.element_info.control_type='Button'
+        self.inspect()
+        _observed_action(self.engine,'click',self.control_id,'')
+        with self.assertRaisesRegex(ValueError,'No second input'):
+            _observed_action(self.engine,'key','','Enter')
+        self.window.type_keys.assert_not_called()
+        self.control.invoke.assert_called_once()
+
+    def test_late_field_revert_is_reported_without_retyping(self):
+        self.control.element_info.runtime_id=(5,7)
+        self.control.iface_text.DocumentRange.GetText.side_effect=['New','Old','Old']
+        self.inspect()
+        receipt=json.loads(_observed_action(self.engine,'fill',self.control_id,'New'))
+        self.assertFalse(receipt['text_verified'] or receipt['observed'])
+        self.control.set_edit_text.assert_called_once_with('New')
+
+    def test_only_stable_expected_result_is_returned(self):
+        self.inspect()
+        self.control.window_text.side_effect=['Ready','Saving','Ready','Ready']
+        with patch.object(self.cancel,'wait',return_value=False) as sleeper:
+            receipt=json.loads(self.engine._wait_for('', 'Ready', stable=True))
+        self.assertTrue(receipt['stable'] and receipt['observed'])
+        self.assertEqual(sleeper.call_count,3)
+
+    def test_new_labels_reported_only_after_complete_unfiltered_inspection(self):
+        self.control.element_info.control_type='Button'
+        self.control.invoke.side_effect=lambda:setattr(self.control.window_text,'return_value','Run again')
+        self.inspect()
+        task=json.loads(_observed_action(self.engine,'click',self.control_id,''))
+        self.assertTrue(task['labels_changed'])
+        self.assertTrue(task['window_after']['controls'][0]['appeared'])
+        same=json.loads(_observed_action(self.engine,'click','Run again',''))
+        self.assertFalse(same['labels_changed'])
+        self.assertIn('Do not repeat',same['next'])
+        self.engine.execute('inspect','','button')
+        filtered=json.loads(_observed_action(self.engine,'click','Run again',''))
+        self.assertNotIn('labels_changed',filtered)
+        self.assertNotIn('appeared',filtered['window_after']['controls'][0])
 
     def test_scroll_invalid_count_or_direction_never_delivers_input(self):
         for value in ('down,line,0','down,line,6','down,line,500','diagonal,line,2','up,pixel,1','down,line,1.5','down,line'):

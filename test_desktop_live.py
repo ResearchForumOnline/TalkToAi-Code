@@ -26,10 +26,24 @@ class ScopedDesktopAcceptance(unittest.TestCase):
         title = 'TalkToAi PC Pilot - temporary control test ' + token
         program = r'''
 Add-Type -AssemblyName System.Windows.Forms
-$form = New-Object System.Windows.Forms.Form
+Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @"
+public class PilotFixture : System.Windows.Forms.Form {
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override System.Windows.Forms.CreateParams CreateParams {
+        get {
+            var p = base.CreateParams;
+            p.ExStyle |= 0x08000000;
+            return p;
+        }
+    }
+}
+"@
+$form = New-Object PilotFixture
 $form.Text = 'TalkToAi PC Pilot - temporary control test TOKEN'
-$form.Width = 480; $form.Height = 212
-$form.StartPosition = 'CenterScreen'
+$form.Width = 480; $form.Height = 252
+$form.ShowInTaskbar = $false
+$form.StartPosition = 'Manual'
+$form.Left = 18; $form.Top = 42
 $form.MaximizeBox = $false
 $field = New-Object System.Windows.Forms.TextBox
 $field.AccessibleName = 'Fixture input'
@@ -39,16 +53,33 @@ $apply.Text = 'Test input'; $apply.Left = 282; $apply.Top = 50; $apply.Width = 1
 $status = New-Object System.Windows.Forms.Label
 $status.Text = 'PC Pilot control test. This window will close automatically.'
 $status.Left = 22; $status.Top = 16; $status.Width = 418
+$flag = New-Object System.Windows.Forms.CheckBox
+$flag.Text = 'Test flag'; $flag.Left = 282; $flag.Top = 98
+$queued = New-Object System.Windows.Forms.Button
+$queued.Text = 'Queue once'; $queued.Left = 282; $queued.Top = 144; $queued.Width = 145
+$script:queuedCount = 0
+$queued.Add_Click({
+    $script:queuedCount++
+    if ($script:queuedCount -gt 1) { $status.Text = 'Duplicate submission' }
+})
+$choices = New-Object System.Windows.Forms.ListBox
+$choices.AccessibleName = 'Test list'
+$choices.Left = 22; $choices.Top = 92; $choices.Width = 246; $choices.Height = 100
+1..24 | ForEach-Object { $null = $choices.Items.Add("Entry $_") }
 $script:clicks = 0
+$delay = New-Object System.Windows.Forms.Timer
+$delay.Interval = 300
+$delay.Add_Tick({ $delay.Stop(); $status.Text = 'One verified click' })
 $apply.Add_Click({
     $script:clicks++
     if ($field.Text -ceq 'Pilot sample' -and $script:clicks -eq 1) {
-        $status.Text = 'One verified click'
+        $status.Text = 'Working'
+        $delay.Start()
     } else { $status.Text = 'Fixture mismatch' }
 })
-$form.Controls.AddRange(@($field, $apply, $status))
+$form.Controls.AddRange(@($field, $apply, $status, $flag, $choices, $queued))
 $timer = New-Object System.Windows.Forms.Timer
-$timer.Interval = 20000
+$timer.Interval = 45000
 $timer.Add_Tick({ $form.Close() })
 $form.Add_Shown({
     $timer.Start()
@@ -117,12 +148,39 @@ $form.Add_Shown({
                 button = next(item for item in receipt['window_after']['controls'] if item['name']=='Test input')
                 click = json.loads(_observed_action(engine,'click_and_wait',button['id'],'One verified click'))
                 self.assertTrue(click['input_delivered'] and click['observed'])
+                self.assertTrue(click['stable'])
                 self.assertEqual(click['input_method'], 'uia_invoke')
                 snapshot = json.loads(engine.execute('inspect',str(handle),'Test input'))
                 with self.assertRaisesRegex(ValueError, 'already visible'):
                     _observed_action(engine,'click_and_wait',snapshot['controls'][0]['id'],'One verified click')
                 snapshot = json.loads(engine.execute('inspect',str(handle)))
                 self.assertIn('One verified click', [c['name'] for c in snapshot['controls']])
+                flag = next(item for item in snapshot['controls'] if item['name'] == 'Test flag')
+                toggled = json.loads(_observed_action(engine,'set_checked',flag['id'],'on'))
+                self.assertTrue(toggled['input_delivered'] and toggled['observed'])
+                same = json.loads(_observed_action(engine,'set_checked','Test flag','on'))
+                self.assertFalse(same['input_delivered'])
+                self.assertTrue(same['observed'])
+                listing = next(item for item in same['window_after']['controls'] if item['type'] == 'List')
+                selected = json.loads(_observed_action(engine,'select',listing['id'],'Entry 2'))
+                self.assertEqual(selected['input_method'],'uia_selection')
+                self.assertTrue(selected['selection_verified'], selected)
+                panes = json.loads(engine.execute('inspect','','@scroll'))
+                listing = next(item for item in panes['controls'] if item['type'] == 'List')
+                self.assertEqual(listing['scroll_percent']['vertical'],0)
+                moved = json.loads(_observed_action(engine,'scroll',listing['id'],'down,line,2'))
+                self.assertEqual(moved['input_method'],'uia_scroll')
+                self.assertTrue(moved['scrolled'] and moved['observed'], moved)
+                self.assertGreater(moved['after_percent'], moved['before_percent'])
+                self.assertNotIn('Pilot sample', str(moved))
+                submitted = json.loads(_observed_action(engine,'click','Queue once',''))
+                self.assertTrue(submitted['input_delivered'])
+                self.assertFalse(submitted['labels_changed'])
+                again = next(row['id'] for row in submitted['window_after']['controls'] if row['name']=='Queue once')
+                with self.assertRaisesRegex(ValueError, 'No second input'):
+                    _observed_action(engine,'click',again,'')
+                refreshed = json.loads(engine.execute('inspect'))
+                self.assertNotIn('Duplicate submission', [row['name'] for row in refreshed['controls']])
             finally:
                 if fixture.poll() is None:
                     fixture.terminate()

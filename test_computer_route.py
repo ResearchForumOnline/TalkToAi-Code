@@ -54,6 +54,25 @@ class ComputerRouteTests(unittest.TestCase):
         self.assertGreater(view['omitted'],0)
         self.assertEqual(messages[-1]['content'],raw)
 
+    def test_compact_browser_context_retains_actionable_ref_and_verification(self):
+        rows=[f'- link "Row {i}" [ref=s12345678:e{i}]' for i in range(500)]
+        rows.append('- button "Submit" [ref=s12345678:e500] [in-view]')
+        data={'page':'\n'.join(rows)+'\n\nVisible page text\nStatus pending',
+              'roles':{'button':1,'link':500},'observed':False,'input_delivered':True,
+              'next':'Check the result. Do not repeat the click.'}
+        raw=json.dumps(data)
+        messages=[{'role':'system','content':'Fixture'},{'role':'user','content':'Check the form.'},
+                  {'role':'assistant','tool_calls':[{'id':'b','function':{'name':'browser','arguments':{'action':'inspect'}}}]},
+                  {'role':'tool','tool_name':'browser','tool_call_id':'b','content':raw}]
+        output=core.context_window(messages,4500)[-1]['content']
+        self.assertLessEqual(len(output),1500)
+        view=json.loads(output)
+        self.assertTrue(view['input_delivered'] and not view['observed'])
+        self.assertIn('Submit" [ref=s12345678:e500]',view['page'])
+        self.assertIn('Status pending',view['page'])
+        self.assertEqual(view['roles'],data['roles'])
+        self.assertEqual(messages[-1]['content'],raw)
+
     def test_agent_pauses_on_three_identical_browser_captures_with_observed_facts(self):
         events, captures = [], []
         original = core.ProjectTools.execute

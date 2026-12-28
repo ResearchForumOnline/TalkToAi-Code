@@ -89,16 +89,31 @@ def surface_observation(tool, action, result, project, *, failed=False):
     elif isinstance(view.get('tabs'), list):
         report['detail'] = f"{len(view['tabs'])} browser tabs listed"
     if data.get('input_delivered'):
-        report['detail'] = ('Input delivered · ' + report['detail'] if after else
-                            'Input delivered · inspect the active window to verify')
+        report['detail'] = ('Input delivered · ' + report['detail'] if after or report.get('page_observed') else
+                            'Input delivered · inspect the active ' + ('tab' if browser else 'window') + ' to verify')
     if 'observed' in data:
         report['detail'] = 'Expected state observed' if data['observed'] else 'Expected state not observed'
-    if 'text_verified' in data:
-        check = {True:'Text verified', False:'Text did not match', None:'Could not verify text'}.get(data['text_verified'])
-        report['detail'] = check + ' · ' + report['detail']
+    for field, label in (('text_verified','Text'), ('selection_verified','Selection'), ('focus_verified','Focus')):
+        if field in data:
+            state = data[field]
+            report['detail'] = (label+' verified' if state is True else label+' did not match' if state is False
+                                else 'Could not verify '+label.lower())
+    if action == 'click_and_wait' and data.get('input_delivered'):
+        report['detail'] = 'Clicked once · ' + report['detail']
+    elif action == 'click' and data.get('labels_changed') is False:
+        report['detail'] = 'Clicked once · no label change detected'
+    if action == 'set_checked' and data.get('observed') and data.get('input_delivered') is False:
+        report['detail'] = 'Already in the requested state · no input sent'
     if 'scrolled' in data:
-        report['detail'] = ('Page moved' if data['scrolled'] else 'Page stayed in place') + (
-            ' · bottom of page' if data.get('at_end') else '')
+        label = 'Page' if browser and data.get('scroll_scope') != 'control' else 'Pane'
+        moved = data['scrolled']
+        report['detail'] = (label + ' moved' if moved is True else label + ' stayed in place' if moved is False
+                            else 'Scroll sent · position unavailable')
+        position = data.get('after_percent')
+        if type(position) in (int,float) and 0 <= position <= 100:
+            report['detail'] += f' · {position:.0f}%'
+        if data.get('at_edge') or data.get('at_end') or data.get('at_start'):
+            report['detail'] += ' · reached edge'
     if data.get('type') == 'image' and isinstance(data.get('artifact'), str):
         try:
             path = Path(data['artifact']).resolve(strict=True)
