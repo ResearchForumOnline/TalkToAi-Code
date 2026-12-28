@@ -17,6 +17,8 @@ on:
     tags: ['v*']
 permissions:
   contents: read
+env:
+  TALKTOAI_ZMATH_ARCHIVE: release
 jobs:
   tests:
     runs-on: ubuntu-24.04
@@ -39,7 +41,7 @@ jobs:
         run: >-
           python -m unittest -v
           test_zchip_math test_zchip_chat test_zchip_weights test_computer
-          test_agent_zero_scene test_call_repetition test_call_lifecycle test_call_fingers test_live_hand_voice test_hand_directions test_hand_surface
+          test_agent_zero_scene test_call_repetition test_call_lifecycle test_call_performance test_call_fingers test_live_hand_voice test_hand_directions test_hand_surface
       - name: Check release flows against a local site in a real browser
         run: |
           python -m playwright install --with-deps chromium
@@ -59,7 +61,7 @@ jobs:
           test_scene_pipeline test_conversation test_chat_ui test_model_storage test_agent_zero test_asset_library test_mcp_plugins test_model_library
           test_model_library_dialog test_model_routing test_runtime_setup test_inkling_models test_inkling_runtime test_inkling_cuda test_inkling_ui test_openai_provider
           test_document_filing test_project_python test_project_checks test_chat_web test_local_tuning test_project_workers test_subagents test_chat_intent
-          test_agent_focus test_agent_focus_ui test_media_generation test_voice_transcription test_voice_ui test_zero_avatar test_zero_character test_live_motion test_live_gestures test_hand_rig
+          test_agent_focus test_agent_focus_ui test_media_generation test_media_portrait test_model_identity test_zmath_project test_zmath_bundle test_voice_transcription test_voice_ui test_zero_avatar test_zero_character test_live_motion test_live_gestures test_hand_rig
 
   windows:
     needs: tests
@@ -94,7 +96,7 @@ jobs:
           package, = Path('dist-store').glob('*.msix')
           with zipfile.ZipFile(package) as archive:
               for name in ('native/zchip_math.dll', 'native/person_signal.dll',
-                           'native/zmath/desktop.zm', 'native/zmath/desktop.hpp'):
+                           'native/zmath/desktop.zm', 'native/zmath/desktop.hpp', 'native/zmath/zmath.exe'):
                   member = '_internal/' + name
                   assert archive.read(member) == (payload / member).read_bytes(), member
           with tempfile.TemporaryDirectory() as folder:
@@ -154,6 +156,7 @@ jobs:
           trap 'sudo umount "$mount_dir"' EXIT
           test ! -w "$mount_dir/usr/bin"
           python -I -S -B test_zchip_math.py --bundle-root "$mount_dir/usr/bin/_internal"
+          python -I -S -B scripts/stage-zmath.py --check "$mount_dir/usr/bin/_internal/native/zmath/zmath"
           for file in desktop.zm desktop.hpp; do
             cmp "native/zmath/$file" "$mount_dir/usr/bin/_internal/native/zmath/$file"
           done
@@ -199,6 +202,7 @@ jobs:
           codesign --verify --deep --strict "$app"
           test ! -w "$app/Contents/MacOS"
           python -I -S -B test_zchip_math.py --bundle-root "$app/Contents/Frameworks"
+          python -I -S -B scripts/stage-zmath.py --check "$app/Contents/Frameworks/native/zmath/zmath"
           for file in desktop.zm desktop.hpp; do
             cmp "native/zmath/$file" "$app/Contents/Resources/native/zmath/$file"
           done

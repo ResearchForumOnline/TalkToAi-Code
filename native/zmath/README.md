@@ -65,7 +65,15 @@ bounded routines. The generated header's SHA-256 must be
 See [the portable component notice](ZMath-Code/PORTABLE-NOTICE.txt) for the
 adaptations and [the upstream notice](ZMath-Code/NOTICE) for attribution.
 
-## Desktop operations in 9.8.0
+## Desktop compiler in 9.9.0
+
+Official desktop builds include the ZMath Code 0.1.11 CLI alongside the embedded C++ functions. The optional project workbench sends a reviewed standalone source snapshot and integer arguments through the local JSON bridge. It does not run project commands. The ordinary chat and computer-use kernels call the compiled functions directly.
+
+Set TALKTOAI_ZMATH_ARCHIVE to the absolute path of a matching official 0.1.11 release archive for an offline package build. Set it to release to fetch the same pinned archive at build time. Both paths verify the archive digest, notices and CLI bridge. Omit the variable to build without the bundled compiler and select a separate trusted executable in the app.
+
+The signed arithmetic components retain their original build provenance. See the licences and notices in the ZMath-Code folder. The .zm source now also carries the four-word playback envelope and browser control visibility calculations.
+
+## Desktop operations introduced in 9.8.0
 
 [desktop.zm](desktop.zm) compiles into the same native library. The host maps a zero-based preview pixel to its centre in the original window. Out-of-bounds positions are rejected. Agent Zero checks for at least eight shared ending words covering 70% of the longer answer, with separate host checks for changes to meaning. A missing desktop library uses equivalent integer checks for these two operations.
 

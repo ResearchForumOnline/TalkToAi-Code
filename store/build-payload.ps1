@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$BuildName = '9.8.0', [string]$OutputDirectory = '', [string]$AssetCollection = '', [switch]$AgentZero)
+param([string]$BuildName = '9.9.0', [string]$OutputDirectory = '', [string]$AssetCollection = '', [switch]$AgentZero)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($BuildName -notmatch '^\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+)?$') { throw 'BuildName must identify the source release.' }
@@ -33,6 +33,12 @@ $samples += '--add-data', ((Join-Path $root 'native/zmath/desktop.hpp') + ';nati
 $samples += '--add-data', ((Join-Path $root 'native/zmath/desktop.zm') + ';native/zmath')
 $samples += '--add-data', ((Join-Path $root 'native/zmath/arithmetic.zm') + ';native/zmath')
 $samples += '--add-data', ((Join-Path $root 'native/zmath/ZMath-Code') + ';native/zmath/ZMath-Code')
+if ($env:TALKTOAI_ZMATH_ARCHIVE) {
+    $compilerFolder = Join-Path $work 'zmath-cli'
+    python -I -S -B (Join-Path $root 'scripts/stage-zmath.py') --out $compilerFolder
+    if ($LASTEXITCODE -ne 0) { throw 'Pinned compiler verification failed.' }
+    $samples += '--add-binary', ((Join-Path $compilerFolder 'zmath.exe') + ';native/zmath')
+}
 foreach ($relative in @('project.godot','main.gd','main.gd.uid','main.tscn','tests/score_test.gd')) {
     $folder = if ($relative.StartsWith('tests/')) { 'samples/score-arena/tests' } else { 'samples/score-arena' }
     $sampleSource = Join-Path $root ('samples\score-arena\' + $relative)
@@ -51,6 +57,10 @@ python -m PyInstaller --noconfirm --noconsole --name TalkToAiCode --manifest (Jo
 if ($LASTEXITCODE -ne 0) { throw 'Store executable build failed.' }
 python -I -S -B (Join-Path $root 'test_zchip_math.py') --bundle-root (Join-Path $payload '_internal')
 if ($LASTEXITCODE -ne 0) { throw 'Packaged ZMath verification failed.' }
+if ($env:TALKTOAI_ZMATH_ARCHIVE) {
+    python -I -S -B (Join-Path $root 'scripts/stage-zmath.py') --check (Join-Path $payload '_internal/native/zmath/zmath.exe')
+    if ($LASTEXITCODE -ne 0) { throw 'Packaged compiler bridge failed.' }
+}
 if ($AgentZero) {
     Set-Content -LiteralPath (Join-Path $payload '_internal\agent-zero.local') -Value $BuildName -Encoding ascii
 }

@@ -4,12 +4,19 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [9.8 release notes](store/RELEASE_NOTES_1.17.0.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [9.9 release notes](store/RELEASE_NOTES_1.18.0.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
 
-## New in 9.8.0
+## New in 9.9.0
+
+* **Code in ZMath.** Choose **Code language → ZMath Code (.zm)** for one task. In Act mode, start a project, review the file and check or run it locally. The packaged desktop builds include the compiler. Try the signed V14 starter with two integer vectors. [Walk through the example](store/RELEASE_NOTES_1.18.0.0.md).
+* **Ask for an Agent Zero portrait.** A local CPU renderer can make a still image from the 3D scene when the image service is unavailable. The saved result names the renderer.
+* **Watch the speaker.** AI Person and Agent Zero use speech timing to coordinate gaze, hand gestures, sleeves and emphasis. A V14 record carries the measured speech levels.
+* **Use a browser or a desktop control.** PC Pilot checks which controls are visible and whether text or a submission reached its target. Stale controls trigger a fresh check.
+
+## Chat, media and calls
 
 * Ask **Who and what are you?** and **What is ZChip?** to check the selected agent and model. AI Person has its own model menu.
-* Use **Create an image**, **Design in Blender** or **Inspect a V14 word** on the welcome screen to start an editable draft. Try **Draw a picture of yourself** for ComfyUI, or **Draw a picture of yourself in Blender** for an editable Agent Zero bust. In Act mode, **Use Blender instead** can carry over the subject of the last image request. **Models → Media → Test local engine** checks the local workflow without submitting a generation.
+* Use **Create an image**, **Design in Blender** or **Inspect a V14 word** on the welcome screen to start an editable draft. Try **Draw a picture of yourself** for a still portrait, or **Draw a picture of yourself in Blender** for an editable Agent Zero bust. In Act mode, **Use Blender instead** can carry over the subject of the last image request. **Models → Media → Test local engine** checks the local workflow without submitting a generation.
 * Type **/v14 inspect 3629** or **/v14 encode -7** in Chat or AI Person. The [ZMath desktop source](native/zmath/desktop.zm) also handles the call overlap check and PC Pilot screenshot coordinates.
 * Run **/v14 check** for a local check of all 16,384 inputs and 1,024 signed products. Try **/v14 dot 3 -4 | -5 2** to see the words for each input and weight, the individual products and their sum **−23**.
 * In AI Person, **Type and listen** lets you hear answers with the microphone off. Auto prefers an installed Qwen3.5 9B over the two 9B call editions when both are present. You can still choose either character and pin its model in the call menu.
@@ -44,7 +51,7 @@ The desktop call renderer computes the current pose from timing, audio levels an
 
 **Video options → Ultra motion** targets 30 frames per second. Low power targets 15. Turn off **Motion** for a still picture. To build from source, run `python scripts/build-person-signal.py native` with a C++ compiler before launching the app. Without that library the portraits and hand controls use simplified fallbacks.
 
-Run `python studio.py --agent-zero` to launch the separate Agent Zero edition. For a Windows build, run `./store/build-payload.ps1 -BuildName 9.8.0-zero -AgentZero` in the normal Windows build environment. Its settings and call histories live under `TalkToAiCode-AgentZero` in the local application data directory. It reads installed voice engine locations on first use. The standard edition keeps its own profile.
+Run `python studio.py --agent-zero` to launch the separate Agent Zero edition. For a Windows build, run `./store/build-payload.ps1 -BuildName 9.9.0-zero -AgentZero` in the normal Windows build environment. Its settings and call histories live under `TalkToAiCode-AgentZero` in the local application data directory. It reads installed voice engine locations on first use. The standard edition keeps its own profile.
 
 The separate edition starts with [Agent Zero](https://huggingface.co/shafire/Agent-Zero-GGUF) for the hooded character and Studio, and [AI Person Agent Zero](https://huggingface.co/shafire/AI-Person-Agent-Zero-GGUF) for the original character. The local Ollama tags are `agent-zero:iq4-xs` and `ai-person-agent-zero:iq4-xs`. Weights are separate. If a tag is unavailable, open **Models** or pick **Auto**. Studio starts at **Max** effort in this profile. In calls, **Deep dive** requests more detail and **Quick chat** skips extra review.
 

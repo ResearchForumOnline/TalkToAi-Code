@@ -81,6 +81,11 @@ def pyinstaller(target, work, icon=None):
     data.append(f'{ROOT / "native/zmath/arithmetic.zm"}{separator}native/zmath')
     data.append(f'{ROOT / "native/zmath/ZMath-Code"}{separator}native/zmath/ZMath-Code')
     command += ['--add-binary', f'{math_library}{separator}native']
+    zmath_archive = os.environ.get('TALKTOAI_ZMATH_ARCHIVE')
+    if zmath_archive:
+        stage = runpy.run_path(str(ROOT / 'scripts/stage-zmath.py'))['stage']
+        zmath_cli = stage(work / 'zmath-cli', zmath_archive)
+        command += ['--add-binary', f'{zmath_cli}{separator}native/zmath']
     for module in HIDDEN:
         command += ['--hidden-import', module]
     for module in EXCLUDE:
@@ -99,6 +104,9 @@ def pyinstaller(target, work, icon=None):
                    if sys.platform == 'darwin' else target / NAME / '_internal')
     run([sys.executable, '-I', '-S', '-B', ROOT / 'test_zchip_math.py',
          '--bundle-root', native_root], cwd=ROOT)
+    if zmath_archive:
+        run([sys.executable, '-I', '-S', '-B', ROOT / 'scripts/stage-zmath.py',
+             '--check', native_root / 'native/zmath/zmath'], cwd=ROOT)
 
 
 def macos_icon(work):
