@@ -628,6 +628,53 @@ class ComputerTests(unittest.TestCase):
         self.window.type_keys.assert_not_called()
         self.control.invoke.assert_called_once()
 
+    def test_unconfirmed_wait_cannot_authorize_a_second_submission(self):
+        self.control.element_info.control_type = 'Button'
+        self.control.window_text.return_value = 'Submit'
+        for combined in (True, False):
+            with self.subTest(click_and_wait=combined):
+                self.control.invoke.reset_mock()
+                clock = [100.0]
+                def expire(_):
+                    clock[0] += 7
+                    return False
+                with patch('computer_tools.time.monotonic', side_effect=lambda: clock[0]), \
+                        patch.object(self.cancel, 'wait', side_effect=expire):
+                    self.inspect()
+                    if combined:
+                        result = json.loads(_observed_action(self.engine, 'click_and_wait', self.control_id, 'Saved'))
+                        self.assertTrue(result['input_delivered'])
+                        self.assertIn('Do not repeat', result['next'])
+                    else:
+                        _observed_action(self.engine, 'click', self.control_id, '')
+                        result = json.loads(self.engine.execute('wait_for', '', 'Saved'))
+                    self.assertFalse(result['observed'])
+                    with self.assertRaisesRegex(ValueError, 'Inspect the target window'):
+                        _observed_action(self.engine, 'key', '', 'Enter')
+                    self.window.type_keys.assert_not_called()
+                    # Reading again is safe, even if the previous result was late.
+                    self.control.window_text.return_value = 'Saved'
+                    self.assertTrue(json.loads(self.engine.execute('wait_for', '', 'Saved'))['observed'])
+                    self.control.window_text.return_value = 'Submit'
+                    self.control.invoke.assert_called_once_with()
+
+    def test_replacement_window_cannot_supply_a_successful_click_receipt(self):
+        self.window.element_info.runtime_id = [1, 2, 3]
+        self.control.element_info.control_type = 'Button'
+        def replace_window():
+            self.window.element_info.runtime_id = [1, 2, 4]
+            self.control.window_text.return_value = 'Saved'
+        self.control.invoke.side_effect = replace_window
+        self.inspect()
+        result = json.loads(_observed_action(self.engine, 'click_and_wait', self.control_id, 'Saved'))
+        self.assertTrue(result['input_delivered'])
+        self.assertFalse(result['observed'])
+        self.assertIn('replaced', result['observation_error'])
+        with self.assertRaises(ValueError):
+            self.engine.execute('key', '', 'Enter')
+        self.window.type_keys.assert_not_called()
+        self.control.invoke.assert_called_once_with()
+
     def test_late_field_revert_is_reported_without_retyping(self):
         self.control.element_info.runtime_id=(5,7)
         self.control.iface_text.DocumentRange.GetText.side_effect=['New','Old','Old']

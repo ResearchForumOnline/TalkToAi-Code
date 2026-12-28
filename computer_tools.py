@@ -547,19 +547,33 @@ class ComputerTools:
             raise ValueError('Use the currently inspected window for a result check.')
         deadline = time.monotonic() + 6
         previous = None
-        while True:
-            snapshot = json.loads(self.execute('inspect', handle, expected))
-            matches = [row for row in snapshot['controls']
-                       if self.controls[row['id']].name.casefold() == expected.casefold()]
-            if matches and (not stable or previous == (handle, self.window_identity)):
-                return json.dumps({'observed':True,'handle':handle,'expected':expected,'controls':matches,
-                                   **({'stable':True} if stable else {})})
-            if time.monotonic() >= deadline:
-                return json.dumps({'observed':False,'handle':handle,'expected':expected,
-                                   'scan_truncated':snapshot['scan_truncated']})
-            previous = (handle, self.window_identity) if matches else None
-            if self.cancel.wait(.2):
-                raise InterruptedError('Computer control stopped.')
+        identity = self.window_identity
+        confirmed = False
+        try:
+            while True:
+                snapshot = json.loads(self.execute('inspect', handle, expected))
+                if identity is not None and self.window_identity != identity:
+                    self.window = None
+                    raise ValueError('The inspected window was replaced during the wait. List windows again.')
+                matches = [row for row in snapshot['controls']
+                           if self.controls[row['id']].name.casefold() == expected.casefold()]
+                if matches and (not stable or previous == (handle, self.window_identity)):
+                    result = json.dumps({'observed':True,'handle':handle,'expected':expected,'controls':matches,
+                                         **({'stable':True} if stable else {})})
+                    confirmed = True
+                    return result
+                if time.monotonic() >= deadline:
+                    return json.dumps({'observed':False,'handle':handle,'expected':expected,
+                                       'scan_truncated':snapshot['scan_truncated'],
+                                       'next':'Wait again or inspect the window before sending any input.'})
+                previous = (handle, self.window_identity) if matches else None
+                if self.cancel.wait(.2):
+                    raise InterruptedError('Computer control stopped.')
+        finally:
+            if not confirmed:
+                # Polling refreshes a filtered snapshot internally. Never let a
+                # failed poll make an unconfirmed submission actionable again.
+                self._forget_snapshot()
 
     def execute(self, action, target='', value=''):
         if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
