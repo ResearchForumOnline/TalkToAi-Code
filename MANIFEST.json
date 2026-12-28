@@ -1341,7 +1341,7 @@
   },
   {
     "path": "live_voice.py",
-    "sha256": "b8bd1f2b3a92f2dfd6a1842056c0eafde9e96ac5c1bd95e27dd52826fd9e27bd"
+    "sha256": "754807b63b95472f360aef82b61c61cfde29c5586832652d08f31abec9f3aed9"
   },
   {
     "path": "local_tuning.py",
@@ -2101,7 +2101,7 @@
   },
   {
     "path": "test_call_lifecycle.py",
-    "sha256": "6bf5d1607793053d659fe8d7a6a7f10c45204d90c4f6cdf35e16590e9792c613"
+    "sha256": "d2bd87345b84251335ca072178e2c2941884594a515b377c4a7f271fcb5512ea"
   },
   {
     "path": "test_call_repetition.py",

@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
@@ -158,6 +158,61 @@ class CallLifecycle(unittest.TestCase):
         with patch.object(Path,'unlink',side_effect=PermissionError('File still in use')):
             out._end(SimpleNamespace(name='Ready'))
         self.assertEqual(drained,[True])
+        self.assertIsNone(out.current)
+
+
+    def test_renderer_duplicate_does_not_retire_the_active_file(self):
+        out = self.voice.output
+        out.runner = worker = Mock()
+        out.backend = 'kokoro'
+        out.current = (19, 'Earlier.')
+        out.waiting[20] = 'Next.'
+        rendered = Path(out.state) / 'one.wav'
+        rendered.write_bytes(b'test')
+        prepared = []
+        out.prepared.connect(lambda *args: prepared.append(args))
+        out._ready(worker, 20, (rendered, None))
+        out._ready(worker, 20, (rendered, None))
+        self.assertEqual(len(prepared), 1)
+        self.assertTrue(rendered.is_file())
+        with patch.object(out.player, 'play_file') as play:
+            out._end(SimpleNamespace(name='Ready'))
+            out._ready(worker, 20, (rendered, None))
+            self.assertTrue(rendered.is_file())
+            play.assert_called_once_with(rendered, None)
+            out._end(SimpleNamespace(name='Ready'))
+        self.assertFalse(rendered.exists())
+
+    def test_renderer_fallback_retires_queued_audio_once(self):
+        out = self.voice.output
+        out.runner = worker = Mock()
+        out.backend = 'kokoro'
+        out.current = (5, 'Current phrase')
+        out.waiting.update({6:'First queued', 7:'Second queued'})
+        out.pending.append((8,'Final'))
+        wav = Path(out.state) / 'prepared.wav'
+        wav.write_bytes(b'test')
+        out._ready(worker, 6, (wav, None))
+        out._fallback(worker, 'Render failed')
+        out._fallback(worker, 'Late failure from the same job')
+        self.assertFalse(wav.exists())
+        self.assertEqual(list(out.pending), [(6,'First queued'), (7,'Second queued'), (8,'Final')])
+        self.assertEqual(out.current, (5,'Current phrase'))
+        worker.close.assert_called_once_with()
+
+    def test_cancelled_system_voice_cannot_finish_the_new_reply(self):
+        out = self.voice.output
+        old = out.system = Mock()
+        out.backend = 'system'
+        out.current = (1, 'Cancel')
+        out.stop()
+        self.assertIsNone(out.system)
+        old.stop.assert_called_once_with()
+        out.system = Mock()
+        out.current = (2, 'Keep this')
+        out._system_state(SimpleNamespace(name='Ready'), old)
+        self.assertEqual(out.current, (2, 'Keep this'))
+        out._system_state(SimpleNamespace(name='Ready'), out.system)
         self.assertIsNone(out.current)
 
     def test_missing_face_layer_renders_backup_in_the_same_paint(self):

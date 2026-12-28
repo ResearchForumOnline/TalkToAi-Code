@@ -307,8 +307,12 @@ class SpeechOutput(QObject):
                                 self.system = None
                                 raise RuntimeError('Set up a male voice under Call options → Set up local voice and microphone models.')
                             self.system.setVoice(voice)
-                        self.system.stateChanged.connect(self._system_state)
-                        self.system.sayingWord.connect(lambda word,*_: self.word.emit(word) if self.current else None)
+                        # A cancelled backend may still post its final Qt events.
+                        self.system.stateChanged.connect(
+                            lambda state, voice=self.system: self._system_state(state, voice))
+                        self.system.sayingWord.connect(
+                            lambda word, *_, voice=self.system:
+                            self.word.emit(word) if voice is self.system and self.current else None)
                     if self.system.state()==QTextToSpeech.State.Error:
                         raise RuntimeError('No system speech voice is available.')
                     self.deadline.start(60000)
@@ -345,15 +349,20 @@ class SpeechOutput(QObject):
         self._pump()
 
     def _ready(self, runner, job, result):
-        if runner is not self.runner or job not in self.waiting:
-            _discard_wav(result[0])
+        if runner is not self.runner or job not in self.waiting or job in self.ready:
+            # A repeated delivery can reference the very same WAV. Its current
+            # owner must finish using it before it is removed.
+            file = result[0]
+            if (file != getattr(self, 'playing_file', None)
+                    and not any(f == file for f, _ in self.ready.values())):
+                _discard_wav(file)
             return
         self.ready[job] = result
         self.prepared.emit(*result)
         self._pump()
 
-    def _system_state(self, state):
-        if self.current is None:
+    def _system_state(self, state, voice):
+        if voice is not self.system or self.current is None:
             return
         if state.name == 'Speaking':
             self.started.emit(None)
@@ -386,6 +395,8 @@ class SpeechOutput(QObject):
         self.runner = None
         self.pending.extendleft(reversed(list(self.waiting.items())))
         self.waiting.clear()
+        for file, _track in self.ready.values():
+            _discard_wav(file)
         self.ready.clear()
         self.backend = 'system'
         self.deadline.stop()
@@ -419,7 +430,9 @@ class SpeechOutput(QObject):
             _discard_wav(self.playing_file)
             self.playing_file = None
         if self.system is not None:
-            self.system.stop()
+            system, self.system = self.system, None
+            system.stop()
+            system.deleteLater()
         # A renderer with no queued work can speak the next turn without loading again.
         if self.runner and discard_runner:
             runner, self.runner = self.runner, None
