@@ -25,6 +25,52 @@ class ProjectTests(unittest.TestCase):
         self.root.mkdir()
         self.tools = agent_core.ProjectTools(self.root,True,project_only=True)
 
+    def test_native_starter_paths_are_local_fresh_and_opt_in(self):
+        expected = dict(device='pcm.zm', raster='raster.zm', inference='block.zm', views='views.zm')
+        self.assertEqual({k:v[1] for k,v in zm.NATIVE_STARTERS.items()},expected)
+        for kind in expected:
+            folder = zm.starter_target(self.tools,kind)
+            self.assertEqual(folder.parent,self.root)
+            self.assertFalse(folder.exists())
+            folder.mkdir()
+            again = zm.starter_target(self.tools,kind)
+            self.assertNotEqual(folder,again)
+            again.write_text('keep',encoding='utf8')
+            self.assertNotEqual(zm.starter_target(self.tools,kind),again)
+            self.assertEqual(again.read_text(encoding='utf8'),'keep')
+        with self.assertRaises(ValueError):
+            zm.starter_target(self.tools,'../views')
+        self.tools.act = False
+        with self.assertRaises(PermissionError):
+            zm.starter_target(self.tools,'device')
+
+    @unittest.skipUnless(os.environ.get('QT_QPA_PLATFORM') == 'offscreen',
+                         'Workbench UI regression requires offscreen Qt')
+    def test_native_starter_revalidates_destination_and_compiler_before_launch(self):
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest('PySide6 is unavailable')
+        from zmath_workbench import ZMathDialog
+        app = QApplication.instance() or QApplication([])
+        compiler = zm.Compiler(self.home/zm.EXECUTABLE,'a'*64)
+        with patch.object(zm,'preferred_compiler',return_value=compiler) as selected:
+            dialog = ZMathDialog(self.tools,'',{},lambda _: None)
+            self.addCleanup(dialog.reject)
+            with patch.object(dialog,'launch') as launch:
+                folder = zm.starter_target(self.tools,'views')
+                folder.mkdir()
+                dialog.create_starter('views',folder)
+                launch.assert_not_called()
+                fresh = zm.starter_target(self.tools,'views')
+                selected.return_value = zm.Compiler(compiler.path,'b'*64)
+                dialog.create_starter('views',fresh)
+                launch.assert_not_called()
+                self.assertIn('compiler changed',dialog.state.text())
+                dialog.create_starter('views',fresh)
+                launch.assert_called_once_with('starter',['new','views',str(fresh)])
+        self.assertIsNotNone(app)
+
     def test_print_only_program_does_not_display_a_python_null_result(self):
         import json
         from zmath_project import response

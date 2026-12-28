@@ -4,7 +4,14 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [9.9 release notes](store/RELEASE_NOTES_1.18.4.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [9.9 release notes](store/RELEASE_NOTES_1.18.5.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+
+## New in 9.9.5
+
+* **Start a ZMath project from the editor.** In Act mode, choose **Check or run .zm → Native starters…**. Pick a device, raster, inference or matrix example and choose **Create folder**. Review its source, then choose **Check** or **Run**. The desktop packages include ZMath Code 0.1.14. Compiling the C example separately requires a C compiler.
+* **Check speech animation before drawing.** ZMath validates the face mesh and texture coordinates for each active speech shape. [How the renderer works](native/person-signal/README.md).
+* **Respect small model limits.** If a context limit below 8,192 tokens is supplied to the local planner, both the memory estimate and the selected context now use it.
+* **Stay on the stable release channel.** Update checks skip draft and prerelease builds. [Release details](store/RELEASE_NOTES_1.18.5.0.md).
 
 ## New in 9.9.4
 
@@ -73,7 +80,7 @@ The desktop call renderer computes the current pose from timing, audio levels an
 
 **Video options → Ultra motion** targets 30 frames per second. Low power targets 15. Turn off **Motion** for a still picture. To build from source, run `python scripts/build-person-signal.py native` with a C++ compiler before launching the app. Without that library the portraits and hand controls use simplified fallbacks.
 
-Run `python studio.py --agent-zero` to launch the separate Agent Zero edition. For a Windows build, run `./store/build-payload.ps1 -BuildName 9.9.4-zero -AgentZero` in the normal Windows build environment. Its settings and call histories live under `TalkToAiCode-AgentZero` in the local application data directory. It reads installed voice engine locations on first use. The standard edition keeps its own profile.
+Run `python studio.py --agent-zero` to launch the separate Agent Zero edition. For a Windows build, run `./store/build-payload.ps1 -BuildName 9.9.5-zero -AgentZero` in the normal Windows build environment. Its settings and call histories live under `TalkToAiCode-AgentZero` in the local application data directory. It reads installed voice engine locations on first use. The standard edition keeps its own profile.
 
 The separate edition starts with [Agent Zero](https://huggingface.co/shafire/Agent-Zero-GGUF) for the hooded character and Studio, and [AI Person Agent Zero](https://huggingface.co/shafire/AI-Person-Agent-Zero-GGUF) for the original character. The local Ollama tags are `agent-zero:iq4-xs` and `ai-person-agent-zero:iq4-xs`. Weights are separate. If a tag is unavailable, open **Models** or pick **Auto**. Studio starts at **Max** effort in this profile. In calls, **Deep dive** requests more detail and **Quick chat** skips extra review.
 
@@ -171,13 +178,13 @@ Use **New session in folder…** to work on a different drive. **Memory** shows 
 
 ## Install
 
-The GitHub downloads below are for **9.9.3**. Compare your file’s SHA-256 with the [published checksums](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.3/SHA256SUMS.txt) before opening it.
+The GitHub downloads below are for **9.9.4**. Compare your file’s SHA-256 with the [published checksums](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.4/SHA256SUMS.txt) before opening it.
 
 | System | Download | Install and open |
 | --- | --- | --- |
-| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.3/TalkToAi-Code-9.9.3-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. The GitHub installer is unsigned. |
-| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.3/TalkToAi-Code-9.9.3-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
-| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.3/TalkToAi-Code-9.9.3-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.3/TalkToAi-Code-9.9.3-Linux-x86_64.tar.gz) | Make the AppImage executable and open it. If it won’t launch, extract the desktop archive. From the extracted folder, run `./TalkToAiCode/TalkToAiCode` directly or `./install.sh` for an applications-menu entry. Both require glibc 2.35 or newer. |
+| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.4/TalkToAi-Code-9.9.4-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. The GitHub installer is unsigned. |
+| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.4/TalkToAi-Code-9.9.4-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
+| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.4/TalkToAi-Code-9.9.4-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.4/TalkToAi-Code-9.9.4-Linux-x86_64.tar.gz) | Make the AppImage executable and open it. If it won’t launch, extract the desktop archive. From the extracted folder, run `./TalkToAiCode/TalkToAiCode` directly or `./install.sh` for an applications-menu entry. Both require glibc 2.35 or newer. |
 
 **Upgrading an existing installation?** For the Windows installer or an AppImage from 9.6.6 or later, choose **About & updates → Check GitHub for updates**. The Microsoft Store manages its own installations. For macOS or the Linux archive, choose **About & updates → Open GitHub release notes** and download the matching package.
 

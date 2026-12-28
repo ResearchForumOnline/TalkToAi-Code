@@ -29,10 +29,16 @@ GUIDANCE = (
     'the word then convert with pack5(unv14(word) - 16). Never infer encoding from bits. '
     'Integer vectors use vec, len(v), zeros(n) and v[i]. Use dot for equal-length integer '
     'vectors and zdot only for equal-length packed ZMath signed vectors. '
-    'The bundled CLI is 0.1.13. For a native Windows starter use zmath new desktop DigitLab. '
+    'The bundled CLI is 0.1.14. Native starters in Check or run .zm include device (PCM), '
+    'raster (graphics), inference (V14) and views (padded matrices). The CLI equivalent '
+    'is zmath new inference MyBlock, substituting the desired starter and a fresh folder. '
+    'The VM runs the standalone example. Native builds are separate. '
+    'For a native Windows starter use zmath new desktop DigitLab. '
     'Export trusted modules with emit-host FILE.zm -o name.h --bind sample:i16,pixel:u8 '
-    'for C17 or C++11. A typed read takes i64 and a write takes i64 plus the value and '
-    'returns void. Keep device handles in a platform adapter. Check errors before publishing '
+    'for C17 or C++11. A typed read takes an i64 index. For a strided view such as '
+    'activation:f16:2d use i64 row and column indices and specify stride in elements. '
+    'Writes append a value argument and return void. Keep device handles in a platform '
+    'adapter. Check errors before publishing '
     'buffer writes. For per-operation callbacks, omit the storage suffix. '
     'Keep native access explicit, validate callback results and preserve the VM fallback. '
     'The VM has no shell, network or file APIs. The Check or run .zm dialog works on a single '
@@ -96,6 +102,11 @@ From a terminal with ZMath Code on your PATH, you can also use
 
     zmath check main.zm
     zmath run main.zm
+
+**Try a native starter.** With ZMath Code 0.1.14, choose **Native starters…**
+in **Check or run .zm**. Create a separate example folder and review the
+source. Run **main** without arguments for the small VM test. See the new
+folder's README.md for the separate native build and its requirements.
 '''
 
 EXECUTABLE = 'zmath.exe' if os.name == 'nt' else 'zmath'
@@ -168,6 +179,33 @@ def compiler_suggestion(project):
         except (OSError, ValueError, RuntimeError):
             continue
     return ''
+
+
+# CLI starter, display name, standalone entry file and observed VM result.
+NATIVE_STARTERS = {
+    'device': ('Device audio', 'pcm.zm',
+               'Convert synthetic audio to 16-bit PCM. Expect 960 samples for 480 stereo frames. No sound is played.'),
+    'raster': ('Raster graphics', 'raster.zm',
+               'Test one triangle. Expect 6 covered pixels. The separate native renderer draws a sunset.'),
+    'inference': ('V14 inference', 'block.zm',
+                  'Test signed V14 weights and normalization. Expect 1. The native test runs a small feed-forward block with synthetic data.'),
+    'views': ('Strided tensor views', 'views.zm',
+              'Test a four-element projection. Expect 5. The native test reads padded FP16, BF16 and V14 buffers.'),
+}
+
+
+def starter_target(tools, kind):
+    """Only offer a fresh top-level directory. Never reuse a file, directory or link."""
+    if not tools.act:
+        raise PermissionError('Switch to Act mode to create a native starter.')
+    if kind not in NATIVE_STARTERS:
+        raise ValueError('Choose a listed native starter.')
+    for number in range(1,101):
+        folder = 'ZMath-' + kind + (f'-{number}' if number > 1 else '')
+        target = tools.root / folder
+        if not os.path.lexists(target) and tools.path(folder) == target:
+            return target
+    raise FileExistsError('Choose a different project or move an existing starter folder.')
 
 
 def read_source(tools, relative):

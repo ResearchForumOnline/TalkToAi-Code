@@ -29,6 +29,20 @@ class ModelMemory(unittest.TestCase):
                                           context_limit=limit, effort=effort)
                     self.assertEqual(plan.num_ctx, expected)
 
+    def test_small_model_limit_also_applies_to_placement_and_fallback(self):
+        size = 3*GIB
+        budget = decide('memory_needed', size, 4096)
+        ram = (budget*10 + 6)//7
+        self.assertEqual(decide('placement', ram, 0, 0, size), 4)
+        for hardware, expected in (({}, 'unknown'), ({'ram_bytes': ram}, 'cpu'),
+                                   ({'ram_bytes': ram-1}, 'too_large')):
+            plan = auto_tune.plan(hardware, model_bytes=size, context_limit=4096,
+                                  configured_ctx=65536, effort='max')
+            self.assertEqual((plan.num_ctx, plan.placement), (4096, expected))
+        self.assertEqual(auto_tune.plan({}, context_limit=3073).num_ctx, 3073)
+        self.assertEqual(decide('placement_for_context', ram, 0, 0, size, 0), -1)
+        self.assertEqual(decide('placement_for_context', ram, 0, 0, size, 8193), -1)
+
     def test_gpu_fit_boundary_and_no_double_counting_shared_memory(self):
         size = 6*GIB
         minimum = decide('memory_needed', size, 8192)

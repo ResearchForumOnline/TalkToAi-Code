@@ -101,26 +101,28 @@ def plan(hardware, *, model='', model_bytes=0, configured_ctx=8192, context_limi
     vram = measured_bytes(hardware.get('vram_bytes'))
     model_bytes = measured_bytes(model_bytes)
     unified = int(bool(hardware.get('unified_memory')))
-    minimum = inference_rule('memory_needed', model_bytes, 8192)
-    total_budget = inference_rule('memory_budget', ram, vram, unified, minimum)
-    slot = inference_rule('placement', ram, vram, unified, model_bytes)
-    placement = ('unknown', 'cpu', 'split', 'gpu', 'too_large')[slot]
     limit = context_limit if type(context_limit) is int and 0 < context_limit < 2**63 else 0
+    floor = min(limit, 8192) if limit else 8192
+    minimum = inference_rule('memory_needed', model_bytes, floor)
+    total_budget = inference_rule('memory_budget', ram, vram, unified, minimum)
+    slot = inference_rule('placement_for_context', ram, vram, unified, model_bytes, floor)
+    placement = ('unknown', 'cpu', 'split', 'gpu', 'too_large')[slot]
     chosen = inference_rule('plan_context', model_bytes, total_budget, slot, configured_ctx, limit,
                             {'low': 0, 'max': 2}.get(effort, 1))
     if placement == 'unknown':
         notes.append('Memory or model size is unknown, so the context size stays as set.'
                      if chosen == configured_ctx else 'The model limit reduces the saved context size.')
         return Plan(chosen, placement, options, tuple(notes), model_bytes)
+    label = f'{chosen // 1024}K' if chosen % 1024 == 0 else f'{chosen:,} tokens'
     if placement == 'too_large':
-        notes.append(f'This model needs about {minimum / GIB:.0f} GB with an 8K '
+        notes.append(f'This model needs about {minimum / GIB:.0f} GB for the {label} '
                      f'context; about {total_budget / GIB:.0f} GB is usable here. It may not load, or will be very slow. '
                      'A smaller model is the reliable choice.')
-        return Plan(8192, 'too_large', options, tuple(notes), model_bytes)
+        return Plan(chosen, 'too_large', options, tuple(notes), model_bytes)
 
     where = {'gpu': 'It fits on the graphics card', 'split': 'It is shared between the graphics card and main memory',
              'cpu': 'It runs on the processor'}[placement]
-    notes.append(f'{where}. Context {chosen // 1024}K is the largest size estimated to fit in memory'
+    notes.append(f'{where}. Context {label} is the largest size estimated to fit in memory'
                  + (' at this Effort level.' if chosen < 65536 and effort != 'max' else '.'))
     if placement != 'gpu':
         notes.append('Replies will be slower than on a larger graphics card; the app waits for them instead of timing out.')

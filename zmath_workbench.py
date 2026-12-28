@@ -82,6 +82,8 @@ class ZMathDialog(QDialog):
         row = QHBoxLayout()
         self.file_label = line(row,'Project source file')
         self.browse = button(row,'Open .zm…',self.choose_file)
+        self.starters = button(row,'Native starters…',self.choose_starter)
+        self.starters.setToolTip('Create a local example with a trusted ZMath Code 0.1.14 compiler.')
         layout.addLayout(row)
         tip = QLabel('Review the saved file below. Check compiles it locally. Run executes the function '
                      'in the ZMath VM. This view supports standalone files without package imports.')
@@ -149,13 +151,14 @@ class ZMathDialog(QDialog):
             self.load(relative)
         else:
             self.file_label.setText(str(self.tools.root))
-            self.state.setText('Open a saved project .zm file to begin.')
+            self.state.setText('Open a saved .zm file or choose a native starter.')
 
     def update_buttons(self):
         idle = self.process is None
         for item in (self.browse,self.choose,self.reset,self.entry,self.arguments):
             item.setEnabled(idle)
         ready = idle and bool(self.compiler and self.source and self.tools.act)
+        self.starters.setEnabled(idle and bool(self.compiler and self.tools.act))
         self.check.setEnabled(ready)
         self.run.setEnabled(ready)
         self.stop.setVisible(not idle)
@@ -197,6 +200,66 @@ class ZMathDialog(QDialog):
             return
         self.output.clear()
         self.update_compiler()
+
+    def choose_starter(self):
+        dialog = QDialog(self)
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.setWindowTitle('Native starters · ZMath Code 0.1.14')
+        dialog.setMinimumWidth(410)
+        layout = QVBoxLayout(dialog)
+        options = QComboBox()
+        options.setAccessibleName('Native example')
+        for kind,(name,entry,_) in zm.NATIVE_STARTERS.items():
+            options.addItem(f'{name} · {entry}',kind)
+        layout.addWidget(options)
+        summary = QLabel()
+        summary.setTextFormat(Qt.PlainText)
+        summary.setWordWrap(True)
+        layout.addWidget(summary)
+        row = QHBoxLayout()
+        create = QPushButton('Create folder')
+        cancel = QPushButton('Cancel')
+        cancel.setDefault(True)
+        create.clicked.connect(dialog.accept)
+        cancel.clicked.connect(dialog.reject)
+        row.addWidget(cancel)
+        row.addWidget(create)
+        layout.addLayout(row)
+
+        def describe():
+            kind = options.currentData()
+            try:
+                folder = zm.starter_target(self.tools,kind)
+                dialog.target = folder
+                summary.setText(zm.NATIVE_STARTERS[kind][2] +
+                    f'\n\nCreate {folder.name} in this project with ZMath source, C files and instructions. '
+                    'Nothing is built or run automatically.')
+                create.setEnabled(True)
+            except (OSError,ValueError,RuntimeError) as exc:
+                summary.setText(str(exc))
+                create.setEnabled(False)
+        options.currentIndexChanged.connect(describe)
+        describe()
+        if dialog.exec() == QDialog.Accepted:
+            self.create_starter(options.currentData(),dialog.target)
+
+    def create_starter(self, kind, target):
+        if self.process or not self.compiler:
+            return
+        try:
+            if target != zm.starter_target(self.tools,kind):
+                self.state.setText('The folder changed. Choose a native starter again.')
+                return
+            if zm.preferred_compiler(self.config,self.tools.root) != self.compiler:
+                self.update_compiler()
+                self.state.setText('The compiler changed. Review your selection before continuing.')
+                return
+        except (OSError,ValueError,RuntimeError) as exc:
+            self.state.setText(str(exc))
+            return
+        self.pending_starter = kind,target.name
+        self.output.clear()
+        self.launch('starter',['new',kind,str(target)])
 
     def choose_file(self):
         name,_ = QFileDialog.getOpenFileName(self,'Open project source',str(self.tools.root),
@@ -244,6 +307,9 @@ class ZMathDialog(QDialog):
         except (OSError, ValueError, RuntimeError) as exc:
             self.state.setText(str(exc))
             return
+        self.launch(action,['bridge'],line)
+
+    def launch(self, action, args, line=None):
         self.action = action
         self.reply = bytearray()
         self.stopped = ''
@@ -260,12 +326,14 @@ class ZMathDialog(QDialog):
         process.readyReadStandardError.connect(lambda: process.readAllStandardError())
         process.finished.connect(self.finish)
         process.errorOccurred.connect(self.failed)
-        self.state.setText('Checking source…' if action=='check' else 'Running locally…')
+        self.state.setText({'check':'Checking source…','run':'Running locally…',
+                            'starter':'Creating starter files…'}[action])
         self.update_buttons()
         self.timer.start(15000)
-        process.start(str(self.compiler.path),['bridge'])
+        process.start(str(self.compiler.path),args)
         if self.process is process:
-            process.write(line)
+            if line is not None:
+                process.write(line)
             process.closeWriteChannel()
 
     def receive(self):
@@ -288,7 +356,20 @@ class ZMathDialog(QDialog):
         self.process = None
         self.update_buttons()
         if self.stopped or code or status!=QProcess.NormalExit:
+            if self.action == 'starter':
+                self.output.setPlainText('Check the destination and choose a trusted ZMath Code 0.1.14 compiler. '
+                                         'A partial folder may remain.')
             self.state.setText(self.stopped or f'The compiler exited with code {code}.')
+            return
+        if self.action == 'starter':
+            kind,folder = self.pending_starter
+            _,entry,description = zm.NATIVE_STARTERS[kind]
+            self.load(str(Path(folder)/entry))
+            if self.source:
+                self.state.setText(f'Created {folder} · Review before running')
+                self.output.setPlainText('Check the source, then Run main with empty arguments for the VM test.\n\n'
+                                         + description + f'\n\nFor a native build, review {folder}/README.md '
+                                         'and the C source. A separate C compiler is required.')
             return
         try:
             ok, message, names = zm.response(self.action, self.reply)

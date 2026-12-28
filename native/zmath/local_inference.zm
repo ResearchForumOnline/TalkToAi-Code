@@ -41,7 +41,13 @@ fn memory_budget(ram: i64, vram: i64, unified: i64, minimum: i64) -> i64:
     return system
 
 fn placement(ram: i64, vram: i64, unified: i64, weights: i64) -> i64:
-    let minimum = memory_needed(weights, 8192)
+    return placement_for_context(ram, vram, unified, weights, 8192)
+
+# Some engines report a hard limit smaller than the lowest user preset.
+fn placement_for_context(ram: i64, vram: i64, unified: i64, weights: i64, tokens: i64) -> i64:
+    if tokens <= 0 or tokens > 8192:
+        return -1
+    let minimum = memory_needed(weights, tokens)
     let usable = memory_budget(ram, vram, unified, minimum)
     if usable < 0:
         return -1
@@ -87,8 +93,8 @@ fn plan_context(weights: i64, usable: i64, where: i64, saved: i64, limit: i64, e
         ceiling = 65536
     ceiling = max(ceiling, saved)
     if limit > 0:
-        ceiling = min(ceiling, max(8192, limit))
-    let best = 8192
+        ceiling = min(ceiling, limit)
+    let best = min(8192, ceiling)
     if where == 4:
         return best
     for i in range(1, 4):

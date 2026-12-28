@@ -50,6 +50,8 @@ def check_mouth(lib):
         assert render([1], -1, small) == 178
         assert render([0, 1], -1, small) == 94
         assert render([0.25, 0.75], 12, small) == 115
+        # Noncontiguous IDs must address the original rig row and material.
+        assert render([0.25] + [0]*14 + [0.75], 12, small) == 115
         assert render([1/16]*16, 0, small) == 136
         assert render([0.98], 0, small) == 178
     for bad in ([], [0.96], [0.6, 0.45], [-0.1, 1], [float('nan')]):
@@ -60,7 +62,23 @@ def check_mouth(lib):
         rig[index] = float('nan')
         render([1], 0, expect_rejection=True)
         rig[index] = saved
-    print('Speech mesh passed both sizes, all 16 layers and invalid inputs.')
+    # The final texture coordinate of the final active row is checked before
+    # compositing. An inactive row with bad data must never be sampled.
+    sparse = [0]*15 + [1]
+    for column in (0, stride-5, stride-4, stride-3, stride-2, stride-1):
+        index = 15*stride + column
+        saved = rig[index]
+        for bad in (-4097, 4097, float('inf'), float('nan')):
+            rig[index] = bad
+            render(sparse, -1, expect_rejection=True)
+        assert render([1], -1) == 178
+        rig[index] = saved
+    assert render(sparse, -1) == 94
+    # Private 2D output and normalized weights must not leak between calls.
+    cases = [([1], 178), (sparse, 94), ([1/16]*16, 136)] * 2
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(lambda case: render(case[0], 0), cases)) == [v for _, v in cases]
+    print('Speech mesh passed both sizes, 16 layers, sparse rows, invalid inputs and concurrent rendering.')
 
 
 def check_hands(lib):

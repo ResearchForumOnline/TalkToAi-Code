@@ -3,7 +3,7 @@
 # kind: 0 ordinary, 1 avatar identity, 2 offer, 3 detail offer, 4 stock sign-off.
 # kept counts earlier sentences still present. remaining counts later candidates.
 # Explicit repeats, quotations and structured answers bypass this filter.
-# Regenerate with ZMath Code 0.1.13: zmath emit-host native/zmath/call_speech.zm -o NEW_DIRECTORY/call_speech.py
+# Regenerate with ZMath Code 0.1.14: zmath emit-host native/zmath/call_speech.zm -o NEW_DIRECTORY/call_speech.py
 fn keep_sentence(words: i64, kept: i64, remaining: i64, kind: i64, duplicate: i64, recent: i64, requested: i64, prior_offer: i64) -> i64:
     if words < 0 or words > 1600 or kept < 0 or kept > 1600 or remaining < 0 or remaining > 1600:
         return -1

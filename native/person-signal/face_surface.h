@@ -39,7 +39,6 @@ inline Colour read(const Pixel* src,int w,int h,float x,float y){
     return out;
 }
 struct Layer {
-    float weight;
     const Pixel* texture;
     const float* verts;
     float light[2][2][3];
@@ -50,40 +49,12 @@ struct Surface {
     const Pixel* frame;
     Camera cam;
     Layer layers[N];
-    Point pos[COUNT];
-    float alpha[COUNT];
-
-    // These ports stage a complete speech mesh. The renderer touches the
-    // output pixels only after the ZMath projection succeeds.
-    static int read_weight(void* state,int64_t index,double* value){
-        const Surface& s=*static_cast<Surface*>(state);
-        if(index<0 || index>=s.n)return 0;
-        *value=s.layers[index].weight;
-        return 1;
-    }
-    static int use_weight(void* state,int64_t index,double value,int64_t* ok){
-        Surface& s=*static_cast<Surface*>(state);
-        if(index<0 || index>=s.n || !(value>0 && value<=1))return 0;
-        s.layers[index].weight=float(value);
-        *ok=1;
-        return 1;
-    }
-    static int read_coord(void* state,int64_t index,int64_t offset,double* value){
-        const Surface& s=*static_cast<Surface*>(state);
-        // Position zero is jaw travel, immediately before vertex zero.
-        if(index<0 || index>=s.n || offset<0 || offset>=STRIDE)return 0;
-        *value=s.layers[index].verts[offset-1];
-        return std::fabs(*value)<=4096;
-    }
-    static int set_point(void* state,int64_t index,double x,double y,double opacity,int64_t* ok){
-        Surface& s=*static_cast<Surface*>(state);
-        if(index<0 || index>=COUNT || std::fabs(x)>1000000 || std::fabs(y)>1000000 ||
-           !(opacity>=0 && opacity<=1))return 0;
-        s.pos[index]={float(x),float(y)};
-        s.alpha[index]=float(opacity);
-        *ok=1;
-        return 1;
-    }
+    float mix[N];
+    // Private [vertex, x/y/opacity] view. No pixel is touched until the
+    // entire projected mesh and all active texture coordinates are valid.
+    float projected[COUNT*3];
+    Point position(int i) const { return {projected[3*i],projected[3*i+1]}; }
+    float opacity(int i) const { return projected[3*i+2]; }
 
     // Rotate the lower face about the hinge behind the cheeks. Fade at the
     // ears and below the chin, retaining the photographed jawline and neck.
@@ -120,7 +91,7 @@ struct Surface {
             for(int k=0;k<2;k++){
                 int j=(sx?15:1)*NY+(sy?5:1)+k;
                 const float* uv=layer.verts+5*j;
-                Point p=pos[j];
+                Point p=position(j);
                 for(int i=-4;i<=4;i+=2){
                     Colour bg=read(out,w,h,p.x,p.y+cam.scale*i);
                     Colour fg=read(layer.texture,SIZE,SIZE,uv[3],uv[4]+i);
@@ -131,7 +102,7 @@ struct Surface {
         }
     }
     void triangle(int ia,int ib,int ic){
-        Point a=pos[ia],b=pos[ib],c=pos[ic];
+        Point a=position(ia),b=position(ib),c=position(ic);
         float bx=b.x-a.x, by=b.y-a.y, cx=c.x-a.x,cy=c.y-a.y;
         float det=bx*cy-cx*by;
         if(std::fabs(det)<.0001f)return;
@@ -145,7 +116,7 @@ struct Surface {
             float t=((y-a.y)*bx-(x-a.x)*by)*inv;
             float r=1-s-t;
             if(std::min({r,s,t})<-.00005f)continue;
-            float blend=smooth(alpha[ia]*r+alpha[ib]*s+alpha[ic]*t);
+            float blend=smooth(opacity(ia)*r+opacity(ib)*s+opacity(ic)*t);
             if(blend<.002f)continue;
             float u=limit((r*(ia/NY)+s*(ib/NY)+t*(ic/NY)-1)/14,0,1);
             float v=limit((r*(ia%NY)+s*(ib%NY)+t*(ic%NY)-1)/5,0,1);
@@ -159,7 +130,7 @@ struct Surface {
                 const auto& z=layer.light;
                 for(int j=0;j<3;j++){
                     float correction=(1-u)*(z[0][0][j]*(1-v)+z[0][1][j]*v)+u*(z[1][0][j]*(1-v)+z[1][1][j]*v);
-                    col.v[j]+=layer.weight*(fg.v[j]+correction);
+                    col.v[j]+=mix[l]*(fg.v[j]+correction);
                 }
             }
             Pixel* pixel=out+(y*w+x)*4;
@@ -168,24 +139,26 @@ struct Surface {
     }
     bool draw(const Pixel* atlas,const float* rig,const float* weights,float target){
         float sum=0;
+        uint8_t slots[N];
         n=0;
         for(int i=0;i<N;i++){
             if(!std::isfinite(weights[i])||weights[i]<0||weights[i]>1.001f)return false;
             if(weights[i]<.001f)continue;
+            slots[n]=static_cast<uint8_t>(i);
+            mix[n]=weights[i];sum+=weights[i];
             Layer& layer=layers[n++];
-            layer.weight=weights[i];sum+=weights[i];
             layer.texture=atlas+i*SIZE*SIZE*4;
             layer.verts=rig+i*STRIDE+1;
-            // UVs stay in the native texture sampler. Reject bad input
-            // before converting texture positions to integer offsets.
-            for(int j=0;j<COUNT;j++){
-                const float* v=layer.verts+5*j;
-                if(!(std::fabs(v[3])<=4096 && std::fabs(v[4])<=4096))return false;
-            }
         }
         static_assert(NX==17 && NY==9 && N==16,"Check the speech grid in mouth.zm");
         const float* m=cam.m;
-        const zmi_mouth_ports ports={this,read_weight,use_weight,read_coord,set_point};
+        const size_t active=static_cast<size_t>(n);
+        // Normalization writes directly to the same float precision used for
+        // texture mixing. Slots preserve the original IDs of sparse layers.
+        const zmi_mouth_ports ports={
+            nullptr, {slots,active}, {mix,active}, {mix,active},
+            {rig,N*STRIDE,N,STRIDE,STRIDE}, {projected,COUNT*3,COUNT,3,3}
+        };
         const zmh_result mesh=zmh_mouth_compose(&ports,n,sum,target,cam.scale,cam.offset,
                                                  m[0],m[1],m[2],m[3],m[4],m[5],m[6],m[7],m[8]);
         if(mesh.error)return false;

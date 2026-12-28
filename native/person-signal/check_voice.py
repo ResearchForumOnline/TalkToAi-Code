@@ -65,7 +65,7 @@ def compare(got, expected):
 def check(compiler, library):
     with tempfile.TemporaryDirectory() as work:
         bindings = {'voice': 'read_pcm,save_pcm', 'joints': 'submit', 'fingers': 'place',
-                    'mouth': 'weight,normalize,sample,project'}
+                    'mouth': 'slot:u8,weight:f32,normalize:f32,sample:f32:2d,project:f32:2d'}
         for name, ports in bindings.items():
             source = HERE / (name+'.zm')
             out = Path(work) / (name+'.h')

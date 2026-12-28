@@ -3,7 +3,7 @@
 ; %LOCALAPPDATA%\TalkToAiCode, so upgrades/uninstalls do not erase it.
 
 #define AppName "TalkToAi Code"
-#define AppVersion "9.9.4"
+#define AppVersion "9.9.5"
 #define AppExeName "TalkToAiCode.exe"
 #ifndef PayloadDirectory
   #define PayloadDirectory "dist-studio-store\TalkToAiCode"
@@ -17,7 +17,7 @@ AppPublisher=TalkToAI
 AppCopyright=Copyright (c) 2026 TalkToAI contributors
 VersionInfoCompany=TalkToAi
 VersionInfoDescription=TalkToAi Code from TalkToAi.org
-AppPublisherURL=https://talktoai.org/TALKTOAIcode/
+AppPublisherURL=https://talktoai.org/talktoai-code/
 AppSupportURL=https://github.com/ResearchForumOnline/TalkToAi-Code/issues
 DefaultDirName={localappdata}\Programs\TalkToAi Code
 DefaultGroupName={#AppName}

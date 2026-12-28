@@ -18,16 +18,16 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '0.1.13'
+VERSION = '0.1.14'
 RELEASE = 'https://github.com/ResearchForumOnline/ZMath-Code/releases/download/v' + VERSION + '/'
 ARCHIVES = {
     # Checksums of the official archives on GitHub, independent of the build environment.
-    'zmath-0.1.13-darwin-amd64.tar.gz': 'beeefe03ab8c6958c81d56a8fcd81c9c53d06964ee86f78276d7cdba378ed9ac',
-    'zmath-0.1.13-darwin-arm64.tar.gz': 'f088e965917bd9d5d58933582944dbd3037a224fc1baeda5a38d22566a8e7426',
-    'zmath-0.1.13-linux-amd64.tar.gz': '9146b09a9d3ae31fba212913ec06b9ce997ce70820aadaea6f3a4ba527e2703f',
-    'zmath-0.1.13-linux-arm64.tar.gz': '8ea77b34dd7190b45d984b5049128a8ac79031d301b3b1c658a7ea6a905301cc',
-    'zmath-0.1.13-windows-amd64.zip': '341445104c98307f8d769e7dce597cfda9796798debe94db4a8d09558a86a96e',
-    'zmath-0.1.13-windows-arm64.zip': '3aa697ce86de75679858d51f3343b0d654a309a7c25fc4544ba7fd99ff015fa1',
+    'zmath-0.1.14-darwin-amd64.tar.gz': 'c8d2f892814c1325d026d1e14caaf6ae43e1b57a5296670debd1c147f65ce83f',
+    'zmath-0.1.14-darwin-arm64.tar.gz': 'a465acdcc34d3706fa3c2b1f5bc898005c7c7c690c4ad2e30528c59daa417f09',
+    'zmath-0.1.14-linux-amd64.tar.gz': '2c8aa7151f1618e16fc2492b8185c8e54f15ddfbef63a79a0d13a54f46ba9182',
+    'zmath-0.1.14-linux-arm64.tar.gz': 'e8185a84b123c14eaeebec92a0102a20c6778280ba193daf36f77300ca2afd99',
+    'zmath-0.1.14-windows-amd64.zip': 'f95836a6adfa5256ba61627229405e545a941461ecbcaa312915a63c7e63a214',
+    'zmath-0.1.14-windows-arm64.zip': '1d82bd8e39c523211438c336a4b00ad012e371e364ccd8e01b26a92fd201900c',
 }
 NOTICES = ('LICENSE', 'NOTICE', 'LICENSE-GO', 'LICENSE-SYS', 'LICENSE-TERM')
 LIMIT = 16 * 1024 * 1024
@@ -100,7 +100,10 @@ def check(exe):
         answer = json.loads(invoke('bridge', input=(json.dumps(request)+'\n').encode('ascii')))
         if answer.get('ok') is not True or answer.get('value') != 11 or answer.get('type') != 'i64':
             raise RuntimeError('Invalid packaged ZMath vector bridge reply')
-        print(version, 'V14 bridge passed')
+        invoke('new', 'views', 'sample')
+        if invoke('run', 'sample/views.zm').strip() != b'5':
+            raise RuntimeError('Invalid ZMath typed matrix example')
+        print(version, 'V14 bridge and typed matrix example passed')
 
 
 def stage(folder, archive):

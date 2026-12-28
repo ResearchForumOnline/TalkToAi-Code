@@ -1,17 +1,19 @@
 # Speech surface in mouth-local millimetres. Each active layer contains
 # jaw travel followed by 17 columns of 9 registered XYZ and texture vertices.
-# Only the three spatial components enter the projection.
+# Each row of the rig has one jaw sample and 153 XYZUV records.
 
 # The interpreter blends two flat test surfaces. The native host replaces
-# these four functions with checked access to its staged frame.
+# these functions with typed views of the rig and the staged frame.
+fn slot(layer: i64) -> i64:
+    return layer
+
 fn weight(layer: i64) -> f64:
     if layer == 0:
         return 0.75
     return 0.25
 
-fn normalize(layer: i64, value: f64) -> i64:
+fn normalize(layer: i64, value: f64):
     assert(value == weight(layer))
-    return 1
 
 fn sample(layer: i64, offset: i64) -> f64:
     if offset == 0:
@@ -22,16 +24,26 @@ fn sample(layer: i64, offset: i64) -> f64:
         return f64(k/9 - 8)*8.0 + 4.0*f64(layer)
     if component == 1:
         return f64(k%9)*12.0
-    assert(component == 2)
+    if component > 2:
+        return 0.0
     return 2.0
 
-fn project(index: i64, x: f64, y: f64, opacity: f64) -> i64:
-    assert(index >= 0 and index < 153 and opacity >= 0.0 and opacity <= 1.0)
+fn project(index: i64, component: i64, value: f64):
+    assert(index >= 0 and index < 153 and component >= 0 and component < 3)
     if index == 76:
-        assert(x == 501.5 and y == 348.0 and opacity == 1.0)
-    if index == 0 or index == 148:
-        assert(opacity == 0.0)
-    return 1
+        if component == 0:
+            assert(value == 501.5)
+        if component == 1:
+            assert(value == 348.0)
+        if component == 2:
+            assert(value == 1.0)
+    if component == 2 and (index == 0 or index == 148):
+        assert(value == 0.0)
+
+fn checked(row: i64, column: i64) -> f64:
+    let x = sample(row,column)
+    assert(fabs(x) <= 4096.0)
+    return x
 
 fn bounded(x: f64, low: f64, high: f64) -> f64:
     if x < low:
@@ -60,8 +72,10 @@ fn compose(active: i64, total: f64, target: f64, scale: f64, offset: f64, cx: f6
     let jaw = 0.0
     for layer in range(active):
         let raw = weight(layer)
-        jaw += sample(layer,0)*raw
-        assert(normalize(layer,raw/total) == 1)
+        let amount = raw/total
+        assert(amount > 0.0 and amount <= 1.0)
+        jaw += checked(slot(layer),0)*raw
+        normalize(layer,amount)
     for vertex in range(153):
         let base = 1 + 5*vertex
         let x = 0.0
@@ -69,12 +83,19 @@ fn compose(active: i64, total: f64, target: f64, scale: f64, offset: f64, cx: f6
         let z = 0.0
         for layer in range(active):
             let amount = weight(layer)
-            x += sample(layer,base)*amount
-            y += sample(layer,base+1)*amount
-            z += sample(layer,base+2)*amount
+            let row = slot(layer)
+            x += checked(row,base)*amount
+            y += checked(row,base+1)*amount
+            z += checked(row,base+2)*amount
+            # Validate the texture sampler's UVs before any pixels are drawn.
+            assert(fabs(sample(row,base+3)) <= 4096.0)
+            assert(fabs(sample(row,base+4)) <= 4096.0)
         let u = offset + scale*(cx + x*ux + y*uy + z*uz)
         let v = scale*(cy + x*vx + y*vy + z*vz)
-        assert(project(vertex,u,v,mask(vertex,x,y)) == 1)
+        assert(fabs(u) <= 1000000.0 and fabs(v) <= 1000000.0)
+        project(vertex,0,u)
+        project(vertex,1,v)
+        project(vertex,2,mask(vertex,x,y))
     # A measured playback target takes priority over the blended travel.
     if target < 0.0:
         target = jaw/total

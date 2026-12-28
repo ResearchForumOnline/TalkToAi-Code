@@ -80,6 +80,18 @@ class CompilerStageTests(unittest.TestCase):
                         self.stage(target,source)
                     self.assertEqual(exe.read_bytes(),b'keep')
 
+    def test_source_kit_includes_local_native_headers(self):
+        import re
+        import install_source as kit
+        files = set(kit.BUILD_FILES).union(kit.runtime_files())
+        for name in files:
+            if not name.startswith('native/') or not name.endswith(('.cpp', '.h', '.hpp')):
+                continue
+            path = kit.ROOT / name
+            for include in re.findall(r'^\s*#include\s*"([^"]+)"', path.read_text('utf8'), re.M):
+                with self.subTest(source=name, header=include):
+                    self.assertIn((Path(name).parent / include).as_posix(), files)
+
     def test_build_rejects_unknown_target(self):
         with patch.dict(self.stage.__globals__,{'platform_label':lambda:'unsupported'}):
             with self.assertRaisesRegex(ValueError,'No pinned archive'):

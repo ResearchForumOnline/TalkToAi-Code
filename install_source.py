@@ -13,6 +13,8 @@ BUILD_FILES = (
     'scripts/build-person-signal.py', 'scripts/build-zchip-math.py',
     'native/person-signal/CMakeLists.txt', 'native/person-signal/person_signal.cpp',
     'native/person-signal/face_surface.h', 'native/person-signal/live_hands.h', 'native/person-signal/live_portrait.h',
+    'native/person-signal/voice.h', 'native/person-signal/mouth.h',
+    'native/person-signal/joints.h', 'native/person-signal/fingers.h',
     'native/zmath/CMakeLists.txt', 'native/zmath/zchip_math.cpp',
 )
 
