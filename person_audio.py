@@ -138,6 +138,42 @@ def speech_units(text):
     return units or ['open']
 
 
+# System voices can announce word boundaries without providing audio samples.
+# These are approximate mouth targets. Measured visemes take precedence.
+_WORD = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
+_SOUNDS = re.compile(r'oo|ou|ow|ee|ea|ie|sh|ch|th|ph|[a-z]')
+_DIGRAPHS = {'oo':'u','ou':'o','ow':'o','ee':'i','ea':'i','ie':'i',
+             'sh':'ʃ','ch':'ʧ','th':'θ','ph':'f','c':'k','q':'k','x':'s'}
+
+
+class WordClock:
+    """Adjust estimated articulation to word onsets without rewinding a jaw."""
+    def __init__(self, marks):
+        self.marks = marks
+        self.next = 0
+        self.origin = self.offset = self.goal = 0.
+
+    def at(self, elapsed):
+        # Slew at 0.4x to 1.8x speed. Repeated paints at a timestamp
+        # produce the same position, independent of the display frame rate.
+        dt = max(0., elapsed-self.origin)
+        delta = max(-.6*dt, min(.8*dt, self.goal-self.offset))
+        return max(0., elapsed+self.offset+delta)
+
+    def hear(self, word, elapsed):
+        match = _WORD.search(word[:96].casefold())
+        if not match or elapsed < self.origin:
+            return
+        for i in range(self.next, min(len(self.marks), self.next+5)):
+            token,stamp = self.marks[i]
+            if token == match[0]:
+                self.next = i+1
+                self.offset = self.at(elapsed)-elapsed
+                self.origin = elapsed
+                self.goal = stamp-elapsed
+                return
+
+
 @dataclass(frozen=True)
 class SpeechTrack:
     frames: tuple
@@ -146,12 +182,54 @@ class SpeechTrack:
     film_plan: object = None
     phones: tuple = ()
     motion: tuple = ()
+    word_marks: tuple = ()
 
     def pose(self, seconds):
         index = int(max(0., seconds) / self.interval)
         if index >= len(self.frames):
             return 'rest', 0.
         return self.frames[index]
+
+    @classmethod
+    def from_system_text(cls, text):
+        """Bounded fallback for speech engines without an audio track."""
+        from speech_motion import cues
+        frames, levels, phones, marks = [], [], [], []
+        text = text[:1024].casefold()
+        words = list(_WORD.finditer(text))[:96]
+        for i, word in enumerate(words):
+            token = word[0][:64]
+            marks.append((token, len(frames)*.04))
+            units = speech_units(token)
+            sounds = [_DIGRAPHS.get(s,s) for s in _SOUNDS.findall(token)[:18]]
+            if not sounds:
+                # Unknown script or a number. Estimate an open/close rhythm
+                # from its length without asserting a specific pronunciation.
+                sounds = ['ə','t'] * min(8,max(1,(len(token)+1)//2))
+            weights = [1.6 if s in 'aeiouy' else 1.1 if s in 'pbmfv' else .86 for s in sounds]
+            count = min(18, 3+round(.88*sum(weights)))
+            start = len(frames)*40
+            span = 40*count/sum(weights)
+            cursor = 0.
+            for sound,weight in zip(sounds,weights):
+                end = cursor+span*weight
+                phones.append((sound,start+round(cursor),start+round(end)))
+                cursor = end
+            for j in range(count):
+                pos = (j+.5)/count
+                shape = units[int(pos*len(units))]
+                strength = (.39+.30*math.sin(math.pi*pos))*(.72 if shape=='rest' else 1.)
+                frames.append((shape,0. if shape=='rest' else strength))
+                levels.append(strength)
+            next_start = words[i+1].start() if i+1<len(words) else len(text)
+            gap = text[word.end():min(next_start,word.end()+10)]
+            pause = 6 if re.search(r'[.!?…。！？]',gap) else 3 if re.search(r'[,;:，、]',gap) else 0
+            frames.extend([('rest',0.)]*pause)
+            levels.extend([0.]*pause)
+        if not frames:
+            return None
+        return cls(tuple(frames),.04,tuple(levels),phones=cues(phones,len(frames)*.04),
+                   word_marks=tuple(marks))
 
     @classmethod
     def from_wav(cls, path, text, *, phones=None):

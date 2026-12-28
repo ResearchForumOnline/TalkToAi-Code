@@ -10,9 +10,11 @@ from PySide6.QtWidgets import QWidget
 from call_agents import AGENTS
 from call_effects import eye_colour, scene_light
 from hand_actions import hand_pose, BEAT, HOLD, LIFT, Hands
-from live_gestures import ArmSurface, Gestures, LABELS, DOWN, EXPRESSIONS
+from live_gestures import ArmSurface, Gestures, LABELS, DOWN, EXPRESSIONS, LOOKS
 from live_portrait import Portrait, LiveSpeech
+from person_audio import WordClock
 from procedural_person import PortraitMotion, lip_pose, paint_portrait
+from zchip_math import VoiceEnvelope
 import faceless_portrait
 
 
@@ -58,6 +60,8 @@ class PersonStage(QWidget):
         self.pose=(0.,)*14
         self.mood,self.phase,self.label='neutral','ready','Ready to call'
         self.track=None
+        self.envelope=None
+        self.word_clock=None
         self.track_start=self.last=time.monotonic()
         self.timer=QTimer(self)
         self.timer.setTimerType(Qt.PreciseTimer)
@@ -171,9 +175,10 @@ class PersonStage(QWidget):
             return []
         accepted=self.performance.play(keys,time.monotonic())
         if accepted:
-            self.hand_steps=()
-            self.keep_pose=False
-            self.presented_hand=None
+            if not all(k in LOOKS for k in accepted):
+                self.hand_steps=()
+                self.keep_pose=False
+                self.presented_hand=None
             self.update()
         return accepted
 
@@ -240,22 +245,49 @@ class PersonStage(QWidget):
 
     def playback(self,track):
         self.track,self.track_start=track,time.monotonic()
+        self.envelope=None
+        self.word_clock=WordClock(track.word_marks) if getattr(track,'word_marks',()) else None
+        if track and getattr(track,'frames',None):
+            # Loud closed consonants drive cloth and emphasis without
+            # forcing the lips apart. Shape and energy have separate clocks.
+            levels=getattr(track,'envelope',()) or (level for _,level in track.frames)
+            self.envelope=VoiceEnvelope(levels,track.interval)
         self.film.playback(None if self.faceless else track,self.track_start)
         self.update()
+
+    def speech_word(self,word):
+        if self.word_clock and self.phase=='speaking':
+            self.word_clock.hear(word,time.monotonic()-self.track_start)
+
+    def finish_system_speech(self):
+        # A quiet event can precede the UI's end-of-phrase timer. An
+        # estimate must not animate through that silence, or past Stop.
+        if self.word_clock:
+            self.playback(None)
+
+    def _speech_time(self,now):
+        elapsed=now-self.track_start
+        return self.word_clock.at(elapsed) if self.word_clock else elapsed
 
     def _portrait(self,p,bounds,now,level):
         rig=self.rigs[self.faceless]
         seconds=now-self.animation_start if self.motion else 0.
         speaking=self.phase=='speaking' and self.motion and self.track is not None
         if self.faceless:
-            self.voice_light+=(level-self.voice_light)*(1-exp(-12*max(0.,now-self.last)))
-            image=rig.render(self.pose,now) if self.motion else faceless_portrait.artwork()
+            energy=level if self.motion else 0.
+            speed=19 if energy>self.voice_light else 7
+            self.voice_light+=(energy-self.voice_light)*(1-exp(-speed*max(0.,now-self.last)))
+            image=rig.render(self.pose,now,effort=self.voice_light if speaking and self.responsive else 0.,
+                             light=self.voice_light if self.effects and not self.low_power else 0.,
+                             arms=self.arms
+                             ) if self.motion else faceless_portrait.artwork()
             faceless_portrait.camera(p,bounds,image,seconds,self.voice_light,self.motion,self.effects)
             return
         picture = None
         if not self.procedural and rig.available:
             tint=self.effect_agent() if eye_colour(self.effect_agent()) else None
-            picture=rig.render(self.pose,now,speaking,tint)
+            picture=rig.render(self.pose,self.track_start+self._speech_time(now),speaking,tint,
+                               arms=self.arms)
             if picture.isNull():
                 rig.available=False
                 self.warning.emit('The camera materials could not be loaded. Using the 3D portrait.')
@@ -263,7 +295,7 @@ class PersonStage(QWidget):
             p.setRenderHint(QPainter.Antialiasing)
             attitude=self.portrait_motion.sample(seconds,self.phase,self.mood,self.motion)
             paint_portrait(p,bounds,seconds=seconds,attitude=attitude,
-                           lips=lip_pose(self.track if speaking else None,now-self.track_start),
+                           lips=lip_pose(self.track if speaking else None,self._speech_time(now)),
                            motion=self.motion,eye_tint=eye_colour(self.effect_agent()))
             return
         sw=picture.width()*bounds.height()/picture.height()
@@ -296,9 +328,10 @@ class PersonStage(QWidget):
         if not request:
             self.hand_steps=()
             self.presented_hand=None
-        level=self.input_levels[-1] if self.phase=='listening' and now-self.input_at<.175 else 0.
+        level=self.input_levels[-1] if self.responsive and self.phase=='listening' and now-self.input_at<.175 else 0.
         if self.track and self.phase=='speaking' and self.motion:
-            level=self.track.pose(now-self.track_start)[1]
+            level=(self.envelope.level(self._speech_time(now)) if self.envelope
+                   else self.track.pose(now-self.track_start)[1])
         work=None
         reuse=False
         if self.motion:
@@ -337,7 +370,11 @@ class PersonStage(QWidget):
         p.restore()
         label=self.label
         if self.priority:
-            label=LABELS.get(self.performance.key,self.performance.key.title())+'   ·   '+label
+            key=self.performance.key
+            title=LOOKS.get(key,LABELS.get(key,key.title()))
+            label=(title if label.strip().casefold() in
+                   ('',key.replace('_',' '),title.casefold(),title.casefold().removesuffix(' pose'))
+                   else title+'   ·   '+label)
         presented=None
         if request:
             label,pose=request
@@ -352,8 +389,8 @@ class PersonStage(QWidget):
 
         if self.effects and self.effect_agent()!='zero':
             animated=self.motion and not self.low_power
-            level=self.track.pose(now-self.track_start)[1] if animated and self.track and self.phase=='speaking' else 0.
-            scene_light(p,QRectF(self.rect()),self.effect_agent(),now-self.animation_start if animated else 0.,level)
+            lit=level if animated and self.phase=='speaking' else 0.
+            scene_light(p,QRectF(self.rect()),self.effect_agent(),now-self.animation_start if animated else 0.,lit)
         gradient=QLinearGradient(0,h-94,0,h)
         gradient.setColorAt(0,QColor(5,12,16,0))
         gradient.setColorAt(1,QColor(5,12,16,212))
@@ -366,12 +403,13 @@ class PersonStage(QWidget):
         p.setFont(QFont('Segoe UI',10))
         p.setPen(QColor('#d4e6dc'))
         p.drawText(23,h-16,p.fontMetrics().elidedText(label,Qt.ElideRight,max(w-46,1)))
-        if self.phase=='listening' and self.motion and w>=330 and any(self.input_levels):
+        activity=min(1.,max(0.,(.45-(now-self.input_at))/.275))
+        if self.phase=='listening' and self.motion and w>=330 and activity and any(self.input_levels):
             p.setRenderHint(QPainter.Antialiasing)
             p.setPen(Qt.NoPen)
             p.setBrush(QColor('#9bebe1'))
             for i,level in enumerate(self.input_levels):
-                radius=1.+level*12
+                radius=1.+level*12*activity
                 p.drawRoundedRect(QRectF(w-88+5*i,h-49-radius,3,2*radius),1.5,1.5)
         p.end()
         self.last=now

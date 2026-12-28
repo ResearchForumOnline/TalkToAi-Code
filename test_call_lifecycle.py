@@ -224,3 +224,66 @@ class CallLifecycle(unittest.TestCase):
              patch('person_stage.paint_portrait', wraps=person_stage.paint_portrait) as fallback:
             stage.grab()
             self.assertTrue(fallback.called)
+
+    def test_system_voice_word_events_animate_and_stop_without_a_wav(self):
+        stage = self.page.stage
+        out = self.voice.output
+        self.voice.active = self.voice.responding = self.voice.muted = True
+        out.backend = 'system'
+        for hood in (False, True):
+            with self.subTest(hood=hood):
+                stage.set_faceless(hood)
+                out.system = Mock()
+                out.current = (7, 'Please move slowly. Wait for me.')
+                speaking = SimpleNamespace(name='Speaking')
+                out._system_state(speaking, Mock())   # retired backend
+                self.assertIsNone(stage.track)
+                out._system_state(speaking, out.system)
+                self.assertEqual(stage.phase, 'speaking')
+                self.assertIsNotNone(stage.track)
+                self.assertIsNotNone(stage.envelope)
+                self.assertEqual(bool(stage.film.motion), not hood)
+                out.word.emit('Please')
+                self.assertEqual(stage.word_clock.next, 1)
+                out._system_state(SimpleNamespace(name='Ready'), out.system)
+                self.assertIsNone(stage.track)
+                self.assertIsNone(stage.word_clock)
+                self.assertFalse(stage.film.motion)
+                out.word.emit('move')
+                self.assertIsNone(stage.track)
+
+    def test_gaze_during_speech_keeps_held_fingers_and_the_same_voice_clock(self):
+        from person_audio import SpeechTrack
+        import person_stage
+        page, stage = self.page, self.page.stage
+        voice = self.voice
+        voice.active = voice.responding = voice.muted = True
+        target = Hands(2, 4)
+        track = SpeechTrack.from_system_text('Keep talking through the hand gesture.')
+        now = 507.
+        with patch.object(person_stage,'time',SimpleNamespace(monotonic=lambda:now)), \
+             patch.object(voice,'interrupt') as stop:
+            stage.status('speaking','Speaking')
+            stage.playback(track)
+            stage.show_hands((target,),keep=True)
+            page.last_hands = target
+            now += .81
+            stage.grab()
+            start = stage.track_start
+            page.submit('Look to your left')
+            now += .78
+            stage.grab()
+            self.assertGreater(stage.pose[10], 4.9)
+            self.assertEqual(stage.arms[8:13], (1,1,1,1,0))
+            self.assertEqual(stage.arms[23:28], (1,1,0,0,0))
+            self.assertTrue(stage.keep_pose)
+            self.assertEqual(page.last_hands, target)
+            self.assertIs(stage.track, track)
+            self.assertEqual(stage.track_start, start)
+            stop.assert_not_called()
+            stage.interrupt()
+            now += .9
+            stage.grab()
+            self.assertIsNone(stage.track)
+            self.assertFalse(stage.hand_steps)
+            self.assertEqual(stage.arms[0]+stage.arms[15], 0.)

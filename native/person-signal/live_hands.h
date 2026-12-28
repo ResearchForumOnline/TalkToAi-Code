@@ -6,15 +6,7 @@
 namespace live_hands {
 constexpr int W=1088, H=800, sides=14;
 constexpr float pi=3.14159265f;
-struct V {
-    float x,y,z;
-    V operator+(V b)const{return {x+b.x,y+b.y,z+b.z};}
-    V operator-(V b)const{return {x-b.x,y-b.y,z-b.z};}
-    V operator*(float s)const{return {x*s,y*s,z*s};}
-    float dot(V b)const{return x*b.x+y*b.y+z*b.z;}
-    V cross(V b)const{return {y*b.z-z*b.y,z*b.x-x*b.z,x*b.y-y*b.x};}
-    V unit()const{return *this*(1.f/std::sqrt(std::max(1e-12f,dot(*this))));}
-};
+using V=live_portrait::V3;
 inline float sat(float f){return std::max(0.f,std::min(f,1.f));}
 inline float lerp(float a,float b,float t){return a+(b-a)*t;}
 inline V along(V a,V b,float t){return a+(b-a)*t;}
@@ -46,29 +38,33 @@ struct Scene {
     int x0,x1,y0;
     Vertex shade(V a,V n,float u,float v,float ao,Material mat,float seam=0)const{
         // A large neutral softbox, warm bounce and two grazing lights.
-        float l=n.dot({-.37f,.55f,.748f}), glint=sat(n.dot({-.219f,.288f,.932f}));
-        float rim=sq(sat(std::fabs(n.x)*.86f+.22f*n.y-.28f*n.z));
+        float l=n.dot({hood?-.46f:.56f,.503f,.658f});
+        float glint=sat(n.dot({hood?-.255f:.327f,.277f,.902f}));
+        float facing=n.x*live_portrait::limit(9.f*a.x,-1.f,1.f);
+        float rim=sq(sat(.27f+.72f*facing+.22f*n.y-.29f*n.z));
         float f=1.f/(1.f-a.z/3.45f);
         float x=W*.5f+H*a.x*f, y=H*(.52f-(a.y-.48f)*f);
         float m,s;
         if(mat==SKIN){
-            m=(.56f+.41f*sat(.80f*l+.25f)+.045f*n.y)*ao;
-            s=(11.f*power<27>(glint)+5.f*sq(sat(n.z)))*ao;
-            rim*=38;
+            // Broad key and wrap lighting. The atlas contains the small
+            // creases and pores already, so keep the specular lobe soft.
+            m=(.34f+.64f*sat(.736f*l+.32f)+.025f*n.y)*ao;
+            s=(9.f*power<17>(glint)+2.5f*sq(sat(n.z)))*ao;
+            rim*=a.x<0?73:56;
         } else {
             float gloss=mat==CLOTH?power<14>(glint):power<29>(glint);
             float strip=power<43>(sat(n.dot({.63f,.29f,.719f})));
             if(mat==LEATHER){
-                m=(.35f+.60f*sat(l*.74f+.32f))*ao;
-                s=(29.f*gloss+21.f*strip)*ao;
-                rim*=102;
+                m=(.22f+.54f*sat(l*.74f+.32f))*ao;
+                s=(21.f*gloss+19.f*strip)*ao;
+                rim*=146;
             } else if(mat==CUFF){
-                m=(.47f+.49f*sat(l*.72f+.31f))*ao*216.f;
-                s=12.f*gloss; rim*=32;
+                m=(.36f+.63f*sat(l*.72f+.31f))*ao*209.f;
+                s=9.f*gloss; rim*=55;
             } else {
                 m=(.37f+.63f*sat(.69f*l+.27f))*ao*(mat==JACKET?29.f:mat==BAND?12.f:24.f);
                 s=(mat==JACKET?50.f:mat==BAND?24.f:12.f)*(gloss+.54f*strip)*ao;
-                rim*=mat==CLOTH?86:50;
+                rim*=mat==CLOTH?108:mat==JACKET?65:27;
             }
         }
         return {x,y,a.z,u,v,m,s,rim*ao,seam};
@@ -113,12 +109,16 @@ struct Scene {
                     if(mat==SKIN&&cr-cb<22)colour=live_portrait::tex(atlas,1122,1402,230+std::fmod(u,43.f),358+std::fmod(v,40.f));
                     if(mat==LEATHER&&cr>104)colour=live_portrait::mix(colour,0xff35363bu,unsigned(256*sat((cr-104.f)/24.f)));
                     float join=sat(a.seam+d.seam*i+e.seam*j);
-                    colour=live_portrait::mix(colour,mat==SKIN?0xffda9881u:0xff2c2e36u,unsigned(240*join));
+                    colour=live_portrait::mix(colour,mat==SKIN?0xffd99c82u:0xff292b32u,unsigned(180*join));
                     red=float((colour>>16)&255)*m; green=float((colour>>8)&255)*m;
                     blue=float(colour&255)*m;
                     if(mat==SKIN){
-                        // Warm the shadows, fall off toward the sides of the digits.
-                        red*=1.025f; green*=.954f; blue*=.958f;
+                        // Soft warm transmission in shadow, cooler fill from the
+                        // opposite side. Preserve the skin's own colour variation.
+                        float wrap=sat(1.f-m);
+                        red=red*.987f+17.f*wrap;
+                        green=green*.981f+5.f*wrap;
+                        blue=blue*.974f+8.f*wrap;
                     }
                 }else if(mat==JACKET||mat==CLOTH){
                     uint32_t cloth=live_portrait::tex(coat,1254,1254,u,v);
@@ -131,16 +131,17 @@ struct Scene {
                     float grain=float((int(13*u)^int(17*v))&7)*.52f-1.8f;
                     red=m*.88f+grain;green=m*.92f+grain;blue=m+grain;
                 }
+                // Blend the two studio lights as a moving finger crosses
+                // the centreline instead of changing colour mid-triangle.
+                float tint=sat(.5f+float(x-W/2)*(1.f/216));
                 if(hood){
-                    bool violet=x<W/2;
-                    red+=edge*(violet?.61f:.16f);
-                    green+=edge*(violet?.17f:.54f);
+                    red+=edge*lerp(.69f,.22f,tint);
+                    green+=edge*lerp(.21f,.65f,tint);
                     blue+=edge;
                 }else{
-                    bool warm=x>=W/2;
-                    red+=edge*(warm?1.f:.33f);
-                    green+=edge*(warm?.64f:.82f);
-                    blue+=edge*(warm?.31f:.97f);
+                    red+=edge*lerp(.44f,1.f,tint);
+                    green+=edge*lerp(.84f,.68f,tint);
+                    blue+=edge*lerp(1.f,.37f,tint);
                 }
                 uint32_t lit=rgb(red+s,green+s,blue+s*1.035f);
                 if(gap<.011f&&(mat==SKIN||mat==LEATHER))
@@ -201,9 +202,15 @@ struct Scene {
                     float sh=lerp(lerp(mask[a],mask[a+1],f),lerp(mask[b],mask[b+1],f),fy);
                     pixels[i]=uint32_t(sh*60)<<24;
                 }else if(x>5&&x<W-6&&y>6&&y<H-6){
-                    float z=depth[i]+.012f;
-                    int cover=(depth[i-4]>z)+(depth[i+4]>z)+(depth[i-5*W]>z)+(depth[i+5*W]>z);
-                    if(cover)pixels[i]=live_portrait::mix(pixels[i],0xff000000,cover*27);
+                    // A continuous penumbra where fingers overlap, with more
+                    // weight on the side of the key light. Hard thresholds
+                    // produce marching black rings on a bending knuckle.
+                    float z=depth[i]+.007f;
+                    if(depth[i-5]<=z&&depth[i+5]<=z&&depth[i-5*W]<=z&&depth[i+5*W]<=z)continue;
+                    float left=sat((depth[i-5]-z)*37),right=sat((depth[i+5]-z)*37);
+                    float top=sat((depth[i-5*W]-z)*37),bottom=sat((depth[i+5*W]-z)*37);
+                    float cover=(hood?left*25+right*12:left*11+right*24)+top*24+bottom*9;
+                    if(cover>1)pixels[i]=live_portrait::mix(pixels[i],hood?0xff050819:0xff190b0b,unsigned(cover));
                 }
             }
         }
@@ -235,13 +242,14 @@ struct Hand {
     const float* p;
     float mirror,scale;
     V wrist,X,Y,Z,fore;
+    live_portrait::Sleeve chain;
     Material mat;
     // Signals: lift, projected x/y, depth, deviation, flexion, pronation,
     // fan, four finger extensions, thumb extension, thumbs up and pointing.
     Hand(Scene& s,const float* signals,float side):scene(s),p(signals),mirror(side),
         scale(s.hood?.00166f:.00175f),mat(s.hood?LEATHER:SKIN){
-        float z=p[3],f=1-z/3.45f;
-        wrist={-p[1]*side*f,.48f+(p[2]-.48f)*f,z};
+        chain.solve(scene.hood,p,side);
+        wrist=chain.wrist;
         float c=std::cos(p[4]),r=std::sin(p[4]);
         V right={side*c,-r,0},up={side*r,c,0},front={0,0,1};
         X=right*std::cos(p[6])+front*std::sin(p[6]);
@@ -253,6 +261,13 @@ struct Hand {
     V world(V v)const{return wrist+rotate(v)*scale;}
     void palm(bool back){
         Scene::Strip strip(scene,mat);
+        // Transport the palm frame to the elbow axis by the shortest
+        // rotation. Projecting the thumb axis alone makes the whole wrist
+        // twist under the cuff as the thumb points up.
+        V axis=fore*(-1);
+        float align=1+Y.dot(axis);
+        V lateral=align>.001f?(X-(Y+axis)*(X.dot(axis)/align)).unit():X;
+        V dorsal=lateral.cross(axis)*mirror;
         // Heel, metacarpal arch and tapered webbing. Palm pads fade into
         // the thumb saddle and individual knuckles at the distal crease.
         static const float widths[]={30,29.5f,30,34,39,42,44,44,44,44,43,42,40,34,21,.1f};
@@ -272,19 +287,16 @@ struct Hand {
                 V n=V{a*.58f+(back?0:.19f*(x-22)/23*pad),slope,b}.unit();
                 float u=back?859-x*2.47f:250+x*2.52f;
                 float v=552-y*2.72f+(scene.hood?701:0);
-                float shadow=1.f-(1-p[12])*.28f*pad-(1-p[9])*.28f*bell((y-66)/41);
+                float shadow=back?1.f:1.f-(1-p[12])*.28f*pad-(1-p[9])*.28f*bell((y-66)/41);
+                shadow*=1.f-.41f*sat((-y+2)/27);
                 V pos=world({x,y,z}),normal=rotate(n);
-                if(y<21){
-                    float blend=sat((21-y)/42);
-                    V axis=fore*(-1);
-                    V lateral=(X-axis*X.dot(axis)).unit();
-                    V dorsal=lateral.cross(axis)*mirror;
-                    if(dorsal.dot(Z)<0){lateral=lateral*(-1);dorsal=dorsal*(-1);}
+                if(y<25){
+                    float blend=live_portrait::smooth((25-y)/43);
                     V root=wrist+(lateral*x+axis*y+dorsal*z)*scale;
                     pos=along(pos,root,blend);
                     normal=along(normal,(lateral*a+dorsal*b).unit(),blend).unit();
                 }
-                strip.point(i,scene.shade(pos,normal,u,v,back?1:shadow,mat,sq(sq(a))));
+                strip.point(i,scene.shade(pos,normal,u,v,shadow,mat,sq(sq(a))));
             }
             strip.finish();
         }
@@ -342,9 +354,9 @@ struct Hand {
             float cap=std::sin(tip)*(step<0?path.radius[0]:path.radius[3]);
             V centre=path.at(t)+(step<0?root:tangent)*cap;
             float r=lerp(path.radius[j],path.radius[j+1],f);
-            float joints=bell((t-1)/.24f)+bell((t-2)/.24f);
-            r*=1+.047f*joints+.034f*bell((t-2.72f)/.32f);
-            float dr=step>0?(previousRadius-r)*.15f:0.f;
+            float joints=bell((t-1)/.36f)+bell((t-2)/.32f);
+            r*=1+.029f*joints+.044f*bell((t-2.63f)/.43f);
+            float dr=step>0?(previousRadius-r)*.091f:0.f;
             previousRadius=r;
             float along=(cumulative[j]+lengths[j]*f+std::max(0.f,cap))/(cumulative[3]+path.radius[3]);
             for(int i=0;i<=sides;i++){
@@ -352,15 +364,16 @@ struct Hand {
                 float a=std::sin(angle),b=std::cos(angle)*(back?-1:1);
                 float h=std::cos(tip);
                 V radial=across*a+out*b;
-                float soft=1.f-.09f*joints*sat(b);
+                float pad=bell((t-2.61f)/.6f)*sat(b);
+                float soft=1.f-.042f*joints*sat(b)+.086f*pad;
                 V pos=centre+(across*a+out*(b*soft))*(h*r);
                 V normal=(radial*h+dir*(std::sin(tip)+dr*h)).unit();
                 float width=(thumb?17.f:std::min(22.5f,2.27f*r))*a*h;
                 float u=lerp(path.u0,path.u1,along)-width*uvy*inv*(back?-1.f:1.f)*(thumb?-1.f:1.f);
                 float v=lerp(path.v0,path.v1,along)+width*uvx*inv*(back?-1.f:1.f)*(thumb?-1.f:1.f);
-                float ao=(.985f+.015f*sat(t*2))*(1-.085f*joints*(back?.3f:1.f));
-                if(!thumb && !back)ao*=1.f-.25f*flex*sat(t);
-                strip.point(i,scene.shade(world(pos),rotate(normal),u,v+(scene.hood?701:0),ao,mat,thumb?sq(sq(a)):sq(a)));
+                float ao=(.965f+.035f*sat(t*2))*(1-.032f*joints*(back?.3f:1.f));
+                if(!thumb && !back)ao*=1.f-.24f*flex*sat(t);
+                strip.point(i,scene.shade(world(pos),rotate(normal),u,v+(scene.hood?701:0),ao,mat,sq(sq(a))));
             }
             strip.finish();
         }
@@ -381,9 +394,9 @@ struct Hand {
             Path path;
             path.point[0]={r[0],r[1],-2.6f};
             float spread=r[2]*p[7]*open+(.022f*k-.033f)*curl;
-            float bend=.026f+curl*(1.49f+.019f*k)+(k==0?p[14]*.37f:0);
+            float bend=.013f+.005f*sq(k-1.f)+curl*(1.49f+.019f*k)+(k==0?p[14]*.37f:0);
             for(int j=0;j<3;j++){
-                if(j==1)bend+=.036f+1.59f*sat(curl*1.09f);
+                if(j==1)bend+=.049f+.011f*k+1.59f*sat(curl*1.09f);
                 if(j==2)bend+=.018f+1.12f*curl*curl;
                 V bone={std::sin(spread)*std::cos(bend),std::cos(spread)*std::cos(bend),std::sin(bend)};
                 path.point[j+1]=path.point[j]+bone*r[4+j];
@@ -409,28 +422,17 @@ struct Hand {
             return along(along(open,folded,t)+arc*(4*t*(1-t)),raised,up).unit()*length;
         };
         thumb.point[0]={16,22,3};
-        thumb.point[1]=thumb.point[0]+bone({27,22,4},{21,18,22+8*under},{2,-3,5},{32,17,5},39);
-        thumb.point[2]=thumb.point[1]+bone({19,23,1},{-10,16,10+9*under},{3,-4,12},{29,10,0},30);
-        thumb.point[3]=thumb.point[2]+bone({17,17,0},{-24,6,-5+11*under},{2,-6,17},{24,13,-2},25);
-        thumb.radius[0]=17.5f;thumb.radius[1]=13;thumb.radius[2]=11.35f;thumb.radius[3]=9.65f;
+        thumb.point[1]=thumb.point[0]+bone({29,20,6},{21,18,22+8*under},{2,-3,5},{32,17,5},39);
+        thumb.point[2]=thumb.point[1]+bone({20,23,3},{-10,16,10+9*under},{3,-4,12},{29,10,0},30);
+        thumb.point[3]=thumb.point[2]+bone({13,18,-3},{-24,6,-5+11*under},{2,-6,17},{24,13,-2},25);
+        thumb.radius[0]=19.f;thumb.radius[1]=14.4f;thumb.radius[2]=11.65f;thumb.radius[3]=9.85f;
         for(int b=0;b<2;b++){
             thumb.u0=b?738:381;thumb.v0=440;thumb.u1=b?613:507;thumb.v1=309;
             digit(thumb,true,b,t);
         }
     }
     void forearm(){
-        // Solve the two-bone chain in the shoulder/wrist plane. The elbow
-        // pole is below and outside the chest, even when the palms meet.
-        V shoulder={-.348f*mirror,.306f+.029f*p[0],.012f};
-        V delta=wrist-shoulder;
-        float d=std::sqrt(delta.dot(delta));
-        V chord=delta.unit();
-        V pole={-.32f*mirror,-1.f,.23f};
-        V down=(pole-chord*pole.dot(chord)).unit();
-        float lower=.56f,upper=.635f;
-        float arm=(upper*upper-lower*lower+d*d)/(2*std::max(d,.001f));
-        V elbow=shoulder+chord*arm+down*std::sqrt(std::max(.001f,upper*upper-arm*arm));
-        V axis=(elbow-wrist).unit();
+        V axis=(chain.elbow-wrist).unit();
         fore=axis;
         V side=axis.cross({0,0,1}).unit();
         V front=side.cross(axis);
@@ -438,24 +440,31 @@ struct Hand {
         for(int layer=1;layer<3;layer++){
             Material kind=layer==2?(scene.hood?CLOTH:JACKET):scene.hood?CUFF:BAND;
             Scene::Strip strip(scene,kind);
-            int steps=layer==2?44:7;
+            int steps=layer==2?44:9;
             for(int j=0;j<=steps;j++){
                 float t=float(j)/steps;
-                float length=layer==2?.061f+t*.54f:.033f+t*.067f;
-                float r=layer==2?.085f+.041f*t:.069f+.012f*t;
-                if(layer<2 && scene.hood)r*=.937f;
-                if(j==0)r=layer==1?.019f:.066f;
+                float length=layer==2?.063f+t*.54f:.032f+t*.067f;
+                float r=layer==2?.084f+.046f*t:.063f+.013f*t;
+                if(j==0)r=layer==1?.028f:.061f;
                 for(int i=0;i<=sides;i++){
                     float angle=2*pi*i/sides;
                     float x=std::sin(angle),z=std::cos(angle);
                     V radial=side*x+front*z;
-                    float fold=(t+.062f*x+.038f*z+.016f*std::sin(14*t))*22;
-                    float ridge=layer==2?.0028f*(std::sin(fold)+.46f*std::sin(2.3f*fold)):.001f*std::cos(angle*4);
-                    float bevel=j==1?.0022f:0.f;
-                    V n=(radial-axis*(layer==2?.42f*std::cos(fold):.025f)).unit();
-                    if(!j && layer)n=(radial-axis*.83f).unit();
-                    V pos=wrist+axis*length+radial*(r+ridge+bevel);
-                    float ao=(j==0?.16f:1.f)*(layer==2?.86f+.14f*std::sin(fold):1.f);
+                    float fold=(t+.076f*x+.044f*z+.016f*std::sin(14*t))*22;
+                    float bunch=bell((t-.24f)/.28f)+.68f*t;
+                    float ridge=layer==2?.0038f*bunch*(std::sin(fold)+.37f*std::sin(2.3f*fold)):
+                                      .0006f*std::cos(angle*4);
+                    float bevel=j==1?.0016f:0.f;
+                    V n=(radial-axis*(layer==2?.30f*bunch*std::cos(fold):.035f)).unit();
+                    if(!j)n=(radial-axis*.86f).unit();
+                    // A slightly oblique, flattened cuff fits the wrist. Cast
+                    // its shadow on the sleeve and soften the rolled edge.
+                    float press=layer==2?.045f:.127f;
+                    V pos=wrist+axis*(length+.0045f*x*(1.f-t))+
+                          radial*((r+ridge+bevel)*(1.f-press*sq(z)));
+                    float ao=j==0?.21f:layer==2?
+                        (.91f+.09f*std::sin(fold))*(1.f-.36f*t):.94f-.23f*t;
+                    if(j==1)ao*=.85f;
                     float u=(scene.hood?941.f:313.f)+299*x*mirror;
                     float v=9.f+t*1239.f;
                     strip.point(i,scene.shade(pos,n,u,v,ao,kind));

@@ -365,7 +365,7 @@ class SpeechOutput(QObject):
         if voice is not self.system or self.current is None:
             return
         if state.name == 'Speaking':
-            self.started.emit(None)
+            self.started.emit(SpeechTrack.from_system_text(self.current[1]) if self.persona else None)
         elif state.name in ('Error', 'Ready'):
             self._end(state)
 

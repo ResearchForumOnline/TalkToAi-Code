@@ -22,10 +22,17 @@ LABELS = {
     'shrug':'Shrug', 'explain':'Explain with your hands', 'nod':'Nod',
     'listen':'Tilt your head', 'think':'Thinking pose', 'bow':'Bow', 'dance':'Dance',
 }
+LOOKS = {
+    'look_left':'Look to your left', 'look_right':'Look to your right',
+    'look_up':'Look up', 'look_down':'Look down', 'look_camera':'Look at the camera',
+}
+# Actor coordinates: their right is the caller's left. No webcam input.
+_SIGHT = {'look_left':(1,0), 'look_right':(-1,0), 'look_up':(0,-1),
+          'look_down':(0,1), 'look_camera':(0,0)}
 NUMBERS=('one','two','three','four','five')
 DURATIONS={'wave':3.25,'thumbs':2.55,'point':2.27,'clap':2.97,'shrug':2.22,
            'explain':3.36,'nod':1.04,'listen':2.6,'think':3.3,'bow':2.15,
-           'dance':4.54,'count':3.36,'expression':2.4}
+           'dance':4.54,'count':3.36,'expression':2.4,'look':2.54}
 ALIASES={'hello':'wave','goodbye':'wave','thinking':'think','speaking':'explain','clarify':'listen'}
 EXPRESSIONS=('happy','angry','sad','smile','smirk','mardy','curious','sympathetic')
 
@@ -49,9 +56,14 @@ def direction(text):
         return ()
     keys=[]
     for part in parts:
+        look=re.fullmatch(r'(?:look|turn your head)(?: (?:to|towards?) (?:your |the )?| )(left|right|up|down)',part)
         m=re.fullmatch(r'wave(?: (?:hi|hello|at me|goodbye))?(?: (?:with )?(?:your )?(left|right|both)(?: of your)? hands?)?(?: (?:at me|to me))?',part)
         extra=next((name for name,pattern in extras.items() if re.fullmatch(pattern,part)),None)
-        if extra:
+        if look:
+            keys.append('look_'+look[1])
+        elif re.fullmatch(r'(?:look (?:back )?at (?:me|(?:the )?camera)|look straight ahead|face the camera)',part):
+            keys.append('look_camera')
+        elif extra:
             keys.append(extra)
         elif m:
             keys.append({'both':'wave_both','left':'wave_left'}.get(m[1],'wave'))
@@ -82,6 +94,14 @@ def _ease(x):
 
 def _blend(a,b,f):
     return tuple(x+(y-x)*f for x,y in zip(a,b))
+
+
+def _clap(age):
+    # The palm heels meet below the chin. Ease the compression at contact,
+    # then let the next separation take a slightly different length of time.
+    swing=abs(cos((age-.67)*pi*2.15+.13*sin(4.2*(age-.90))))
+    # Keep contact for at least one sample even on the 15 fps camera.
+    return _unit((swing-.25)/.75)**1.22
 
 
 # One wrist target: lift, projected lateral and vertical positions, depth,
@@ -123,62 +143,66 @@ def _arm(amount,now,side,count,kind,age,width,pace,beat,style):
         amplitude=min(1.,max(.32,(width-.91)*2.56))
         x=min(x,width*.5-.207-.047*amplitude)
         wave=sin(a)*power
-        x-=.017*sin(a+.75)*power*amplitude
-        y+=.018+.009*cos(a-.27)*power
+        x-=.032*sin(a+.75)*power*amplitude
+        y+=.018+.013*cos(a-.27)*power
         z+=.022*wave
-        roll+=.225*wave*amplitude+.031*style
+        roll+=.255*wave*amplitude+.031*style
         pitch+=.08*cos(a-.32)*power
         turn+=.19*sin(a+.31)*power
         fan=1.07+.062*wave
-        digits=[.932+.061*sin(a-.21*i) for i in range(4)]+[.91+.061*wave]
+        digits=[.946+.042*sin(a-.21*i)-.008*i for i in range(4)]+[.91+.061*wave]
     elif kind=='thumbs':
         x-=.064
         y+=.003
         z+=.086
-        roll=-.95+drift*4
-        turn=-.25
-        pitch=.40
+        roll=-1.11+drift*4
+        turn=-.32
+        pitch=.33
         digits=[.008,.015,.02,.024,1.]
         up=1.
     elif kind=='point':
         x-=.104
         y+=.006
         z+=.26+.036*sin(age*4.31)
-        turn=.085
-        roll=.12+drift*4
-        pitch=1.02
+        turn=-.16
+        roll=.29+drift*4
+        pitch=.91
         digits=[1.,0.,0.,0.,.03]
         point=1.
     elif kind=='clap':
-        contact=abs(cos((age-.67)*pi*2.15))
-        distance=contact**1.26
-        x=.069+.177*distance
-        y=.129+.024*side+.029*distance
-        z=.526+.047*side+.02*distance
-        roll=.143+.173*distance
-        turn=-1.44+.58*distance
-        pitch=.025
+        distance=_clap(age)
+        drift*=distance
+        x=.039+.195*distance
+        y=.055+.012*side+.032*distance
+        z=.505+.024*side+.036*distance
+        roll=.049+.24*distance
+        turn=-1.53+.62*distance
+        pitch=.009+.085*distance
         fan=.29
         digits=[.993,.993,.989,.972,.64]
     elif kind in ('shrug','explain'):
         open_up=kind=='shrug'
-        a=age*pace*4.5+side*1.84
+        a=age*pace*4.15+side*1.84
         x-=.046 if open_up else .078+.031*cos(a)
-        y=(.234 if open_up else .134+.046*sin(a))+.026*beat
-        z+=.079+.076*cos(a)
+        # Accent a spoken word with the leading palm. An unvoiced pose
+        # stays below the lips and does not depend on microphone input.
+        stress=0. if open_up else beat*(.5+.5*sin(a))
+        y=(.234 if open_up else .107+.037*sin(a))+.044*stress
+        z+=.079+.076*cos(a)+.049*stress
         roll=(-.72 if open_up else .29+.24*sin(a-.51))
         turn=-.42 if open_up else -.68+.35*cos(a)
         pitch=(-.92 if open_up else -.46+.19*sin(a))
         fan=.83
         digits=[.84+.064*sin(a-i*.42)-.022*i for i in range(4)]+[.85]
     elif kind=='think':
-        x=.127+drift
-        y=.237+drift
+        # Rest the index beside the jaw. Keep the nose and lips in view.
+        x=.145+drift
+        y=.110+drift
         z=.351
         roll=.54
         turn=-1.91
         pitch=-.4
-        digits=[.92,.12,.1,.08,.56]
+        digits=[.89,.15,.12,.08,.43]
     elif kind=='dance':
         a=age*5.89+side*pi/2
         x-=.12+.086*sin(a)
@@ -213,6 +237,8 @@ class Gestures:
         self.queue=deque()
         self.last=DOWN
         self.transition=None
+        self.release=None
+        self.offset=(0.,)*14
         self.style=self.rng.uniform(-1,1)
         self.pace=1.
 
@@ -223,6 +249,8 @@ class Gestures:
     def interrupt(self,now):
         self.queue.clear()
         self.key=''
+        if any(self.offset):
+            self.release=(now,self.offset)
         if self.last!=DOWN:
             self.transition=(now,self.last)
 
@@ -233,7 +261,7 @@ class Gestures:
         self.style=self.rng.uniform(-1.,1.)
 
     def play(self,keys,now):
-        accepted=[k for k in keys if k in LABELS or k in NUMBERS or k in ALIASES or k in EXPRESSIONS][:6]
+        accepted=[k for k in keys if k in LABELS or k in LOOKS or k in NUMBERS or k in ALIASES or k in EXPRESSIONS][:6]
         if accepted:
             self.interrupt(now)
             self.queue.extend(ALIASES.get(k,k) for k in accepted)
@@ -284,7 +312,8 @@ class Gestures:
                 start,old=self.transition
                 if old[0 if side==1 else 15]>.55 and now-start<.69:
                     amount=1.
-            arms+=_arm(amount,arm_time,side,count,kind,age,width,self.pace,level,self.style)
+            emphasis = level if responsive and phase=='speaking' else 0.
+            arms+=_arm(amount,arm_time,side,count,kind,age,width,self.pace,emphasis,self.style)
         if self.transition:
             start,old=self.transition
             f=_ease((now-start)/.53)
@@ -300,6 +329,7 @@ class Gestures:
         body[8]-=.009*bias
         body[7]+=.003*total
         body[2]+=.023*bias
+        base=tuple(body)
         if kind=='nod':
             body[1]-=.148*sin(pi*age/1.04)**2
         elif kind=='bow':
@@ -311,7 +341,13 @@ class Gestures:
         elif kind=='think':
             body[1]-=.062*lift
             body[2]-=.086*lift
-            body[10]+=lift*2.1
+            body[10]+=lift*3.3
+            body[11]-=lift*2.1
+        elif kind=='clap':
+            close=1.-_clap(age)
+            body[3]-=.032*lift*close
+            body[7]+=.005*lift*close
+            body[1]-=.022*lift*close
         elif kind=='shrug':
             body[7]+=.025*lift
             body[12]+=.51*lift
@@ -322,8 +358,46 @@ class Gestures:
         elif kind=='wave':
             body[13]+=.51*lift
             body[12]+=.32*lift
+            body[5]-=.019*lift*bias
+            body[2]+=.025*lift*bias
+
+        if self.key in LOOKS:
+            # Direct the eyes first, then neck, then upper back. Leave the
+            # voice clock and any held finger target running independently.
+            dx,dy=_SIGHT[self.key]
+            eyes=_ease(age/.15)*_ease((duration-age)/.42)
+            head=_ease((age-.085)/.43)*_ease((duration-age)/.55)
+            body[10]+=(5.2*dx-body[10])*eyes
+            body[11]+=(3.55*dy-body[11])*eyes
+            body[0]+=(.174*dx-body[0])*head
+            body[1]+=(-.12*dy-body[1])*head
+            body[2]-=.024*dx*head
+            body[4]+=.046*dx*lift
+            body[3]-=.016*dy*lift
+        elif kind in ('count','explain') and responsive:
+            # A single glance follows the raised hand, then returns to
+            # the caller even when a pose stays pinned for minutes.
+            t=counts.get('seconds',0.) if counts is not None else age
+            aim=_ease((t-.36)/.15)*_ease((1.27-t)/.32)
+            turn=_ease((t-.43)/.31)*_ease((1.41-t)/.45)
+            dx=(arms[15+1]*arms[15]-arms[1]*arms[0])*2.1
+            body[10]+=dx*5.6*aim
+            body[11]+=2.9*aim
+            body[0]+=dx*.13*turn
+            body[1]-=.061*turn
+            body[4]+=dx*.028*turn
+        if self.release:
+            start,offset=self.release
+            decay=1.-_ease((now-start)/.36)
+            if not decay:
+                self.release=None
+            else:
+                body=[value+decay*delta for value,delta in zip(body,offset)]
+        self.offset=tuple(v-b for v,b in zip(body,base))
         for i in range(9):
             body[i]=max(-.28,min(.28,body[i]))
+        for i in (10,11):
+            body[i]=max(-7.5,min(7.5,body[i]))
         return tuple(body),arms
 
 

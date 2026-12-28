@@ -1114,6 +1114,8 @@ class PersonPage(QWidget):
         self.voice.capture.changed.connect(self._capture_status)
         self.voice.utterance.connect(partial(self.submit, typed=False))
         self.voice.playback.connect(self.stage.playback)
+        self.voice.word.connect(self.stage.speech_word)
+        self.voice.output.quiet.connect(self.stage.finish_system_speech)
         self.voice.output.started.connect(self._voice_ready)
         self.stage.warning.connect(self.warn)
         self.voice.interruptRequested.connect(self.cancel_reply)
@@ -1424,6 +1426,9 @@ class PersonPage(QWidget):
         menu=self.video_menu if self.stage.faceless else self.video_menu.addMenu('Gestures')
         for key,title in live_gestures.LABELS.items():
             menu.addAction(title,partial(self.submit,title))
+        looks=menu.addMenu('Head and gaze')
+        for title in live_gestures.LOOKS.values():
+            looks.addAction(title,partial(self.submit,title))
         menu.addAction('Count to ten',lambda:self.submit('Count to ten on your fingers'))
         if self.stage.faceless:
             if self.voice.active:
@@ -1697,6 +1702,7 @@ class PersonPage(QWidget):
             instruction = 'Now four'
         poses = (previous,) if missed and previous else hand_sequence(instruction, previous)
         cue=() if poses else live_gestures.direction(text)
+        gaze_only=bool(cue) and all(k in live_gestures.LOOKS for k in cue)
         if hands_only and (not self.voice.responding or not (poses or cue)):
             return False
         clarify='' if poses or cue else hand_clarification(body)
@@ -1720,8 +1726,9 @@ class PersonPage(QWidget):
             if not self.stage.motion:
                 self.info.setText('Turn on Motion to see hand gestures.')
                 return True
-            self.hand_entry=None
-            self.last_hands=None
+            if not gaze_only:
+                self.hand_entry=None
+                self.last_hands=None
             if cue:
                 self.stage.perform(cue)
             elif poses==(Hands(),):
@@ -1732,7 +1739,8 @@ class PersonPage(QWidget):
                 self.stage.show_hands(poses,keep=keep)
                 self.hand_picker.set_pose(poses[-1])
             return True
-        self.hand_entry=None
+        if not gaze_only:
+            self.hand_entry=None
         self.voice_turn=None
         running = self.stop_event is not None or self.voice.responding or bool(self.stage.hand_steps) or self.stage.priority
         if self.voice.responding:
@@ -1740,7 +1748,7 @@ class PersonPage(QWidget):
         elif self.stop_event:
             self.cancel_reply()
         self.live_caption = ''
-        if stop or self.stage.hand_steps or self.stage.priority:
+        if stop or (not gaze_only and (self.stage.hand_steps or self.stage.priority)):
             self.stage.interrupt()
         if checklist:
             answer=task_checklist.call_answer(self.todo,checklist,self.history)
@@ -1754,12 +1762,13 @@ class PersonPage(QWidget):
             self.effects.setChecked(effect[1].lower()=='on')
             answer='Effects on.' if self.effects.isChecked() else 'Effects off.'
         elif cue:
-            self.last_hands=None
+            if not gaze_only:
+                self.last_hands=None
             if not self.stage.motion:
                 answer='Turn on Motion to see hand gestures.'
             else:
                 accepted=self.stage.perform(cue)
-                titles={**GESTURES,**live_gestures.LABELS}
+                titles={**GESTURES,**live_gestures.LABELS,**live_gestures.LOOKS}
                 answer=('Playing · '+' → '.join(titles.get(k,k.title()) for k in accepted)
                         if accepted else 'That gesture is unavailable.')
         elif poses:

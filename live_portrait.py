@@ -77,12 +77,18 @@ class Motion:
         self.tone = ''
         self.tone_until = -math.inf
         self.active = False
+        self.contact_until = self.reflect_until = -math.inf
+        self.side = 1.
+        self.swing = self.swing_speed = 0.
+        self.fabric_at = None
+        self.started = None
 
     def cue(self, now):
         if not self.active:
             self.active = True
             self.onset = now
             self.gaze_at = now
+            self.contact_until = now+.88
         self.voice_at = now
 
     def expression(self, name, now):
@@ -101,11 +107,15 @@ class Motion:
             self.gaze_at = self.posture_at = now
             self.blink_at = now + rand(.85, 3.4)
             self.clock = now
+            self.started = now
         dt = max(0., min(.09, now-self.clock))
         self.clock = now
         talking = phase == 'speaking'
         listening = phase == 'listening' and responsive
-        reflecting = phase in ('thinking', 'transcribing', 'waiting_audio')
+        # A playback buffer gap isn't a fresh thought. In particular, avoid
+        # a glance away from the caller between consecutive spoken phrases.
+        reflecting = phase in ('thinking', 'transcribing') or (
+            phase == 'waiting_audio' and now-self.last_voiced > 1.)
         if phase != self.phase:
             # Let the chin and shoulders settle once at handoff. Waiting for
             # the next synthesized chunk is still part of the same turn.
@@ -117,9 +127,19 @@ class Motion:
                 self.settle_at = -math.inf
                 if not talking or now-self.last_voiced >= 1.:
                     self.voiced = 0.
+            between = (phase == 'waiting_audio' and not reflecting) or (
+                self.phase == 'waiting_audio' and talking and now-self.last_voiced < 1.)
             self.phase = phase
-            self.gaze_at = now + rand(.04, .18)
-            self.posture_at = now + rand(.28, .63)
+            if not between:
+                self.gaze_at = now + rand(.04, .12)
+                self.posture_at = now + rand(.28, .63)
+                if reflecting:
+                    self.side = -1. if self.focus[0] < 0. else 1.
+                    self.reflect_until = now+.91
+                    self.contact_until = -math.inf
+                elif talking or listening:
+                    self.contact_until = now+.8
+                    self.reflect_until = -math.inf
             if reflecting and self.active and now-self.onset > .5 and now > self.ack_at:
                 self._accent(now, .064)
             if not listening:
@@ -142,15 +162,19 @@ class Motion:
             elif self.active and now > self.ack_at and now-self.onset > 1.55:
                 if self.energy-self.baseline > .105:
                     self._accent(now, .049)
-        elif talking and now > self.ack_at and self.energy-self.baseline > .115:
+        elif talking and responsive and now > self.ack_at and self.energy-self.baseline > .115:
             self._accent(now, .038+.047*self.energy)
 
         if now >= self.gaze_at:
             # Look to a point first, then bring the head around. While
             # thinking the sight line occasionally leaves the camera.
-            aside = reflecting or self.rng.random() < (.13 if self.active else .31)
-            dx = rand(-1., 1.) if aside else rand(-.26, .26)
-            dy = rand(.2, .9) if reflecting else rand(-.4, .35)
+            contact = now < self.contact_until
+            aside = not contact and (reflecting or self.rng.random() < (.12 if self.active or talking else .31))
+            if reflecting and now < self.reflect_until:
+                dx = self.side*rand(.68, .95)
+            else:
+                dx = rand(-1., 1.) if aside else rand(-.18, .18)
+            dy = rand(.45, .96) if reflecting else rand(-.20, .23)
             self.focus = (dx, dy)
             self.gaze_at = now + (rand(.48, 1.45) if aside else rand(1.1, 3.4))
             self.look_at = now + rand(.074, .18)
@@ -158,7 +182,7 @@ class Motion:
                 self.blink_at = min(self.blink_at, now+.057)
         if now >= self.look_at and self.look_at >= 0:
             dx, dy = self.focus
-            self.neck = (.093*dx+rand(-.023, .023), -.052*dy+rand(-.021, .021),
+            self.neck = (.123*dx+rand(-.021, .021), -.067*dy+rand(-.018, .018),
                          rand(-.045, .045) if self.active or reflecting else rand(-.027, .027))
             self.look_at = -math.inf
         if now >= self.posture_at:
@@ -168,7 +192,7 @@ class Motion:
             self.blink = now
             self.blink_at = now + (rand(.28, .4) if self.rng.random() < .065 else rand(2.1, 6.2))
         t = now-self.blink
-        lid = _ease(t/.069)*_ease((.198-t)/.108)
+        lid = _ease(t/.068)*_ease((.215-t)/.123)
 
         self.breath += dt*(1.12 if talking else 1.)/self.period
         if self.breath >= 1:
@@ -182,22 +206,35 @@ class Motion:
         recoil = _ease((elapsed-.33)/.22)*_ease((.82-elapsed)/.27)
         accent = self.beat*(nod-.2*recoil)
         attend = float(self.active and listening)
-        voice = self.energy if talking else 0.
+        voice = self.energy if talking and responsive else 0.
+        # A short accent recruits the neck first and the heavier shoulders
+        # later. A sustained vowel should not pump the whole torso.
+        attack = max(0., voice-self.baseline)
+        posture = float(reflecting and responsive)
+        breath_turn = math.sin(2*math.pi*self.breath-.72)
         tilt, lean, sway = self.posture
         yaw, pitch, roll = self.neck
         mood = self.tone if now < self.tone_until else ''
         smile = .79 if mood in ('smile','happy','smirk') else .12+.15*attend
         brow = (.65 if mood in ('curious','sympathetic') else
                 -.6 if mood in ('angry','sad','mardy') else .21*attend)
-        emphasis = 1.24 if self.hood else 1.
+        emphasis = 1.42 if self.hood else 1.
+        # Small fixation corrections are independent of the eye-to-head
+        # lead. Counter-rotate the eyes as the head catches the sight line.
+        seconds = now-self.started
+        fixation = .24*math.sin(2.89*seconds)+.09*math.sin(7.42*seconds)
+        dx = self.focus[0]*5.3 - self.pos[0]*10.5 + fixation
+        dy = self.focus[1]*3.2 + (pitch-accent)*6.1 + .14*math.sin(4.17*seconds)
         target = (
-            yaw*emphasis + self.stress*nod,
-            pitch - emphasis*(accent + .025*voice + .018*settle) + .009*chest - .018*attend,
-            roll + self.stress*nod*.56,
-            -.017*attend-.009*voice + .008*chest,
-            tilt, lean, sway, .007*chest+.003*voice-.003*settle, lean*.23,
-            lid, self.focus[0]*3.7, self.focus[1]*2.25,
-            brow + .33*voice+.28*nod, smile,
+            yaw*emphasis + self.stress*nod + .007*breath_turn,
+            pitch - emphasis*(accent + .026*voice + .026*attack)
+                + .012*chest - .022*attend - (.022 if self.hood else .018)*settle,
+            roll + self.stress*nod*.86 + .034*posture*self.side,
+            -.026*attend-.016*voice + .012*chest + .018*posture,
+            tilt + .13*yaw, lean + .003*breath_turn,
+            sway + .005*breath_turn + .023*roll,
+            .010*chest+.005*voice+.005*attack-.003*settle, lean*.23+.002*breath_turn,
+            lid, dx, dy, brow + .36*voice+.42*attack+.28*nod, smile+.045*voice,
         )
         # Exact critically damped spring per joint. Frame drops and low-power
         # mode change sampling frequency without changing the biomechanics.
@@ -212,11 +249,33 @@ class Motion:
             self.velocity[i] = (self.velocity[i]-speed*impulse)*decay
         return tuple(self.pos)
 
+    def drape(self, now, pose):
+        """The hanging cloth lags the final turn, including explicit gestures."""
+        anchor = .036*pose[0]-.023*pose[2]+.11*pose[6]
+        if self.fabric_at is None or now-self.fabric_at > .5 or now < self.fabric_at:
+            self.fabric_at, self.anchor = now, anchor
+            self.swing = self.swing_speed = 0.
+            return 0.
+        dt = now-self.fabric_at
+        if dt < .001:
+            return self.swing
+        target_swing = max(-.04,min(.04,(self.anchor-anchor)/dt))
+        self.fabric_at, self.anchor = now, anchor
+        # Exact underdamped response to a short velocity impulse.
+        rel = self.swing-target_swing
+        c,s = math.cos(10*dt),math.sin(10*dt)
+        v = (self.swing_speed+8*rel)/10
+        fade = math.exp(-8*dt)
+        self.swing = target_swing+(rel*c+v*s)*fade
+        self.swing_speed = (-8*(rel*c+v*s)+10*(v*c-rel*s))*fade
+        return self.swing
 
-@lru_cache(maxsize=1)
-def _renderer():
+
+@lru_cache(maxsize=2)
+def _renderer(dynamic=False):
     try:
-        draw = signal_library().zero_live_bust
+        lib = signal_library()
+        draw = lib.zero_live_bust_v2 if dynamic else lib.zero_live_bust
     except AttributeError:
         return None
     draw.argtypes = [ctypes.c_void_p]*3+[ctypes.c_int]*3+[
@@ -244,7 +303,8 @@ class Portrait:
         self.film = film
         self.motion = Motion(hood)
         self.hood = hood
-        self.draw = _renderer()
+        self.dynamic = _renderer(True)
+        self.draw = self.dynamic or _renderer()
         self.available = bool(self.draw and (hood or (film.camera and film.camera.surface)))
         self.base = self.rest = self.shut = None
 
@@ -262,11 +322,12 @@ class Portrait:
         self.rest = camera.surface.draw(self.base, 1, REST, 0.)
         return self.rest is not None
 
-    def render(self, pose, now, speaking=False, tint=None):
+    def render(self, pose, now, speaking=False, tint=None, *, effort=0., light=0., arms=()):
         if not self.available or (self.base is None and not self._load()):
             self.available = False
             return QImage()
         src = self.base
+        jaw = 0.
         if not self.hood:
             src = self.rest
             if speaking and self.film.motion:
@@ -279,10 +340,17 @@ class Portrait:
                 painter.setOpacity(1.-pose[9])
                 filmed_eyes(painter, 'portrait/speaking', 1, tint)
                 painter.end()
+        if self.dynamic:
+            # The original fourteen-joint packet remains usable with older
+            # libraries. Only the new renderer gets secondary fabric and jaw.
+            wrists = arms[:4]+arms[15:19] if len(arms)==30 else (0.,)*8
+            swing = self.motion.drape(now,pose) if self.hood else 0.
+            pose = (*pose, effort, light, max(-.12,min(.12,swing)), min(1.,jaw/20),
+                    *wrists)
         dst = QImage(src.size(), QImage.Format_RGB32)
         if self.draw(_bits(dst), _bits(src), None if self.hood else _bits(self.shut),
                      src.width(), src.height(), int(self.hood),
-                     (ctypes.c_float*14)(*pose), len(pose)):
+                     (ctypes.c_float*len(pose))(*pose), len(pose)):
             return dst
         self.available = False
         return QImage()
