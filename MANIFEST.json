@@ -1813,7 +1813,7 @@
   },
   {
     "path": "scripts/package-runtime-notices.py",
-    "sha256": "58469932be9438cb5261b9683cdfcbc67e9bddc55d4a618785ae4abdc2fd7ae2"
+    "sha256": "d78d8c1867c8f7ab380ee9e4aaff34c3bb3dde22481c83489b3281b1590bffdf"
   },
   {
     "path": "scripts/person-video-worker.py",
@@ -2490,6 +2490,10 @@
   {
     "path": "test_runtime_diagnostics.py",
     "sha256": "88d7284264743ce9fd2edfe52f7d831de91f1a6b1e2f72e21e2cb544d99599ec"
+  },
+  {
+    "path": "test_runtime_notices.py",
+    "sha256": "061faf7b3e6aa179616853d7ca0b42a7847e2d00732cef6a268630ab2649d6f7"
   },
   {
     "path": "test_runtime_setup.py",
