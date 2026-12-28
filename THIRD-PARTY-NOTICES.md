@@ -40,4 +40,4 @@ English streaming dictation uses Vosk. Optional natural speech uses Kokoro with 
 
 ## ZMath Code compiler
 
-Official desktop builds include the ZMath Code 0.1.11 compiler for local .zm tasks. Its distribution notices are in `native/zmath/ZMath-Code/` inside the application resources. See LICENSE, NOTICE, LICENSE-GO, LICENSE-SYS and LICENSE-TERM in that directory. The [ZMath Code project](https://github.com/ResearchForumOnline/ZMath-Code/releases/tag/v0.1.11) provides the standalone distributions.
+Official desktop builds include the ZMath Code 0.1.12 compiler for local .zm tasks. Its distribution notices are in `native/zmath/ZMath-Code/` inside the application resources. See LICENSE, NOTICE, LICENSE-GO, LICENSE-SYS and LICENSE-TERM in that directory. The [ZMath Code project](https://github.com/ResearchForumOnline/ZMath-Code/releases/tag/v0.1.12) provides the standalone distributions.

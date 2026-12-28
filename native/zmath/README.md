@@ -67,9 +67,9 @@ adaptations and [the upstream notice](ZMath-Code/NOTICE) for attribution.
 
 ## Desktop compiler in 9.9.0
 
-Official desktop builds include the ZMath Code 0.1.11 CLI alongside the embedded C++ functions. The optional project workbench sends a reviewed standalone source snapshot and integer arguments through the local JSON bridge. It does not run project commands. The ordinary chat and computer-use kernels call the compiled functions directly.
+Official desktop builds include the ZMath Code 0.1.12 CLI alongside the embedded C++ functions. The optional project workbench sends a reviewed standalone source snapshot and integer arguments through the local JSON bridge. It does not run project commands. The ordinary chat and computer-use kernels call the compiled functions directly.
 
-Set TALKTOAI_ZMATH_ARCHIVE to the absolute path of a matching official 0.1.11 release archive for an offline package build. Set it to release to fetch the same pinned archive at build time. Both paths verify the archive digest, notices and CLI bridge. Omit the variable to build without the bundled compiler and select a separate trusted executable in the app.
+Set TALKTOAI_ZMATH_ARCHIVE to the absolute path of a matching official 0.1.12 release archive for an offline package build. Set it to release to fetch the same pinned archive at build time. Both paths verify the archive digest, notices and CLI bridge. Omit the variable to build without the bundled compiler and select a separate trusted executable in the app.
 
 The signed arithmetic components retain their original build provenance. See the licences and notices in the ZMath-Code folder. The .zm source now also carries the four-word playback envelope and browser control visibility calculations.
 
@@ -92,3 +92,19 @@ python -I -S -B native/zmath/export_desktop.py PATH/TO/zmath.exe
 ~~~
 
 The exporter verifies the compiler, source and complete C17 output before extracting the bounded operations, tables and integer helpers. Build scripts verify the source and generated header. The bundle test checks all 16,384 words, integer boundaries and overlap parity. See [the interchange specification](https://github.com/ResearchForumOnline/ZMath-Code/blob/a11e48e0aa439a36a1add94d9ed8a9bbdff03c61/docs/ZCHIP-SIGNED.md).
+
+## Call and computer-use rules
+
+The app runs two more ZMath Code programs without invoking a child process. The generated modules are bundled as Python code on Windows, macOS and Linux. Each package also ships the two .zm sources.
+
+- [call_speech.zm](call_speech.zm) handles repeated fragments, closing offers, start-of-speech timing and the length of the quiet tail. Audio stays in the voice adapter. Only the counters and detector decisions reach ZMath. The caller supplies sentence boundaries and keeps explicit repeats, quotes and structured replies intact.
+- [pc_policy.zm](pc_policy.zm) uses read-only vectors of up to five comparisons to decide when field observations agree, whether a checkbox should change and whether scrolling settled. The host validates the target and owns every action.
+
+Verify both checked-in modules using a trusted 0.1.12 compiler. The script emits into a fresh directory and compares the exact bytes. Run from the project root.
+
+~~~sh
+python -I -B native/zmath/check_hosts.py PATH/TO/zmath
+python -m unittest test_pc_policy test_call_speech test_windows_pcm
+~~~
+
+For a source change, run emit-host in a fresh directory with the output names call_speech.py and pc_policy_zm.py. Review the differences before replacing the corresponding project files. The compiler refuses to overwrite an existing file.

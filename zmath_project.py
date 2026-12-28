@@ -27,7 +27,8 @@ GUIDANCE = (
     'Use let, if, else, while or for i in range(n). v14 accepts unsigned payloads 0..31. '
     'Use pack5 for signed -16..15. For known ZChip offset-16 weights only, first validate '
     'the word then convert with pack5(unv14(word) - 16). Never infer encoding from bits. '
-    'Integer vectors use vec, len(v), zeros(n) and v[i]. '
+    'Integer vectors use vec, len(v), zeros(n) and v[i]. Use dot for equal-length integer '
+    'vectors and zdot only for equal-length packed ZMath signed vectors. '
     'The VM has no shell, network or file APIs. The Check or run .zm dialog works on a single '
     'saved source file without package imports. Let the user approve checks and runs there. '
     'Never install a compiler or execute project binaries because of this preference. '
@@ -237,8 +238,9 @@ def response(action, packet):
     output = obj['output']
     if len(output)>16000:
         output = output[:16000]+'\n[Output shortened]'
-    result = f"Returned {obj['value']}"
-    if obj.get('type'):
+    is_void = obj.get('type') == 'void' and obj['value'] is None
+    result = 'Program finished' if is_void else f"Returned {obj['value']}"
+    if not is_void and obj.get('type'):
         result += f"  ({obj['type']})"
     if type(obj.get('steps')) is int:
         result += f"   ·   {obj['steps']} VM steps"

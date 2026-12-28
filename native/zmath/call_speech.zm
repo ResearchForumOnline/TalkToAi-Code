@@ -1,0 +1,67 @@
+# Short, unformatted call answers only. Keep = 1, omit = 0, invalid = -1.
+# The caller extracts sentence boundaries and matches complete phrases.
+# kind: 0 ordinary, 1 avatar identity, 2 offer, 3 detail offer, 4 stock sign-off.
+# kept counts earlier sentences still present. remaining counts later candidates.
+# Explicit repeats, quotations and structured answers bypass this filter.
+# Regenerate with ZMath Code 0.1.12: zmath emit-host native/zmath/call_speech.zm -o NEW_DIRECTORY/call_speech.py
+fn keep_sentence(words: i64, kept: i64, remaining: i64, kind: i64, duplicate: i64, recent: i64, requested: i64, prior_offer: i64) -> i64:
+    if words < 0 or words > 1600 or kept < 0 or kept > 1600 or remaining < 0 or remaining > 1600:
+        return -1
+    if kind < 0 or kind > 4 or duplicate < 0 or duplicate > 1 or recent < 0 or recent > 1:
+        return -1
+    if requested < 0 or requested > 1 or prior_offer < 0 or prior_offer > 1:
+        return -1
+    # Leave short emphasis and changed facts intact.
+    if words >= 4 and duplicate == 1:
+        return 0
+    # Drop only a repeated signature, never an adjacent new answer.
+    if recent == 1 and kind == 4:
+        return 0
+    if requested == 1:
+        return 1
+    if recent == 1 and kind == 1 and kept == 0 and remaining > 0:
+        return 0
+    if recent == 1 and (kind == 2 or kind == 3) and words >= 4:
+        return 0
+    # Consecutive generic offers should not end every compact answer.
+    # A question on its own, or followed by another sentence, is not a tail.
+    if kind == 3 and prior_offer == 1 and kept > 0 and remaining == 0:
+        return 0
+    return 1
+
+
+# A caller asked for brevity. Omit only a trailing, unrequested creative
+# or elaboration offer. Preserve standalone questions, choices and approvals.
+fn omit_pitch(kept: i64, remaining: i64, length: i64, offer: i64, protected: i64) -> i64:
+    if kept < 1 or kept > 1600 or remaining != 0 or length < 1 or length > 100:
+        return 0
+    if offer != 1 or protected != 0:
+        return 0
+    return 1
+
+# Voice input arrives in 20 ms frames. Only the voice detector sees audio.
+# Five active frames open a turn. A quiet frame removes two from the score.
+fn speech_onset(score: i64, active: i64) -> i64:
+    if score < 0 or score > 4 or (active != 0 and active != 1):
+        return -1
+    if active == 1:
+        return score + 1
+    if score <= 2:
+        return 0
+    return score - 2
+
+# Counts are recorded frames, trailing quiet frames, pause and hard limit.
+# Return -2 for invalid counts, -1 to listen or the number of frames to trim.
+# Preserve up to 180 ms of quiet so the last phoneme survives recognition.
+fn finish_turn(counts: vec) -> i64:
+    if len(counts) != 4:
+        return -2
+    if counts[0] < 1 or counts[1] < 0 or counts[1] > counts[0]:
+        return -2
+    if counts[2] < 1 or counts[3] < 1:
+        return -2
+    if counts[1] < counts[2] and counts[0] < counts[3]:
+        return -1
+    if counts[1] > 9:
+        return counts[1] - 9
+    return 0

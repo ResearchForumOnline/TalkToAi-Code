@@ -17,7 +17,7 @@ IDENTITY = (
 )
 INTRO = (
     "I’m Agent Zero in TalkToAi Code. My avatar wears a black hood and black leather gloves. "
-    "I can help plan a project, check a build or look up sources. Try asking me to count on my fingers."
+    "There’s no face under the hood, and I can’t see you."
 )
 
 
@@ -31,7 +31,7 @@ def introduction(text):
     body = re.sub(r'^(?:(?:hi|hello|hey|agent zero|zero|please|sir)[ ,!]+)+', '', body)
     body = re.sub(r'[, ]+(?:(?:agent )?zero|please|sir)$', '', body)
     if re.fullmatch(r'(?:who (?:are you )?(?:and|&) what are you|what (?:are you )?and who are you|'
-                    r'(?:please )?introduce yourself|tell me (?:about yourself|who you are and what you can do))', body):
+                    r'(?:please )?introduce yourself|tell me about yourself)', body):
         return INTRO
     if re.fullmatch(r"(?:who|what) are you|what(?:'s| is) your name|who (?:is|are) (?:agent )?zero", body):
         return 'I’m Agent Zero, the faceless AI in TalkToAi Code. You can call me Zero.'

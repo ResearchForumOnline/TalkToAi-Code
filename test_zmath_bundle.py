@@ -19,7 +19,7 @@ class CompilerStageTests(unittest.TestCase):
         self.table = self.mod['ARCHIVES']
 
     def bundle(self, windows, missing=None, incorrect=None):
-        label = 'zmath-0.1.11-' + ('windows-amd64' if windows else 'linux-amd64')
+        label = f"zmath-{self.mod['VERSION']}-" + ('windows-amd64' if windows else 'linux-amd64')
         name = label + ('.zip' if windows else '.tar.gz')
         fake = 'zmath.exe' if windows else 'zmath'
         files = {n: (self.mod['ROOT']/'native/zmath/ZMath-Code'/n).read_bytes()
@@ -68,8 +68,11 @@ class CompilerStageTests(unittest.TestCase):
             with patch.dict(self.stage.__globals__, {
                 'platform_label':lambda:name.removesuffix('.zip').removesuffix('.tar.gz'),
                 'check':lambda exe: self.assertEqual(exe.read_bytes(),b'fixture')}):
-                with patch('urllib.request.urlopen',side_effect=AssertionError('Offline')):
+                with patch('urllib.request.urlopen',side_effect=AssertionError('Offline')), \
+                        patch('subprocess.run') as verify:
                     exe = self.stage(target,source)
+                    self.assertIn('check_hosts.py', str(verify.call_args.args[0][-2]))
+                    self.assertEqual(verify.call_args.args[0][-1], str(exe.resolve()))
                     self.assertEqual(self.stage(target,source),exe)
                     self.assertFalse((folder/'unexpected').exists())
                     exe.write_bytes(b'keep')

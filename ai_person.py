@@ -17,6 +17,7 @@ from live_voice import LiveVoice
 import live_gestures
 import task_checklist
 import connection_requests
+from call_speech import zmath_call as speech_decision
 from call_agents import AGENTS, agent_key, requested_agent
 from chat_intent import (chat_web_query, media_clarification, media_request, neutral_greeting,
                          requests_new_blender_scene, spoken_portrait_brief)
@@ -32,21 +33,20 @@ from person_video import GESTURES
 from session_store import atomic_write
 from voice_call_bar import CallBar
 import zchip_math
-from zero_character import (CALL_MODELS, IDENTITY, NAMES, ORIGINAL, PERSON_MODEL, ZERO, ZERO_MODEL,
+from zero_character import (CALL_MODELS, IDENTITY, INTRO, NAMES, ORIGINAL, PERSON_MODEL, ZERO, ZERO_MODEL,
                             introduction, requested_character, review_needed)
 
 
 AGENT_PROFILE = Path(__file__).resolve().parent/'assets'/'zero-avatar'/'agent.json'
 _ZERO_ADDRESS = re.compile(r'^\s*(?:(?:hi|hey|hello)\s+)?(?:(?:agent )?zero|ai person)\b[\s,:!–—-]+', re.I)
-_PERSON_CAPABILITIES = re.compile(
-    r"(?:(?:who|what|who and what) are you|what(?:'s| is) your name|what can you do|"
-    r"(?:can you|are you able to) (?:search|browse) the (?:web|internet)|"
+_WEB_CAPABILITIES = re.compile(
+    r"(?:(?:can you|are you able to) (?:search|browse) the (?:web|internet)|"
     r"do you have (?:web|internet) access)[.!?]*", re.I,
 )
-_PERSON_INTRO = ('I’m the original AI person in TalkToAi Code. We can bounce ideas around or work through a problem together. '
-                 'Ask me to check a GitHub build or search the web and I’ll show the sources here.')
-_CALL_ABILITIES = ('I can help you debug code, explain ZMath or practise an interview with you. '
-                   'With Motion on, try asking me to show three fingers.')
+_PERSON_INTRO = ('I’m the original AI person in TalkToAi Code. My expressions and gestures are animated '
+                 'on your device. I can’t see you.')
+_CALL_ABILITIES = 'I can help you debug code, explain ZMath or practise an interview with you.'
+_GESTURE_TIP = 'With Motion on, try asking me to show three fingers.'
 
 CALL_STYLES = {
     'natural': ('Natural', 'Talk like a friend on a call. React to the last thought with one specific idea.'),
@@ -385,6 +385,7 @@ def _call_context(history):
 _STOCK_SIGNOFF = re.compile(r"\b(?:learn create build with zero|i (?:m|am) everywhere|"
                              r"(?:the path|the one) that does the most good|blackness given a voice)\b")
 _OFFER = re.compile(r"^(?:shall i|want me to|should i|would you like (?:me to|another)|do you want me to)\b")
+_CALL_SIGNATURE = re.compile(r"(?:i am|this is) (?:agent zero|(?:the original )?ai person)(?: in talktoai code)?")
 _MORE_DETAIL = re.compile(
     r"^(?:shall i|want me to|would you like me to|do you want me to) "
     r"(?:explain|elaborate|go into|say more|tell you more|give you (?:an|another) example)\b")
@@ -441,13 +442,19 @@ def _stale_examples(history):
     return zchip_math.call_reset(len(flags), sum(flags))
 
 
+_BRIEF_REPLY = re.compile(r"\b(?:(?:in|just|only|max(?:imum)?|exactly)\s+)?(?:one|1|a single)[ -](?:(?:short|simple|brief|quick|concise)[ -])?sentence\b|\b(?:briefly|no follow[ -]?up|no questions?)\b", re.I)
+_CREATIVE_OFFER = re.compile(
+    r"^(?:shall i|want me to|would you like me to|do you want me to) "
+    r"(?:write|build|draft|suggest|name|create|make up|come up with|brainstorm|sketch|pick|invent|choose|try another|give you)\b")
+
+
 def _detail_offer(sentence):
     """Only ordinary invitations to explain more. Preserve choices and data."""
     return (sentence.endswith('?') and len(sentence)<=100 and _MORE_DETAIL.match(_phrase_key(sentence))
             and not re.search(r"\d|[:/@]|\bor\b",sentence,re.I))
 
 
-def _clean_call_answer(answer, previous, *, trim_offer=False, requested_question=False):
+def _clean_call_answer(answer, previous, *, trim_offer=False, requested_question=False, brief=False):
     """Filter repeated spoken sentences only in short, unformatted answers."""
     # The IQ4 call editions often finish a single paragraph with a newline.
     # Keep real multiline and quoted formatting, but still check that paragraph.
@@ -455,20 +462,30 @@ def _clean_call_answer(answer, previous, *, trim_offer=False, requested_question
         return answer
     answer = answer.strip()
     key = _phrase_key(answer)
-    if _reused_fragment(key, previous) or (key.endswith('learn create build with zero') and
-                                           any(old.endswith('learn create build with zero') for old in previous)):
+    if _reused_fragment(key, previous):
         return ''
     spoken, seen = [], set()
     sentences = re.split(r'(?<=[.!?])\s+', answer)
     for index, sentence in enumerate(sentences):
-        if trim_offer and spoken and index==len(sentences)-1 and _detail_offer(sentence):
-            continue
         key = _phrase_key(sentence)
-        if len(key.split()) >= 4:
-            if key in seen or (not requested_question and _OFFER.match(key) and
-                               any(old.endswith(' '+key) or old==key for old in previous)):
-                continue
-            if _STOCK_SIGNOFF.search(key) and _reused_fragment(key, previous):
+        # Match complete signatures. A partial match could discard a fresh fact
+        # or a negation adjacent to an old catchphrase.
+        kind = (1 if _CALL_SIGNATURE.fullmatch(key) else 4 if _STOCK_SIGNOFF.fullmatch(key)
+                else 3 if _detail_offer(sentence) else 2 if _OFFER.match(key) else 0)
+        recent = bool(kind and key in previous)
+        keep = speech_decision('keep_sentence', len(key.split()), len(spoken), len(sentences)-index-1,
+                               kind, int(key in seen), int(recent), int(requested_question), int(trim_offer))
+        if keep == 0:
+            continue
+        # Some local models tack an unsolicited writing pitch onto even a
+        # one-sentence answer. Keep requests for permission and choices intact.
+        if brief and not requested_question and kind in (2, 3) and sentence.endswith('?'):
+            offer = (kind == 3 or bool(_CREATIVE_OFFER.match(key)))
+            protected = bool(re.search(
+                r"\d|[:/@]|\b(?:or|save|send|publish|post|overwrite|replace|delete|install|run|file|email|pay|buy|book|order|open|call)\b",
+                sentence, re.I))
+            if speech_decision('omit_pitch', len(spoken), len(sentences)-index-1, len(sentence),
+                               int(offer), int(protected)) == 1:
                 continue
         seen.add(key)
         spoken.append(sentence)
@@ -500,7 +517,9 @@ class _EchoGuard:
     """Keep potential exact and near-repeats out of both audio and captions."""
     def __init__(self, question, emit, previous=(), *, short_call=False, compact=False):
         self.short_call = short_call and not _ASK_TO_REPEAT.match(question)
-        self.requested_question = bool(_REQUESTS_QUESTION.search(question))
+        self.brief = bool(compact and _BRIEF_REPLY.search(question))
+        self.requested_question = bool(_REQUESTS_QUESTION.search(
+            re.sub(r"\bno (?:follow[ -]?up(?: questions?)?|questions?)\b", "", question, flags=re.I)))
         self.trim_offer = bool(self.short_call and compact and previous and not self.requested_question
                                and _detail_offer(re.split(r'(?<=[.!?])\s+',previous[-1].strip())[-1]))
         self.fragments = [part for x in previous[-10:] for part in _fragments(x)] if self.short_call else []
@@ -530,7 +549,7 @@ class _EchoGuard:
             return
         if self.short_call and kind == 'message':
             cleaned = _clean_call_answer(value.get('content', ''), self.fragments,
-                                         trim_offer=self.trim_offer, requested_question=self.requested_question)
+                                         trim_offer=self.trim_offer, requested_question=self.requested_question, brief=self.brief)
             if not cleaned:
                 self.echo = True
                 return
@@ -618,8 +637,24 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
     local_result = neutral_greeting(question)
     if local_result and agent.prompt:
         local_result = agent.greeting
-    if topic == 'abilities':
-        local_result = _CALL_ABILITIES
+    if topic in ('intro', 'abilities') or re.fullmatch(
+            r"(?:(?:okay|so)[, ]+)*(?:tell me )?(?:who you are and )?what you can do[.!? ]*", body, re.I):
+        recent = [m['content'] for m in history[-7:-1] if m['role']=='assistant' and not m.get('interrupted')]
+        if topic == 'intro':
+            local_result = INTRO if faceless else _PERSON_INTRO
+        elif any(text.startswith(_CALL_ABILITIES) for text in recent):
+            local_result = 'I can check a GitHub build or compare public sources and show you the links here.'
+        else:
+            local_result = _CALL_ABILITIES
+            if 'Motion is off.' not in performance_note and 'Hand animation requested locally.' not in performance_note:
+                local_result += ' ' + _GESTURE_TIP
+        personality = f' You’ve picked my {agent.name} personality.'
+        if agent.prompt and not any(text.endswith(personality) for text in recent):
+            local_result += personality
+    elif _WEB_CAPABILITIES.fullmatch(body.replace('’', "'")):
+        local_result = 'I can search public web pages when you ask and show the sources here.'
+        if len(history) == 1 and not faceless:
+            local_result = 'I’m the original AI person in TalkToAi Code. ' + local_result
     local_result = local_result or quantum_reply(question) or evidence_reply(question)
     if not local_result:
         from run_control import pc_check_request, pc_report
@@ -633,11 +668,7 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
     if not local_result and _TOOL_DEMO.search(body):
         emit('status', 'Checking the local clock and device report…')
         local_result = _device_demo(state)
-    if not local_result and _PERSON_CAPABILITIES.fullmatch(body.replace('’', "'")):
-        local_result = _PERSON_INTRO
-    if not local_result and re.fullmatch(r"(?:okay[, ]+)?(?:so[, ]+)?(?:tell me )?who you are and what you can do[.!? ]*", body, re.I):
-        local_result = _PERSON_INTRO
-    if not local_result and re.match(r"^(?:(?:okay|so|but)[, ]+)*what else can you do[.!?](?:\s*(?:it's|it is) not all about\b.*)?$", body.replace('’', "'"), re.I):
+    if not local_result and re.fullmatch(r"(?:(?:okay|so|but)[, ]+)*what else can you do[.!?]*(?:\s*(?:it's|it is) not all about\b.*)?", body.replace('’', "'"), re.I):
         local_result = ('Give me a line of dialogue and we can improvise a scene, or ask me to look up a topic and compare the sources.'
                         + (' You can also describe an image or a video and I’ll open that request in Studio.'
                            if 'creation task in Studio' in performance_note else ''))
@@ -646,11 +677,6 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
         elapsed = prior_turn.get('first_text_seconds')
         local_result = (f'The first words of my last reply took {elapsed:.1f} seconds. ' if isinstance(elapsed,(int,float)) else '')
         local_result += 'I can keep the next answer short. Auto in the call’s model menu can choose a smaller local model for faster replies.'
-    if local_result in (_PERSON_INTRO, _CALL_ABILITIES):
-        if faceless and local_result == _PERSON_INTRO:
-            local_result = 'I’m Agent Zero. I can search public sources and show you the links here.'
-        if agent.prompt:
-            local_result += f' You’ve picked my {agent.name} personality.'
     if local_result is not None:
         emit('message', {'role': 'assistant', 'content': local_result})
         return
@@ -811,6 +837,8 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
             prompt += '\n' + performance_note
         if recovering:
             prompt += ' Answer the missed question directly. No fresh lookup ran.'
+    if compact and _BRIEF_REPLY.search(body):
+        prompt += ' Give one concise sentence. Stop after the answer.'
     focus = 'quantum' if resolve_focus('auto', question) == 'quantum' else None
     previous_answers = [m['content'] for m in history[-21:-1] if m.get('role') == 'assistant'
                         and not m.get('interrupted') and m.get('source') != 'app']
@@ -879,6 +907,7 @@ class PersonPage(QWidget):
         self.stop_event = None
         self.preload_stop = self.preload_done = None
         self.part = ''
+        self.spoken_override = None
         self.first_text_seconds = None
         self.first_voice_seconds = None
         self.voice_turn = None
@@ -1745,7 +1774,8 @@ class PersonPage(QWidget):
         selected = requested_agent(body)
         effect = re.fullmatch(r'(?:(?:turn|switch) )?(?:video )?effects (on|off)(?: please)?',body,re.I)
         style = requested_style(text)
-        replay = re.fullmatch(r'(?:please )?(?:say that again|repeat (?:that|your last (?:reply|answer)))(?: please)?',body,re.I)
+        replay = re.fullmatch(r'(?:(?:can|could|would) you )?(?:please )?(?:say that again|'
+                              r'repeat (?:that|your last (?:reply|answer)))(?: please)?',body,re.I)
         stop = control_intent(body) == 'stop' or body.lower()=='stop zero'
         if hands_only and (stop or selected or effect or style or replay):
             return False
@@ -1784,6 +1814,7 @@ class PersonPage(QWidget):
         self.live_caption = ''
         if stop or (not gaze_only and (self.stage.hand_steps or self.stage.priority)):
             self.stage.interrupt()
+        replay_voice = None
         if checklist:
             answer=task_checklist.call_answer(self.todo,checklist,self.history)
             self.list_toggle.setChecked(True)
@@ -1836,8 +1867,11 @@ class PersonPage(QWidget):
             self.shown_hands = None
             answer = 'Stopped.' if running else 'I’m here. Nothing is running in this call.'
         else:
-            answer = next((item['content'] for item in reversed(self.history) if item.get('role')=='assistant'
-                           and not item.get('interrupted') and item.get('source')!='app'), 'There’s no complete answer to repeat yet.')
+            last = next((item for item in reversed(self.history) if item.get('role')=='assistant'
+                         and not item.get('interrupted') and item.get('source')!='app'), {})
+            answer = last.get('content', 'There’s no complete answer to repeat yet.')
+            if isinstance(last.get('spoken'), str):
+                replay_voice = last['spoken']
         self.history.extend([{'role':'user','content':text,'source':'app'},
                              {'role':'assistant','content':answer,'source':'app','call_agent':self.stage.call_agent}])
         if len(poses)==1 and self.stage.hand_steps:
@@ -1851,7 +1885,7 @@ class PersonPage(QWidget):
             else:
                 self.voice.begin_reply()
                 self.voice.feed(answer.split('. ',1)[0]+'. The list is on screen.'
-                                if checklist and len(answer)>240 and task_checklist.saved(self.todo) else answer)
+                                if checklist and len(answer)>240 and task_checklist.saved(self.todo) else replay_voice or answer)
                 self.voice.finish()
         else:
             self.controls.show_state('ready','Ready to call')
@@ -1986,6 +2020,7 @@ class PersonPage(QWidget):
                 performance_note+=' The app started these live actions: '+', '.join(actual)+'.'
         self.direction = Direction()
         self.part = ''
+        self.spoken_override = None
         self.sources = []
         call_agent = self.turn_agent = self.stage.call_agent
         character = self.character
@@ -2052,6 +2087,8 @@ class PersonPage(QWidget):
             if self.first_text_seconds is None and self.turn_started is not None:
                 self.first_text_seconds = round(time.monotonic()-self.turn_started, 2)
             self.part += content
+            if spoken and spoken != content:
+                self.spoken_override = spoken
             if self.invited_demo and self.stage.motion and len(self.part)<=512:
                 from hand_actions import offered_count
                 poses=offered_count(self.part)
@@ -2105,6 +2142,10 @@ class PersonPage(QWidget):
             self.take(*self.direction.feed('',final=True))
             if self.part.strip():
                 entry = {'role':'assistant','content':self.part.strip()}
+                # Local product and arithmetic replies can display a command or
+                # binary word that the voice intentionally did not read aloud.
+                if self.spoken_override:
+                    entry['spoken'] = self.spoken_override
                 if self.turn_agent!='zero':
                     entry['call_agent']=self.turn_agent
                 if self.first_text_seconds is not None:

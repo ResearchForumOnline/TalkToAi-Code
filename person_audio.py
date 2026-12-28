@@ -9,6 +9,8 @@ import re
 import sys
 import wave
 
+from call_speech import zmath_call as speech_rule
+
 
 FORMATS = {'UInt8': ('B', 1, 128.), 'Int16': ('h', 2, 32768.),
            'Int32': ('i', 4, 2147483648.), 'Float': ('f', 4, 1.)}
@@ -93,10 +95,9 @@ class TurnGate:
             self.level, _ = pcm_stats(frame, self.format, self.channels, self.rate)
             if not self.started:
                 self.lead.append(frame)
-                if self.level > max(.0018, self.noise * 2.7):
-                    self.onset += 1
-                else:
-                    self.onset = max(0, self.onset - 2)
+                active = self.level > max(.0018, self.noise * 2.7)
+                self.onset = speech_rule('speech_onset', self.onset, int(active))
+                if not active:
                     self.noise += .045 * (min(self.level, .08) - self.noise)
                 if self.onset >= 5:
                     self.started = True
@@ -109,10 +110,11 @@ class TurnGate:
             self.peak = max(self.level, self.peak * .993)
             release = max(.0011, self.noise * 1.8, min(.018, self.peak * .09))
             self.silence = self.silence + 1 if self.level < release else 0
-            if self.silence >= self.pause_frames or self.recorded >= self.max_frames:
+            tail = speech_rule('finish_turn', [self.recorded, self.silence, self.pause_frames, self.max_frames])
+            if tail != -1:
                 self.complete = True
-                # Leave a short speech tail for the recognizer, not the entire turn-taking pause.
-                trim = max(0, self.silence - 9) * self.frame_bytes
+                # Invalid state ends the turn without removing any audio.
+                trim = max(0, tail) * self.frame_bytes
                 if trim:
                     del self.samples[-trim:]
                 break

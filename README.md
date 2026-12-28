@@ -4,7 +4,17 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [9.9 release notes](store/RELEASE_NOTES_1.18.2.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [9.9 release notes](store/RELEASE_NOTES_1.18.3.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+
+## New in 9.9.3
+
+* **Write ZMath Code inside TalkToAi.** Version 0.1.12 is built into the official desktop packages. Choose **More → New ZMath Code task**, open a trusted project in Act, then **Check or run .zm**. In the starter, select `score` and enter `[3, 2], [1465, 12382]`. The signed result is −23. [Explore the call and desktop rules](native/zmath/README.md#call-and-computer-use-rules).
+
+* **End a call mid-sentence.** Windows releases the call immediately while a separate worker returns the audio buffer. A late playback event cannot start the face on the next call.
+* **Ask for a short answer.** The call checks repeated introductions and unwanted closing offers before speaking. Replay follows the spoken answer, so a command shown below it stays on screen.
+* **Check an action before retrying.** PC Pilot and the browser tools sample the result again. A changing clock alone cannot turn a previous click into permission to click twice.
+
+[See the call and PC Pilot checks](store/RELEASE_NOTES_1.18.3.0.md).
 
 ## New in 9.9.2
 
@@ -56,7 +66,7 @@ The desktop call renderer computes the current pose from timing, audio levels an
 
 **Video options → Ultra motion** targets 30 frames per second. Low power targets 15. Turn off **Motion** for a still picture. To build from source, run `python scripts/build-person-signal.py native` with a C++ compiler before launching the app. Without that library the portraits and hand controls use simplified fallbacks.
 
-Run `python studio.py --agent-zero` to launch the separate Agent Zero edition. For a Windows build, run `./store/build-payload.ps1 -BuildName 9.9.2-zero -AgentZero` in the normal Windows build environment. Its settings and call histories live under `TalkToAiCode-AgentZero` in the local application data directory. It reads installed voice engine locations on first use. The standard edition keeps its own profile.
+Run `python studio.py --agent-zero` to launch the separate Agent Zero edition. For a Windows build, run `./store/build-payload.ps1 -BuildName 9.9.3-zero -AgentZero` in the normal Windows build environment. Its settings and call histories live under `TalkToAiCode-AgentZero` in the local application data directory. It reads installed voice engine locations on first use. The standard edition keeps its own profile.
 
 The separate edition starts with [Agent Zero](https://huggingface.co/shafire/Agent-Zero-GGUF) for the hooded character and Studio, and [AI Person Agent Zero](https://huggingface.co/shafire/AI-Person-Agent-Zero-GGUF) for the original character. The local Ollama tags are `agent-zero:iq4-xs` and `ai-person-agent-zero:iq4-xs`. Weights are separate. If a tag is unavailable, open **Models** or pick **Auto**. Studio starts at **Max** effort in this profile. In calls, **Deep dive** requests more detail and **Quick chat** skips extra review.
 

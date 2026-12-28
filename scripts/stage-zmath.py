@@ -18,16 +18,16 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '0.1.11'
+VERSION = '0.1.12'
 RELEASE = 'https://github.com/ResearchForumOnline/ZMath-Code/releases/download/v' + VERSION + '/'
 ARCHIVES = {
     # Checksums of the official archives on GitHub, independent of the build environment.
-    'zmath-0.1.11-darwin-amd64.tar.gz': '723272f29ca875d2a832b082292ed7b12f6948b451e14c909e3d6e305093ecd4',
-    'zmath-0.1.11-darwin-arm64.tar.gz': 'e985dc7dfd902f49878920e280aa41b19a371e112f99b035ababfc56891e289f',
-    'zmath-0.1.11-linux-amd64.tar.gz': 'e7dc1d06d0565060bef6fda135dcaa7c40fc83e2bfd22d4170f21c9e6766e973',
-    'zmath-0.1.11-linux-arm64.tar.gz': 'cf8fb827851952da7202bd45848fd50e2e02b57df1515bd95bb92e27e126dca5',
-    'zmath-0.1.11-windows-amd64.zip': '35c8dc25a2cf198601f13c7a24264afe3ad00d64f9f703ea247804d84be331f2',
-    'zmath-0.1.11-windows-arm64.zip': 'e382b5f775b92b8e5748df46d51a8dec936ef457e7cce8cde15d8b0f7b535ca3',
+    'zmath-0.1.12-darwin-amd64.tar.gz': 'ed4ad7033a29282178c712bd8400f7cfcce95d11f48996d77943b1bddaa56c31',
+    'zmath-0.1.12-darwin-arm64.tar.gz': 'daacbb61a22cc21bab76db2bb8d910e288044a9410a40f28f52b2499df471f0b',
+    'zmath-0.1.12-linux-amd64.tar.gz': '6ec48ca400db909a683b20e4a76d67c9fd8a9b5cf3b06e50a8a2b75762f289fd',
+    'zmath-0.1.12-linux-arm64.tar.gz': '1a83aa87254403a30dff847728d2d3407f21a884ddedaea05d4d6e274aac43d7',
+    'zmath-0.1.12-windows-amd64.zip': '8e03cb940a1a22efc567a435ae6f7b89c8038968a752a54e6ac212a88e246a1a',
+    'zmath-0.1.12-windows-arm64.zip': 'dadd3680b682a9b24ed5cd5e15d75a81f313ffabffbac6c2c23e74cae782bafa',
 }
 NOTICES = ('LICENSE', 'NOTICE', 'LICENSE-GO', 'LICENSE-SYS', 'LICENSE-TERM')
 LIMIT = 16 * 1024 * 1024
@@ -95,6 +95,11 @@ def check(exe):
         answer = json.loads(invoke('bridge', input=(json.dumps(request)+'\n').encode('ascii')))
         if answer.get('ok') is not True or answer.get('value') != 5 or answer.get('type') != 'i64':
             raise RuntimeError('Invalid packaged ZMath bridge reply')
+        request.update(entry='ready', vectors=[[10, 21]],
+                       source='fn ready(load: vec) -> i64:\n    return load[len(load) - 1] - load[0]\n')
+        answer = json.loads(invoke('bridge', input=(json.dumps(request)+'\n').encode('ascii')))
+        if answer.get('ok') is not True or answer.get('value') != 11 or answer.get('type') != 'i64':
+            raise RuntimeError('Invalid packaged ZMath vector bridge reply')
         print(version, 'V14 bridge passed')
 
 
@@ -127,6 +132,9 @@ def stage(folder, archive):
             out.write(compiler)
     dest.chmod(0o755)
     check(dest)
+    # Verify the checked-in decision modules on every release platform.
+    subprocess.run([sys.executable, '-I', '-B', ROOT / 'native/zmath/check_hosts.py',
+                    str(dest.resolve())], check=True, timeout=90)
     return dest
 
 

@@ -1,0 +1,74 @@
+# PC Pilot decision kernels. Input here is bounded numeric evidence only.
+# From the project root, regenerate the offline Python module with
+# zmath emit-host native/zmath/pc_policy.zm -o NEW_DIRECTORY/pc_policy_zm.py
+
+# Up to five probes at 150 ms intervals. Three consecutive positive samples
+# confirm a match. After at least three probes, two successive mismatches
+# refute it. A missing or unsettled result can never confirm an input.
+# -2 mismatch, -1 unknown, 0..2 keep sampling, 3 verified.
+fn field_sample(attempt: i64, streak: i64, sample: i64) -> i64:
+    if attempt < 1 or attempt > 5 or streak < 0 or streak > 2 or streak >= attempt:
+        return -1
+    if sample == 0:
+        if attempt >= 3 and streak == 0:
+            return -2
+        if attempt == 5:
+            return -1
+        return 0
+    if sample != 1:
+        return -1
+    if streak == 2:
+        return 3
+    if attempt == 5:
+        return -1
+    return streak + 1
+
+# Read the state again immediately before a non-idempotent Toggle or click.
+# -1 stale or unavailable, 0 no action, 1 one change needed.
+fn checkbox_change(first: i64, latest: i64, desired: i64) -> i64:
+    if first < 0 or first > 1 or latest < 0 or latest > 1 or desired < 0 or desired > 1:
+        return -1
+    if latest == desired:
+        return 0
+    if latest != first:
+        return -1
+    return 1
+
+# A scroll step must move away from its starting position, in the requested
+# direction, and remain still for three readings. One unit is a millionth of
+# a percentage point. Reversal, invalid data or exhaustion means stop.
+# -1 stop, 0..2 take another reading, 3 movement confirmed.
+fn scroll_sample(start: i64, previous: i64, current: i64, direction: i64, streak: i64) -> i64:
+    if start < 0 or start > 100000000 or previous < 0 or previous > 100000000:
+        return -1
+    if current < 0 or current > 100000000 or streak < 0 or streak > 2:
+        return -1
+    if direction != 1 and direction != -1:
+        return -1
+    if (previous - start) * direction < 0 or (current - previous) * direction < 0:
+        return -1
+    if current == start:
+        return 0
+    if current != previous:
+        return 1
+    return streak + 1
+
+fn main() -> i64:
+    assert(field_sample(3, 2, 1) == 3)
+    assert(field_sample(4, 0, 0) == -2)
+    assert(checkbox_change(0, 1, 1) == 0)
+    assert(scroll_sample(0, 100, 50, 1, 1) == -1)
+    return scroll_sample(0, 100, 100, 1, 2)
+
+# Replay a complete field observation window, oldest first. A missing sample
+# or a decision reached before the final observation invalidates the window.
+# Inputs are truth values only. The ZMath program never receives field text.
+fn field_window(samples: vec) -> i64:
+    if len(samples) < 1 or len(samples) > 5:
+        return -1
+    let streak = 0
+    for i in range(len(samples)):
+        if streak < 0 or streak >= 3:
+            return -1
+        streak = field_sample(i + 1, streak, samples[i])
+    return streak

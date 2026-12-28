@@ -49,6 +49,8 @@ class IdentityTests(unittest.TestCase):
     def test_ambiguous_speech_requires_complete_questions_and_audible_uncertainty(self):
         for text, topic in [('what is siro boundary algebra', 'zba'),
                             ('will you trained using quantum research', 'training'),
+                            ('Where you trained using quantum research.', 'training'),
+                            ('What is there a boundary algebra?', 'zba'),
                             ('What is Z-Chep?', 'zchip')]:
             self.assertEqual(call_about_question(text, typed=True), (None, ''))
             result, prefix = call_about_question(text, typed=False)
@@ -56,6 +58,8 @@ class IdentityTests(unittest.TestCase):
             self.assertTrue(prefix.startswith('Did you mean'))
         for text in ('what is the chap', 'what is that chipper', 'what is siro?',
                      'what is siro boundary algebra and write a program', 'what is Z-Chep doing?',
+                     'where you trained using quantum research last year',
+                     'is there a boundary algebra?', 'what is there a boundary algebra for this graph?',
                      'will you train using quantum research', 'will you trained using quantum research next year'):
             self.assertEqual(call_about_question(text, typed=False), (None, ''), text)
 

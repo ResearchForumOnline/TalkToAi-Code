@@ -25,6 +25,16 @@ class ProjectTests(unittest.TestCase):
         self.root.mkdir()
         self.tools = agent_core.ProjectTools(self.root,True,project_only=True)
 
+    def test_print_only_program_does_not_display_a_python_null_result(self):
+        import json
+        from zmath_project import response
+        payload = dict(ok=True, value=None, type='void', steps=21, output='V14 result 15\\n')
+        ok, message, _ = response('run', json.dumps(payload).encode())
+        self.assertTrue(ok)
+        self.assertIn('V14 result 15', message)
+        self.assertIn('Program finished', message)
+        self.assertNotIn('Returned None', message)
+
     def test_template_carries_real_source_and_does_not_autorun(self):
         with patch('subprocess.Popen',side_effect=AssertionError('unexpected command')):
             starter = create_project_template(self.root,'zmath-code','V14 signals')

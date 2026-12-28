@@ -93,14 +93,15 @@ class VoiceUITests(unittest.TestCase):
         changes = []
         speaker.stateChanged.connect(changes.append)
         playing, release = threading.Event(), threading.Event()
-        def play_sound(data, flags):
-            if data is None:
-                release.set()
-            else:
+        def play_sound(data, cancelled, started):
+            started()
+            if data == b'first recording':
                 playing.set()
-                release.wait(3)
-        device = SimpleNamespace(PlaySound=play_sound, SND_MEMORY=4, SND_NODEFAULT=2)
-        with patch.dict(sys.modules, {'winsound': device}):
+                if cancelled.wait(3):
+                    release.set()
+                return False
+            return release.wait(3)
+        with patch('windows_pcm.play', side_effect=play_sound):
             speaker.active = True
             previous = speaker.playback_id
             speaker._play_windows(b'first recording')
@@ -111,6 +112,7 @@ class VoiceUITests(unittest.TestCase):
             self.assertTrue(speaker.active)
             speaker._play_windows(b'second recording')
             self.wait(lambda: bool(changes))
+        self.assertTrue(release.is_set())
         self.assertEqual(changes, [QTextToSpeech.State.Ready])
         self.assertFalse(speaker.active)
 

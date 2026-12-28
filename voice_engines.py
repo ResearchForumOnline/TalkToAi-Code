@@ -119,6 +119,8 @@ class WavePlayer(QObject):
         self.active = False
 
     def play_file(self, file, track=None):
+        if self.native_playback is not None:
+            WavePlayer.stop(self)
         self.active = True
         self.track = track
         try:
@@ -145,18 +147,13 @@ class WavePlayer(QObject):
             self.playbackStarted.emit(track)
 
     def _play_windows(self, recording):
-        # Piper produces PCM. PlaySound reports completion without a media-codec backend.
-        import winsound
+        from windows_pcm import play as play_pcm
         current = self.playback_id
         stopped = self.native_playback = threading.Event()
         def play():
-            if stopped.is_set():
-                return
             try:
-                self.nativeStarting.emit(current)
-                winsound.PlaySound(recording, winsound.SND_MEMORY | winsound.SND_NODEFAULT)
-                success = True
-            except (RuntimeError, OSError):
+                success = play_pcm(recording, stopped, lambda: self.nativeStarting.emit(current))
+            except (RuntimeError, OSError, ValueError, EOFError, wave.Error):
                 success = False
             if not stopped.is_set():
                 try:
@@ -186,13 +183,8 @@ class WavePlayer(QObject):
         self.playback_id += 1
         self.deadline.stop()
         if self.native_playback is not None:
-            import winsound
             self.native_playback.set()
             self.native_playback = None
-            try:
-                winsound.PlaySound(None, 0)
-            except (RuntimeError, OSError):
-                pass
         if self.player is not None:
             self.player.stop()
             self.player.setSource(QUrl())

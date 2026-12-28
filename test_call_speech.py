@@ -1,0 +1,169 @@
+"""Exercise the embedded ZMath speech policy and real microphone-free call dispatch."""
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+import unittest
+from unittest.mock import patch
+
+from PySide6.QtWidgets import QApplication
+
+import ai_person
+from call_speech import zmath_call
+from hand_actions import Hands
+from zero_character import ORIGINAL, ZERO
+
+
+class SentencePolicy(unittest.TestCase):
+    def test_voice_decisions_preserve_lead_in_and_quiet_tail(self):
+        for score in range(5):
+            self.assertEqual(zmath_call('speech_onset', score, 1), score+1)
+            self.assertEqual(zmath_call('speech_onset', score, 0), max(0, score-2))
+        for score, active in ((5,1), (-1,1), (1,3)):
+            self.assertEqual(zmath_call('speech_onset', score, active), -1)
+        for recorded in (5, 34, 35, 36, 37, 4499, 4500, 4501):
+            for quiet in range(min(recorded, 45)+1):
+                expected = max(0, quiet-9) if recorded >= 4500 or quiet >= 36 else -1
+                self.assertEqual(zmath_call('finish_turn', [recorded, quiet, 36, 4500]), expected)
+        for counts in ([], [10, 2, 6], [0, 0, 1, 1], [4, 5, 6, 7], [4, -1, 2, 3],
+                       [4, 2, 0, 8], [4, 2, 7, 0], [4, 2, 7, 8, 9]):
+            self.assertEqual(zmath_call('finish_turn', counts), -2)
+
+    def test_zmath_boundaries_and_fail_open(self):
+        keep = lambda *args: zmath_call('keep_sentence', *args)
+        self.assertEqual(keep(3, 1, 0, 0, 1, 0, 0, 0), 1)
+        self.assertEqual(keep(4, 1, 0, 0, 1, 0, 0, 0), 0)
+        self.assertEqual(keep(6, 0, 1, 1, 0, 1, 0, 0), 0)
+        self.assertEqual(keep(6, 0, 0, 1, 0, 1, 0, 0), 1)
+        self.assertEqual(keep(7, 1, 0, 3, 0, 0, 0, 1), 0)
+        self.assertEqual(keep(7, 1, 0, 3, 0, 0, 1, 1), 1)
+        self.assertEqual(keep(5, 1, 0, 4, 0, 1, 0, 0), 0)
+        for index, maximum in enumerate((1600, 1600, 1600, 4, 1, 1, 1, 1)):
+            for invalid in (-1, maximum + 1):
+                args = [0] * 8
+                args[index] = invalid
+                self.assertEqual(keep(*args), -1)
+        with self.assertRaises(ValueError):
+            keep(True, 0, 0, 0, 0, 0, 0, 0)
+        with patch('ai_person.speech_decision', return_value=-1):
+            self.assertEqual(ai_person._clean_call_answer('Keep this sentence intact.', []),
+                             'Keep this sentence intact.')
+
+    def test_stale_identity_and_signoff_never_swallow_fresh_facts(self):
+        previous = 'I’m Agent Zero in TalkToAi Code. The ball is blue. Learn, Create, Build with Zero.'
+        fact = 'The ball is red.'
+        text = 'I am Agent Zero in TalkToAi Code. ' + fact + ' Learn, Create, Build with Zero.'
+        for step in (1, 5, len(text)):
+            events = []
+            guard = ai_person._EchoGuard('What colour now?', lambda *event: events.append(event),
+                                         [previous], short_call=True)
+            for offset in range(0, len(text), step):
+                guard('delta', text[offset:offset + step])
+            guard('message', dict(role='assistant', content=text))
+            self.assertFalse(guard.echo)
+            self.assertEqual(''.join(x for k, x in events if k == 'delta'), fact)
+            self.assertEqual([x['content'] for k, x in events if k == 'message'], [fact])
+        fragments = ai_person._fragments(previous)
+        for original in ('I am not Agent Zero in TalkToAi Code. The ball is red.',
+                         'I am Agent Zero in a different program. The ball is red.',
+                         'This is a quote. “I am Agent Zero in TalkToAi Code.”',
+                         'I am Agent Zero in TalkToAi Code.\nThe ball is red.',
+                         'Please do not use the motto Learn, Create, Build with Zero.'):
+            self.assertEqual(ai_person._clean_call_answer(original, fragments), original)
+
+    def test_live_call_unasked_pitches_and_permissions(self):
+        def heard(answer, prompt='Suggest one robot name in one short sentence.'):
+            events = []
+            guard = ai_person._EchoGuard(prompt, lambda *e: events.append(e), short_call=True, compact=True)
+            for part in answer:
+                guard('delta', part)
+            guard('message', {'content': answer})
+            spoken = ''.join(v for k, v in events if k == 'delta')
+            self.assertEqual([v['content'] for k, v in events if k == 'message'], [spoken])
+            return spoken
+        text = 'Wobble sounds friendly.'
+        pitch = 'Shall I write the name into your script?'
+        self.assertEqual(heard(text+' '+pitch), text)
+        self.assertEqual(heard(text+' Want me to build the introduction line next?', 'Explain briefly.'), text)
+        self.assertEqual(heard(text+' Want me to pick one?'), text)
+        self.assertEqual(heard(pitch), pitch)
+        for question in ('What should I name it?', 'Ask a question in one short sentence.'):
+            self.assertEqual(heard(text+' '+pitch, question), text+' '+pitch)
+        for end in ('Shall I write to your file?', 'Shall I write A or B?', 'Shall I suggest 3 names?',
+                    'Do you want me to save it?', 'Which is your favourite?', 'Shall I call them?'):
+            self.assertEqual(heard(text+' '+end), text+' '+end)
+
+    def test_answer_requests_and_normal_question_survive(self):
+        old = 'Would you like me to explain more?'
+        text = 'The water is cold. ' + old
+        self.assertEqual(ai_person._clean_call_answer(text, ai_person._fragments(old)), 'The water is cold.')
+        self.assertEqual(ai_person._clean_call_answer(text, ai_person._fragments(old),
+                                                       requested_question=True, trim_offer=True), text)
+        fresh = 'The water is cold. Is the lake frozen?'
+        self.assertEqual(ai_person._clean_call_answer(fresh, [], trim_offer=True), fresh)
+
+
+class CallSpeechFlow(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_typed_and_recognized_turns_then_local_speech_replay(self):
+        for character in (ZERO, ORIGINAL):
+            for typed in (True, False):
+                with self.subTest(character=character, typed=typed), ExitStack() as stack:
+                    state = Path(stack.enter_context(TemporaryDirectory()))
+                    for target in ('conversation.conversational_reply', 'ai_person.lookup_chat_web',
+                                   'ai_person.workflow_report', 'run_control.pc_report', 'routing.ensure_local_model'):
+                        stack.enter_context(patch(target, side_effect=AssertionError(target)))
+                    page = ai_person.PersonPage(state, motion=True)
+                    stack.callback(page.close)
+                    page.set_character(character)
+                    page.choice.setCurrentIndex(page.choice.findData('spectramind-q'))
+                    stack.enter_context(patch.object(page, '_native_available', return_value=True))
+                    stack.enter_context(patch.object(page, 'warm_model'))
+                    stack.enter_context(patch.object(page.voice.output, 'warm'))
+                    record = stack.enter_context(patch.object(page.voice.capture, 'record'))
+                    phrases = []
+                    stack.enter_context(patch.object(page.voice.output, 'add', side_effect=phrases.append))
+                    stack.enter_context(patch.object(page.voice.output, 'finish', side_effect=page.voice._drained))
+                    page.type_listen.click()
+                    self.assertTrue(page.voice.active and page.voice.muted)
+
+                    def turn(text):
+                        phrases.clear()
+                        if typed:
+                            page.input.setText(text)
+                            page.send_button.click()
+                        else:
+                            page.voice.utterance.emit(text)
+                        deadline = time.monotonic() + 5
+                        while page.stop_event and time.monotonic() < deadline:
+                            self.app.processEvents()
+                            time.sleep(.005)
+                        self.assertIsNone(page.stop_event)
+                        self.assertEqual(page.history[-1]['role'], 'assistant', page.notice.text())
+                        return ' '.join(phrases)
+
+                    intro = turn('Hello, who are you?')
+                    self.assertIn('Agent Zero' if character == ZERO else 'original AI person', intro)
+                    model = turn('what llm are you?')
+                    abilities = turn('oh i see so tell me about yourself and what you can do?')
+                    product = turn('what is zchip?')
+                    caption = page.history[-1]['content']
+                    self.assertEqual(len({intro, model, abilities, product}), 4)
+                    self.assertNotIn('finger', intro)
+                    self.assertIn('spectramind-q', model)
+                    self.assertIn('three fingers', abilities)
+                    self.assertIn('simulated', product)
+                    self.assertIn('/v14', caption)
+                    self.assertNotIn('/v14', product)
+                    self.assertFalse(page.stage.hand_steps)
+                    self.assertEqual(turn('Show three fingers.'), '')
+                    self.assertEqual(page.stage.hand_steps, (Hands(None, 3),))
+                    for request in ('Could you repeat that?', 'Say that again'):
+                        self.assertEqual(turn(request), product)
+                        self.assertEqual(page.history[-1]['content'], caption)
+                    self.assertNotEqual(turn('Can you search the web?'), intro)
+                    self.assertNotEqual(turn('Tell me who you are and what you can do.'), intro)
+                    record.assert_not_called()

@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 
+from pc_policy import checkbox_change, scroll_sample, stable_readback
+
 
 _MAX_CONTROLS = 250
 _MAX_SCANNED_CONTROLS = 1200
@@ -330,17 +332,14 @@ class ComputerTools:
         return bool(state) if state in (0, 1) else None
 
     def _stable_readback(self, check):
-        """Confirm an input on the same control twice without repeating the input."""
-        previous = None
-        for attempt in range(3):
-            if self.cancel.is_set() or (attempt and self.cancel.wait(.15)):
-                raise InterruptedError('Computer control stopped.')
+        def probe():
             self._validate_window()
-            state = check()
-            if state is None or (previous is True and state is True):
-                return state
-            previous = state
-        return False if previous is False else None
+            return check()
+
+        def pause():
+            if self.cancel.wait(.15):
+                raise InterruptedError('Computer control stopped.')
+        return stable_readback(probe, pause)
 
     def _click_control(self, observed):
         self._activate()
@@ -372,25 +371,27 @@ class ComputerTools:
         if type(state) is not int or state not in (0, 1):
             raise ValueError('The control has an indeterminate or unavailable checkbox state.')
         expected = int(value == 'on')
-        delivered = state != expected
+        self._validate_window()
+        self._validate_control(observed)
+        # TogglePattern reverses the current value. Re-read it after the
+        # potentially slow identity checks in case the app applied a change.
+        delivered = checkbox_change(state, control.get_toggle_state(), expected)
         if delivered:
-            self._validate_window()
-            self._validate_control(observed)
             if self.cancel.is_set():
                 raise InterruptedError('Computer control stopped.')
             control.toggle()
             self.last_input_method='uia_toggle'
-            state = None
-            try:
-                confirmed = self._stable_readback(
-                    lambda: self._validate_control(observed).get_toggle_state() == expected)
-                state = expected if confirmed else None
-            except InterruptedError:
-                raise
-            except Exception:
-                pass  # The toggle was sent. A disappearing item is not proof of success.
+        def matches():
+            actual = self._validate_control(observed).get_toggle_state()
+            return actual == expected if type(actual) is int and actual in (0, 1) else None
+        try:
+            confirmed = self._stable_readback(matches) is True
+        except InterruptedError:
+            raise
+        except Exception:
+            confirmed = False  # Disappearance proves neither success nor failure.
         return json.dumps({'requested': value, 'input_delivered': delivered,
-                           'changed': delivered and state == expected, 'observed': state == expected,
+                           'changed': delivered and confirmed, 'observed': confirmed,
                            'instruction': 'Inspect the window again before another input.'})
 
     def _scroll(self, observed, value):
@@ -429,17 +430,23 @@ class ComputerTools:
                     if self.native:
                         break
                     continue
-                previous = current
-                for retry in range(4):
-                    if retry and self.cancel.wait(.05):
+                # An animated pane can briefly move in the right direction
+                # and spring back. Wait for the requested step to settle
+                # before sending any further step, including at an edge.
+                origin = current
+                streak = 0
+                for retry in range(6):
+                    if retry and self.cancel.wait(.075):
                         raise InterruptedError('Computer control stopped.')
                     self._validate_window()
                     if observed:
                         self._validate_control(observed)
+                    previous = current
                     current = _scroll_info(recipient).get(axis)
-                    if current != previous:
+                    streak = scroll_sample(origin, previous, current, forward, streak)
+                    if streak not in (0, 1, 2):
                         break
-                if current is None or current == previous or (current > previous) != forward:
+                if streak != 3:
                     issue = 'Requested movement was not confirmed. Inspect before another scroll.'
                     break
             except InterruptedError:
@@ -455,7 +462,7 @@ class ComputerTools:
                    'scrolled': moved, 'before_percent': start, 'after_percent': current,
                    'at_edge': current == edge if current is not None else None,
                    'observed': moved is True and issue is None}
-        if current == edge:
+        if current == edge and not issue:
             receipt['next'] = 'Reached the requested edge. Do not repeat this scroll.'
         elif issue or moved is None:
             receipt['next'] = issue or 'The provider did not report a position. Check window_after before continuing.'
@@ -532,10 +539,12 @@ class ComputerTools:
         import win32gui
         if win32gui.GetForegroundWindow() != self.window_handle:
             raise ValueError('The window lost focus. Inspect again before sending keys.')
+        if not self.focused_identity:
+            raise ValueError('Keyboard focus was not identified during inspection. Inspect and focus a control first.')
         focused = IUIA().iuia.GetFocusedElement()
         if not focused or focused.CurrentIsPassword:
             raise ValueError('No confirmed, non-password control has focus. Inspect and focus a control first.')
-        if self.focused_identity is not None and tuple(focused.GetRuntimeId()) != self.focused_identity:
+        if tuple(focused.GetRuntimeId()) != self.focused_identity:
             raise ValueError('Keyboard focus moved after inspection. No key sent. Inspect the window again.')
 
     def _wait_for(self, target, value, *, stable=False):
@@ -763,7 +772,7 @@ class ComputerTools:
         self._validate_window()
         if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
         if action=='click':
-            if self.pending_activation == (observed.role, observed.name, observed.bounds):
+            if self.pending_activation == (observed.role, observed.name):
                 raise ValueError('The last click is unconfirmed. No second input sent. Use wait_for or inspect the intended window first.')
             # Invoke the observed accessibility control directly when supported.
             # This avoids DPI/occlusion problems with physical coordinates.
@@ -841,6 +850,12 @@ class ComputerTools:
             x,y=map_pixel(x,width,rect.width()),map_pixel(y,height,rect.height())
             if not (0<=x<rect.width() and 0<=y<rect.height()):
                 raise ValueError('Point mapping failed. Inspect and capture the window again.')
+            if self.pending_activation:
+                for item in self.controls.values():
+                    left, top, right, bottom = item.bounds
+                    if (self.pending_activation == (item.role, item.name)
+                            and left <= rect.left+x < right and top <= rect.top+y < bottom):
+                        raise ValueError('The last click is unconfirmed. No second input sent. Inspect the result first.')
             self._check_point_target(x, y, previous_image)
             self._validate_window()
             if self.native:self._assert_point_visible(rect.left+x,rect.top+y)
@@ -886,6 +901,7 @@ def _observed_action(engine, action, target, value):
     identity = engine._control_for_target(target).runtime_id if verdict else None
     before = None
     clicked = engine._control_for_target(target) if action == 'click' else None
+    pending = engine.pending_activation
     if action in ('click', 'click_point', 'key', 'scroll') and not engine.filtered and not engine.scan_truncated:
         before = {(item.role, item.name) for item in engine.controls.values()}
     result = engine.execute(action, target, value)
@@ -908,8 +924,11 @@ def _observed_action(engine, action, target, value):
                 report['labels_changed'] = before != {(item.role, item.name) for item in engine.controls.values()}
                 if not report['labels_changed'] and action in ('click','click_point'):
                     report['next'] = 'Input sent, no label change detected. Check for a dialog or wait_for. Do not repeat the click.'
-        if clicked and clicked.role in ('Button','Hyperlink','MenuItem') and not report.get('labels_changed'):
-            engine.pending_activation = (clicked.role, clicked.name, clicked.bounds)
+        # An unrelated timer can change a label or shift the button. Neither
+        # change acknowledges a submission. Auto-inspection after navigation
+        # or scrolling also cannot substitute for an explicit result check.
+        if clicked and clicked.role in ('Button','Hyperlink','MenuItem'):
+            engine.pending_activation = (clicked.role, clicked.name)
             report.setdefault('next','Click delivered. Check for a dialog or wait_for. Do not repeat the click.')
         if verdict and identity:
             ids = [key for key,item in engine.controls.items() if item.runtime_id == identity]
@@ -933,6 +952,13 @@ def _observed_action(engine, action, target, value):
         report['next'] = 'List windows and inspect the active window. Do not blindly repeat input.'
     if verdict and report[verdict] is not True:
         report['next'] = 'Inspect the control before any further action. Do not blindly repeat input.'
+    if pending and not engine.pending_activation:
+        # A failed field edit or an already-correct checkbox has not changed
+        # the submitted data. Its automatic snapshot cannot authorize a replay.
+        changed = (action in ('fill', 'select', 'set_checked') and report.get('input_delivered')
+                   and report.get('observed') is True)
+        if not changed:
+            engine.pending_activation = pending
     return json.dumps(report)
 
 

@@ -18,6 +18,8 @@ from collections import Counter, deque
 from pathlib import Path
 from urllib.parse import urlsplit, quote_plus, parse_qs
 
+from pc_policy import checkbox_change, stable_readback
+
 SEARCH_ENGINES = {
     'duckduckgo': 'https://html.duckduckgo.com/html/?q=',
     'bing': 'https://www.bing.com/search?q=',
@@ -608,7 +610,6 @@ class BrowserTools:
 
     def _record_observation(self,page,url,title,snapshot,references,visible,links,outline,query,omitted,roles):
         self.observed_page=page;self.observed_url=url;self.observed_refs=references
-        self.observed_filtered = bool(query or omitted or self.tree_incomplete)
         self.observed_labels={' '.join(s.split()).casefold() for s in visible.splitlines()}
         self.observed_labels.update(' '.join(entry[2].split()).casefold() for entry in references.values())
         if visible:
@@ -745,7 +746,6 @@ class BrowserTools:
             return json.dumps({'artifact':str(path),'type':'image','url':url,'browser':self.active_browser,
                                'title':title,'unchanged_captures':self.unchanged_captures,**outline})
         if self.cancel.is_set():raise InterruptedError('Task stopped.')
-        before = self.observed_labels if action=='click' and not self.observed_filtered else None
         try:
             result = self._after_action((target or value) if action=='inspect' else '')
         except InterruptedError:
@@ -763,12 +763,9 @@ class BrowserTools:
                                  receipt.get('input_delivered') and receipt.get('observed')):
             self.pending_activations.pop(self.page,None)
         elif action=='click' and pending:
-            # Widening a filtered view can reveal unrelated labels even if the
-            # click had no effect. Compare only complete, unfiltered views.
-            if pending[0]=='control' and before is not None and not self.observed_filtered and before!=self.observed_labels:
-                self.pending_activations.pop(self.page,None)
-            else:
-                receipt['next']='Click delivered. Check the result before any further action. Do not repeat the click.'
+            # Unrelated changes on a live page, e.g. a timer or toast, cannot
+            # establish that a submission completed. Require a deliberate check.
+            receipt['next']='Click delivered. Check the result before any further action. Do not repeat the click.'
         if receipt is not None:
             return json.dumps({**json.loads(result), **receipt})
         return result
@@ -1030,28 +1027,32 @@ class BrowserTools:
         if form is not None:
             return ('form',self.page.url,form)
         if element:
-            return ('control',self.page.url,self.resolved_ref)
+            # A framework can replace the same button with a new DOM node.
+            # Keep its observed role and label as well as the exact raw ref.
+            label = next(((role, name) for ref,role,name,_ in self.observed_refs.values()
+                          if ref == self.resolved_ref and name), None)
+            return ('control',self.page.url,self.resolved_ref,label)
         return None
 
+    @staticmethod
+    def _same_activation(previous, current):
+        if previous == current:
+            return True
+        if not previous or previous[0] != 'control' or previous[:2] != current[:2]:
+            return False
+        return previous[2] == current[2] or (previous[3] is not None and previous[3] == current[3])
+
     def _stable_readback(self, page, compare):
-        """Check twice on the same element. A form can revert after its input event."""
+        """A form can revert after its input event. Probe the same element only."""
         from playwright.sync_api import Error as PlaywrightError
-        previous = None
-        for attempt in range(4):
+        def probe():
             if self.cancel.is_set():
                 raise InterruptedError('Task stopped.')
-            if page.is_closed():
-                return None
-            try:
-                if attempt:
-                    page.wait_for_timeout(150)
-                observed = compare()
-            except PlaywrightError:
-                return None
-            if observed is None or (previous is True and observed is True):
-                return observed
-            previous = observed
-        return False if previous is False else None
+            return None if page.is_closed() else compare()
+        try:
+            return stable_readback(probe, lambda: page.wait_for_timeout(150))
+        except PlaywrightError:
+            return None
 
     def _input(self,action,target,value,expected=''):
         from playwright.sync_api import Error as PlaywrightError
@@ -1081,7 +1082,7 @@ class BrowserTools:
                 if not unique:
                     raise ValueError('Select needs a native list with one exact matching option label. Inspect its choices first.')
             activation = self._activation_key(action, target, value, element)
-            if activation and self.pending_activations.get(page)==activation:
+            if activation and self._same_activation(self.pending_activations.get(page),activation):
                 raise ValueError('A previous activation may still be pending. No second input sent. Use wait_for or inspect the result before continuing.')
             self._require_observation()
             if action != 'upload_package':
@@ -1124,9 +1125,15 @@ class BrowserTools:
                     if not element.is_enabled() or not element.is_visible():
                         raise ValueError('The checkbox is disabled or hidden. Inspect the page again.')
                     desired=choice=='on'
-                    if before!=desired:
+                    native = element.evaluate("el=>el.matches('input[type=checkbox]')")
+                    # An ARIA switch click reverses the current state. Recheck
+                    # after the visibility probes, including for no-op requests.
+                    delivered = checkbox_change(before, element.evaluate(_CHECK_STATE), desired)
+                    if delivered:
+                        if self.cancel.is_set():
+                            raise InterruptedError('Task stopped before browser input.')
                         try:
-                            if element.evaluate("el=>el.matches('input[type=checkbox]')"):
+                            if native:
                                 element.set_checked(desired,timeout=2500)
                             else:
                                 element.click(timeout=2500)
@@ -1169,8 +1176,8 @@ class BrowserTools:
                         state=element.evaluate(_CHECK_STATE)
                         return None if state is None else state is desired
                     verified=self._stable_readback(page,matches_state)
-                    receipt={'input_delivered':before!=desired,'observed':verified is True,
-                             'requested':choice,'changed':before!=desired and verified is True}
+                    receipt={'input_delivered':delivered,'observed':verified is True,
+                             'requested':choice,'changed':delivered and verified is True}
                     if verified is not True:
                         receipt['next']='State not confirmed. Inspect the control before continuing.'
                 if action in ('click','press'):

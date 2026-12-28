@@ -42,7 +42,7 @@ FIT3_CONTEXT = (
 def about_question(text):
     """Route only standalone questions about this app. Keep combined tasks with the model."""
     body = " ".join(text.casefold().replace("’", "'").split()).strip(' .!?')
-    body = re.sub(r'^(?:(?:oh i see|okay|ok|so|sir|please|hey|agent zero)[ ,]+)+', '', body)
+    body = re.sub(r'^(?:(?:oh i see|okay|ok|so|sir|please|hey|hello|hi|agent zero|ai person|zero)[ ,!.]+)+', '', body)
     body = re.sub(r'[, ]+(?:please|sir)$', '', body)
     for topic, pattern in (
         ('intro', r"(?:who(?: and what)?|what) are you|what(?:'s| is) your name|introduce yourself"),
@@ -67,7 +67,7 @@ def call_about_question(text, *, typed):
     if typed or topic:
         return topic, ''
     line = ' '.join(text.casefold().replace('’', "'").split()).strip(' .?!')
-    if line == 'will you trained using quantum research':
+    if line in ('will you trained using quantum research', 'where you trained using quantum research'):
         return 'training', 'Did you mean whether I was trained using quantum research? '
     # A global Whisper glossary can turn unrelated words into product names.
     # Limit alternatives to short, complete questions in voice calls.
@@ -87,7 +87,7 @@ def call_about_question(text, *, typed):
     # "Z Chip" and "Z-Moth" for "Z Math". Never silently rewrite these.
     if name in ('zen chimp', 'zenchimp', 'z-chimp', 'z chimp', 'z-chep'):
         return 'zchip', 'Did you mean ZChip? '
-    if name == 'siro boundary algebra':
+    if name in ('siro boundary algebra', 'there a boundary algebra'):
         return 'zba', 'Did you mean Zero Boundary Algebra? '
     if name in ('z-moth', 'z moth'):
         return 'zmath', 'Did you mean ZMath? '
