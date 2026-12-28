@@ -13,6 +13,8 @@ time or length limit.
 from dataclasses import dataclass, field
 import re
 
+from local_inference_zm import zmath_call as inference_rule
+
 
 GIB = 1024 ** 3
 CONTEXT_CHOICES = (8192, 16384, 32768, 65536)
@@ -53,6 +55,15 @@ def sampling_preset(model):
     return {}
 
 
+def measured_bytes(value):
+    """Normalize local inventory data before entering the bounded i64 rules."""
+    try:
+        size = int(value) if not isinstance(value, bool) else 0
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return size if 0 < size < 2**63 and inference_rule('memory_size', size) else 0
+
+
 def context_bytes(model_bytes, tokens, kv_cache='f16'):
     """Estimated memory for a context of this many tokens.
 
@@ -62,8 +73,8 @@ def context_bytes(model_bytes, tokens, kv_cache='f16'):
     layers need less, so this errs towards a smaller context. It is an estimate
     for choosing between 8K, 16K, 32K and 64K, not a measurement.
     """
-    per_token = min(400_000, 96_000 + model_bytes // 100_000)
-    return int(tokens * per_token * {'f16': 1.0, 'q8_0': 0.5, 'q4_0': 0.25}.get(kv_cache, 1.0))
+    divider = {'q8_0': 2, 'q4_0': 4}.get(kv_cache, 1)
+    return max(0, inference_rule('context_bytes', measured_bytes(model_bytes), int(tokens), divider))
 
 
 @dataclass(frozen=True)
@@ -80,46 +91,33 @@ class Plan:
 
 def plan(hardware, *, model='', model_bytes=0, configured_ctx=8192, context_limit=0, effort='high'):
     """Recommend a context size and options for one local model on this computer."""
-    configured_ctx = configured_ctx if configured_ctx in CONTEXT_CHOICES else 8192
+    configured_ctx = int(configured_ctx) if configured_ctx in CONTEXT_CHOICES else 8192
     options = sampling_preset(model)
     notes = []
     if options:
         notes.append('Using the sampling values published for this model family.')
-    ram = int((hardware or {}).get('ram_bytes') or 0)
-    vram = int((hardware or {}).get('vram_bytes') or 0)
-    if not hardware or not ram or model_bytes <= 0:
-        notes.append('Memory or model size is unknown, so the context size stays as set.')
-        return Plan(configured_ctx, 'unknown', options, tuple(notes), max(0, model_bytes))
-
-    unified = bool(hardware.get('unified_memory'))
-    working = int(0.6 * GIB)                       # runner, compute buffers, the desktop's own share
-    system_free = max(0, int(ram * 0.7))           # leave room for the system and other apps
-    if unified:
-        gpu_budget, placement = vram, 'gpu'
-        total_budget = vram
-    else:
-        gpu_budget = int(vram * 0.92)
-        fits_gpu = vram >= GIB and model_bytes + context_bytes(model_bytes, 8192) + working <= gpu_budget
-        placement = 'gpu' if fits_gpu else 'split' if vram >= 2 * GIB else 'cpu'
-        total_budget = gpu_budget if fits_gpu else (gpu_budget if placement == 'split' else 0) + system_free
-    if model_bytes + context_bytes(model_bytes, 8192) + working > total_budget:
-        notes.append(f'This model needs about {(model_bytes + context_bytes(model_bytes, 8192) + working) / GIB:.0f} GB with an 8K '
+    hardware = hardware or {}
+    ram = measured_bytes(hardware.get('ram_bytes'))
+    vram = measured_bytes(hardware.get('vram_bytes'))
+    model_bytes = measured_bytes(model_bytes)
+    unified = int(bool(hardware.get('unified_memory')))
+    minimum = inference_rule('memory_needed', model_bytes, 8192)
+    total_budget = inference_rule('memory_budget', ram, vram, unified, minimum)
+    slot = inference_rule('placement', ram, vram, unified, model_bytes)
+    placement = ('unknown', 'cpu', 'split', 'gpu', 'too_large')[slot]
+    limit = context_limit if type(context_limit) is int and 0 < context_limit < 2**63 else 0
+    chosen = inference_rule('plan_context', model_bytes, total_budget, slot, configured_ctx, limit,
+                            {'low': 0, 'max': 2}.get(effort, 1))
+    if placement == 'unknown':
+        notes.append('Memory or model size is unknown, so the context size stays as set.'
+                     if chosen == configured_ctx else 'The model limit reduces the saved context size.')
+        return Plan(chosen, placement, options, tuple(notes), model_bytes)
+    if placement == 'too_large':
+        notes.append(f'This model needs about {minimum / GIB:.0f} GB with an 8K '
                      f'context; about {total_budget / GIB:.0f} GB is usable here. It may not load, or will be very slow. '
                      'A smaller model is the reliable choice.')
         return Plan(8192, 'too_large', options, tuple(notes), model_bytes)
 
-    # Low effort favours speed: stay at the configured size. Otherwise use what memory allows,
-    # but a model that is not wholly on the graphics card reads a long prompt slowly.
-    ceiling = {'low': configured_ctx, 'max': 65536}.get(effort, 32768)
-    if placement != 'gpu':
-        ceiling = min(ceiling, 32768)
-    if context_limit:
-        ceiling = min(ceiling, max(8192, context_limit))
-    best = 8192
-    for choice in CONTEXT_CHOICES:
-        if choice <= ceiling and model_bytes + context_bytes(model_bytes, choice) + working <= total_budget:
-            best = choice
-    chosen = max(configured_ctx, best) if model_bytes + context_bytes(model_bytes, configured_ctx) + working <= total_budget else best
     where = {'gpu': 'It fits on the graphics card', 'split': 'It is shared between the graphics card and main memory',
              'cpu': 'It runs on the processor'}[placement]
     notes.append(f'{where}. Context {chosen // 1024}K is the largest size estimated to fit in memory'
@@ -157,13 +155,12 @@ def server_environment(hardware, existing=None):
 
 def memory_check(model_bytes, hardware, *, label='This model'):
     """A plain warning when a model is unlikely to load on this computer, or ''."""
-    ram = int((hardware or {}).get('ram_bytes') or 0)
-    if model_bytes <= 0 or not ram:
-        return ''
-    vram = int((hardware or {}).get('vram_bytes') or 0)
-    usable = vram if hardware.get('unified_memory') else int(vram * 0.92) + int(ram * 0.75)
-    needed = model_bytes + int(1.5 * GIB)
-    if needed <= usable:
+    hardware = hardware or {}
+    ram = measured_bytes(hardware.get('ram_bytes'))
+    vram = measured_bytes(hardware.get('vram_bytes'))
+    model_bytes = measured_bytes(model_bytes)
+    needed = inference_rule('download_warning', model_bytes, ram, vram, int(bool(hardware.get('unified_memory'))))
+    if needed <= 0:
         return ''
     return (f'{label} is {model_bytes / GIB:.1f} GB and needs about {needed / GIB:.0f} GB of free memory. This computer has '
             f'{ram / GIB:.0f} GB of memory' + (f' and {vram / GIB:.0f} GB of graphics memory' if vram >= GIB else '')

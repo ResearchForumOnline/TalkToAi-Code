@@ -3,7 +3,7 @@
 # kind: 0 ordinary, 1 avatar identity, 2 offer, 3 detail offer, 4 stock sign-off.
 # kept counts earlier sentences still present. remaining counts later candidates.
 # Explicit repeats, quotations and structured answers bypass this filter.
-# Regenerate with ZMath Code 0.1.12: zmath emit-host native/zmath/call_speech.zm -o NEW_DIRECTORY/call_speech.py
+# Regenerate with ZMath Code 0.1.13: zmath emit-host native/zmath/call_speech.zm -o NEW_DIRECTORY/call_speech.py
 fn keep_sentence(words: i64, kept: i64, remaining: i64, kind: i64, duplicate: i64, recent: i64, requested: i64, prior_offer: i64) -> i64:
     if words < 0 or words > 1600 or kept < 0 or kept > 1600 or remaining < 0 or remaining > 1600:
         return -1
@@ -65,3 +65,100 @@ fn finish_turn(counts: vec) -> i64:
     if counts[1] > 9:
         return counts[1] - 9
     return 0
+
+# The PCM adapter measures normalized RMS. Use trillionths of full scale
+# here so thresholds stay deterministic even for quiet 32-bit input.
+# -2 means invalid, -1 means voice activity (freeze the estimate), otherwise
+# return the smoothed noise floor. A quiet sample contributes 4.5 percent.
+fn noise_sample(level: i64, noise: i64) -> i64:
+    if level < 0 or level > 1000000000000 or noise < 0 or noise > 1000000000000:
+        return -2
+    if level * 10 > max(18000000000, noise * 27):
+        return -1
+    return (noise * 955 + min(level, 80000000000) * 45 + 500) / 1000
+
+# Peak decay is per 20 ms audio frame, independent of device packet size.
+fn speech_peak(level: i64, peak: i64) -> i64:
+    if level < 0 or level > 1000000000000 or peak < 0 or peak > 1000000000000:
+        return -1
+    return max(level, (peak * 993 + 500) / 1000)
+
+fn quiet_frames(level: i64, noise: i64, peak: i64, quiet: i64) -> i64:
+    if level < 0 or level > 1000000000000 or noise < 0 or noise > 1000000000000:
+        return -1
+    if peak < 0 or peak > 1000000000000 or quiet < 0 or quiet > 2147483647:
+        return -1
+    # Release at the highest of 0.0011, 1.8x ambient noise or 9 percent
+    # of the decaying peak. Cap the peak contribution at 0.018.
+    let release = max(110000000000, max(noise * 180, min(1800000000000, peak * 9)))
+    if level * 100 < release:
+        return quiet + 1
+    return 0
+
+# Playback timestamps and corrections in nanoseconds. A new word event
+# steers the same mouth clock at 0.4x to 1.8x, without a frame-rate input.
+fn word_time(elapsed: i64, origin: i64, offset: i64, goal: i64) -> i64:
+    if elapsed < 0 or elapsed > 9000000000000000 or origin < 0 or origin > 9000000000000000:
+        return -1
+    if offset < -9000000000000000 or offset > 9000000000000000:
+        return -1
+    if goal < -9000000000000000 or goal > 9000000000000000:
+        return -1
+    let dt = max(0, elapsed - origin)
+    let adjustment = max(0 - dt * 3 / 5, min(dt * 4 / 5, goal - offset))
+    return max(0, elapsed + offset + adjustment)
+
+# Observations in order: persona, responding, headphones, playback overlap,
+# quiet filler and explicit stop cue. Only the host can stop audio or move
+# a hand. An invalid observation or a possible echo never forwards speech.
+# 0 ignore, 1 check stop, 2 submit, 3 interrupt, 4 try a hand cue first.
+fn voice_turn(observed: vec) -> i64:
+    if len(observed) != 6:
+        return 0
+    for i in range(6):
+        if observed[i] != 0 and observed[i] != 1:
+            return 0
+    if observed[0] and observed[1] and observed[4]:
+        return 0
+    if observed[3]:
+        if observed[1] and observed[2] and observed[5]:
+            return 1
+        return 0
+    if observed[1] and observed[2]:
+        if observed[0]:
+            return 4
+        return 3
+    return 2
+
+# The renderer supplies the gesture's beat and lift in nanoseconds.
+# Limit the product of a sequence length and a beat before doing arithmetic.
+fn hand_timing(beat: i64, lift: i64, count: i64) -> i64:
+    if count < 1 or count > 65536 or beat < 600000000 or beat > 60000000000:
+        return 0
+    return lift >= 0 and lift <= beat - 600000000
+
+# A stalled UI must still show each requested number. Roll just the hand
+# clock back to 40 ms after the unseen target, never the rest of the body.
+# Holding a single pose pins it before its lowering phase.
+fn hand_clock(elapsed: i64, beat: i64, lift: i64, count: i64, pending: i64, hold: i64) -> i64:
+    if not hand_timing(beat, lift, count) or elapsed < 0 or pending < 0 or pending > count:
+        return -1
+    if hold == 1 and count == 1:
+        return min(elapsed, beat - 550000000)
+    if hold != 0:
+        return -1
+    let target = pending * beat + lift
+    if pending < count and elapsed >= target + 250000000:
+        return target + 40000000
+    return elapsed
+
+# The host calls this only after painting a visible frame. Count the pose
+# during its stable interval. Exclude rising, changing and lowering hands.
+fn hand_presented(elapsed: i64, beat: i64, lift: i64, count: i64) -> i64:
+    if not hand_timing(beat, lift, count) or elapsed < 0 or elapsed >= count * beat:
+        return -1
+    let index = elapsed / beat
+    let local = elapsed - index * beat
+    if local < lift or local >= beat - 360000000:
+        return -1
+    return index

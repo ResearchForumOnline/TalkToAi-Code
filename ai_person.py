@@ -18,6 +18,7 @@ import live_gestures
 import task_checklist
 import connection_requests
 from call_speech import zmath_call as speech_decision
+from local_inference_zm import zmath_call as inference_rule
 from call_agents import AGENTS, agent_key, requested_agent
 from chat_intent import (chat_web_query, media_clarification, media_request, neutral_greeting,
                          requests_new_blender_scene, spoken_portrait_brief)
@@ -172,37 +173,38 @@ def _local_call_models(records):
 
 
 def pick_model(choice, records, hardware, residency, *, qwen4_ready=False, character=ORIGINAL):
+    from auto_tune import measured_bytes
     from routing import matching_model
     from runtime_diagnostics import resident_model
     if choice in EDITIONS or choice in CALL_MODELS:
         return choice
     if choice in (DEFAULT_LOCAL_MODEL,QWEN_LOCAL_MODEL,QWEN4_MODEL,'qwen3.5:9b','qwen3:8b'):
         return choice
-    if choice == 'auto':
-        records = _local_call_models(records)
-        # Both editions of the local 9B call fine-tune can overuse Zero's
-        # persona. A local generalist can speak for the same avatar. Respect
-        # manual pins. Only substitute a model that is already installed.
-        preferred = ZERO_MODEL if character == ZERO else PERSON_MODEL
-        installed = {r['name'] for r in records}
-        if preferred in installed:
-            return 'qwen3.5:9b' if 'qwen3.5:9b' in installed else preferred
-    vram = max((int(g.get('vram_bytes') or 0) for g in hardware.get('gpus', [])), default=0)
-    unified = hardware.get('unified_memory') and (hardware.get('ram_bytes') or 0)>=48*1024**3
-    if qwen4_ready and (vram>=32*1024**3 or unified):
-        return QWEN4_MODEL
-    names = [r['name'] for r in records if not any(v in r['name'].lower() for v in ('embed','rerank','whisper',':cloud','-cloud'))]
+    # Filter remote records before ranking. Manual pins above never go
+    # through the automatic hardware and residency comparison.
+    records = _local_call_models(records)
+    preferred = ZERO_MODEL if character == ZERO else PERSON_MODEL
+    sizes = {}
+    for row in records:
+        name = row['name']
+        if not any(v in name.lower() for v in ('embed','rerank','whisper',':cloud','-cloud')):
+            sizes.setdefault(name, measured_bytes(row.get('size')) or 10**15)
+    names = list(sizes)
     qwen = matching_model(names, QWEN_LOCAL_MODEL)
-    if qwen:
-        item = resident_model(residency, qwen) or {}
-        if (item.get('size') and (item.get('size_vram') or 0)>=item['size']*.95) or vram>=24*1024**3 or unified:
-            return qwen
-    if vram >= 8*1024**3 or unified:
-        for candidate in ('qwen3.5:9b','qwen3:8b'):
-            medium = matching_model(names, candidate)
-            if medium:
-                return medium
-    return matching_model(names, DEFAULT_LOCAL_MODEL) or min(names, key=lambda n: next((r.get('size') or 10**15 for r in records if r['name']==n), 10**15), default=DEFAULT_LOCAL_MODEL)
+    resident = (resident_model(residency, qwen) or {}) if qwen else {}
+    vram = max((measured_bytes(g.get('vram_bytes')) for g in hardware.get('gpus', [])),
+               default=measured_bytes(hardware.get('vram_bytes')))
+    # The dedicated personas can overuse a signature. Prefer the installed
+    # generalist when both exist. The avatar itself remains the caller's choice.
+    candidates = ('qwen3.5:9b' if 'qwen3.5:9b' in sizes else None,
+                  preferred if choice == 'auto' and preferred in sizes else None,
+                  QWEN4_MODEL if qwen4_ready else None, qwen,
+                  matching_model(names, 'qwen3.5:9b') or matching_model(names, 'qwen3:8b'),
+                  matching_model(names, DEFAULT_LOCAL_MODEL) or min(names, key=sizes.get, default=DEFAULT_LOCAL_MODEL))
+    slot = inference_rule('call_model', [int(bool(n)) for n in candidates], measured_bytes(hardware.get('ram_bytes')),
+                          vram, int(bool(hardware.get('unified_memory'))), measured_bytes(resident.get('size')),
+                          measured_bytes(resident.get('size_vram')))
+    return candidates[slot] if 0 <= slot < len(candidates) and candidates[slot] else candidates[-1]
 
 
 def installed_choice(state, choice, qwen4_ready=False, native_default=DEFAULT_LOCAL_LARGE_MODEL, *, character=ORIGINAL):

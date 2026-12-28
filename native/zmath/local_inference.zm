@@ -1,0 +1,183 @@
+# Local inference decisions. Only counts, size estimates and availability
+# flags cross the boundary. The host resolves names, validates routes, pins
+# explicit choices and owns text, network requests and engine lifetimes.
+# zmath emit-host native/zmath/local_inference.zm -o NEW_DIRECTORY/local_inference_zm.py
+
+# Sizes are bytes. A one-PiB bound keeps every percentage product in i64.
+fn memory_size(n: i64) -> i64:
+    return n >= 0 and n <= 1125899906842624
+
+# Estimated KV memory. A divider of 1, 2 or 4 means f16, q8_0 or q4_0.
+fn context_bytes(weights: i64, tokens: i64, divider: i64) -> i64:
+    if not memory_size(weights) or tokens < 0 or tokens > 2147483647:
+        return -1
+    if divider != 1 and divider != 2 and divider != 4:
+        return -1
+    let per_token = min(400000, 96000 + weights / 100000)
+    return tokens * per_token / divider
+
+# Reserve 0.6 GiB for the runner and compute buffers.
+fn memory_needed(weights: i64, tokens: i64) -> i64:
+    let kv = context_bytes(weights, tokens, 1)
+    if kv < 0:
+        return -1
+    return weights + kv + 644245094
+
+# Placement identifiers: 0 unknown, 1 CPU, 2 split, 3 GPU, 4 too large.
+# Shared memory uses the hardware probe's spendable GPU number exactly once.
+fn memory_budget(ram: i64, vram: i64, unified: i64, minimum: i64) -> i64:
+    if not memory_size(ram) or not memory_size(vram) or minimum < 0:
+        return -1
+    if unified == 1:
+        return min(vram, ram)
+    if unified != 0:
+        return -1
+    let gpu = vram * 92 / 100
+    if vram >= 1073741824 and minimum <= gpu:
+        return gpu
+    let system = ram * 7 / 10
+    if vram >= 2147483648:
+        return system + gpu
+    return system
+
+fn placement(ram: i64, vram: i64, unified: i64, weights: i64) -> i64:
+    let minimum = memory_needed(weights, 8192)
+    let usable = memory_budget(ram, vram, unified, minimum)
+    if usable < 0:
+        return -1
+    if ram == 0 or weights == 0:
+        return 0
+    if minimum > usable:
+        return 4
+    if unified == 1 or (vram >= 1073741824 and minimum <= vram * 92 / 100):
+        return 3
+    if vram >= 2147483648:
+        return 2
+    return 1
+
+# The download warning deliberately uses a looser reserve than the actual
+# runtime plan. A model may load even if its default 8K window will not fit.
+# Return the estimated requirement in bytes only when a warning is needed.
+fn download_warning(weights: i64, ram: i64, vram: i64, unified: i64) -> i64:
+    if not memory_size(weights) or not memory_size(ram) or not memory_size(vram):
+        return -1
+    let available = vram * 92 / 100 + ram * 3 / 4
+    if unified == 1:
+        available = min(ram, vram)
+    if ram == 0 or weights == 0 or (unified != 0 and unified != 1):
+        return -1
+    let needed = weights + 1610612736
+    if needed > available:
+        return needed
+    return 0
+
+# Preserve a larger user choice if it fits. A positive model limit always
+# takes precedence over that preference. 8K is the smallest local preset.
+fn plan_context(weights: i64, usable: i64, where: i64, saved: i64, limit: i64, effort: i64) -> i64:
+    if not memory_size(weights) or usable < 0 or where < 0 or where > 4:
+        return -1
+    if saved != 8192 and saved != 16384 and saved != 32768 and saved != 65536:
+        return -1
+    if limit < 0 or effort < 0 or effort > 2:
+        return -1
+    let ceiling = 32768
+    if effort == 0 or where == 0:
+        ceiling = saved
+    if effort == 2 and where == 3:
+        ceiling = 65536
+    ceiling = max(ceiling, saved)
+    if limit > 0:
+        ceiling = min(ceiling, max(8192, limit))
+    let best = 8192
+    if where == 4:
+        return best
+    for i in range(1, 4):
+        let choice = 8192 << i
+        if choice <= ceiling and (where == 0 or memory_needed(weights, choice) <= usable):
+            best = choice
+    return best
+
+# Candidate slots are a local generalist paired with a persona, that persona,
+# a ready native runner, the large Ollama model, a medium model and fallback.
+# Empty slots cannot win. Only automatic choices use this policy.
+fn call_model(present: vec, ram: i64, vram: i64, unified: i64, resident: i64, offloaded: i64) -> i64:
+    if len(present) != 6 or (unified != 0 and unified != 1):
+        return -1
+    if not memory_size(ram) or not memory_size(vram) or not memory_size(resident) or not memory_size(offloaded):
+        return -1
+    for i in range(6):
+        if present[i] != 0 and present[i] != 1:
+            return -1
+    if present[1]:
+        if present[0]:
+            return 0
+        return 1
+    let large_shared = unified == 1 and ram >= 51539607552
+    if present[2] and (large_shared or vram >= 34359738368):
+        return 2
+    let warm = resident > 0 and offloaded * 20 >= resident * 19
+    if present[3] and (warm or large_shared or vram >= 25769803776):
+        return 3
+    if present[4] and (large_shared or vram >= 8589934592):
+        return 4
+    if present[5]:
+        return 5
+    return -1
+
+# Chat costs are UTF-8 byte estimates including message overhead. Keep space
+# for the reply and template. The engine's tokenizer is the final authority.
+fn chat_budget(capacity: i64, output: i64, prompt: i64) -> i64:
+    if capacity < 2048 or capacity > 2147483647 or output < 0 or output > capacity or not memory_size(prompt):
+        return -1
+    return max(0, (capacity - output - 256) * 3 - prompt)
+
+# A remembered note is already accounted for. Reserve compact recall only
+# when history overflows and the preceding exchange can still have priority.
+fn recall_budget(budget: i64, current: i64, prior: i64, pin: i64, total: i64, turns: i64) -> i64:
+    if not memory_size(budget) or not memory_size(current) or not memory_size(prior):
+        return -1
+    if not memory_size(pin) or not memory_size(total) or turns < 1:
+        return -1
+    if turns < 4 or total + pin <= budget:
+        return 0
+    let space = max(0, budget - current - pin)
+    let held = min(prior, min(1800, space * 2 / 3))
+    let allowance = min(1500, min(budget / 5, space - held))
+    if allowance < 320:
+        return 0
+    return allowance
+
+# Costs are ordered newest first. Only a contiguous prefix may enter the
+# reply, so an oversized intervening exchange can never be silently skipped.
+fn complete_turns(costs: vec, available: i64) -> i64:
+    if available < 0 or len(costs) > 8192:
+        return -1
+    let remaining = available
+    for i in range(len(costs)):
+        if costs[i] < 1:
+            return -1
+        if costs[i] > remaining:
+            return i
+        remaining = remaining - costs[i]
+    return len(costs)
+
+# Only the immediately preceding two-message turn can be shortened. Preserve
+# its whole question and enough of the reply for a meaningful continuation.
+fn prior_reply_room(selected: i64, messages: i64, remaining: i64, question: i64) -> i64:
+    if selected != 1 or messages != 2 or remaining < 64 or question < 1:
+        return 0
+    let room = remaining - 64
+    if question > room / 2 or room - question < 1500:
+        return 0
+    return room - question
+
+# Reuse a sufficiently large warm local context without exceeding the cap.
+fn chat_context(capacity: i64, output: i64, total: i64, resident: i64) -> i64:
+    if capacity < 2048 or capacity > 2147483647 or output < 0 or output > capacity or not memory_size(total):
+        return -1
+    let requested = capacity
+    if total <= (4096 - output - 256) * 3:
+        requested = min(capacity, 4096)
+    if requested <= resident and resident <= capacity:
+        return resident
+    return requested

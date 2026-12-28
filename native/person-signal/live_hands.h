@@ -2,6 +2,7 @@
 // Model units are millimetres in the hand and frame heights in the room.
 // +z faces the caller. Both hands share one depth buffer, including on claps.
 #include <algorithm>
+#include "fingers.h"
 
 namespace live_hands {
 constexpr int W=1088, H=800, sides=14;
@@ -303,8 +304,30 @@ struct Hand {
     }
     struct Path {
         V point[4];
-        float radius[4];
+        float radius[4], flex;
         float u0,v0,u1,v1;
+        int count;
+        static int place(void* context, int64_t index, double x, double y, double z,
+                         double radius, int64_t* ok){
+            Path& path=*static_cast<Path*>(context);
+            if(index!=path.count || index<0 || index>=4 || !(radius>0 && radius<=32) ||
+               std::fabs(x)>256 || std::fabs(y)>256 || std::fabs(z)>256)return 0;
+            path.point[index]={float(x),float(y),float(z)};
+            path.radius[index]=float(radius);
+            ++path.count;
+            *ok=1;
+            return 1;
+        }
+        bool solve(const float* pose,int slot,bool hood){
+            const zmi_fingers_ports ports={this,place};
+            count=0;
+            const zmh_result solved=slot==4 ?
+                zmh_fingers_thumb(&ports,pose[6],pose[7],pose[12],pose[13],pose[9],pose[10],pose[14]) :
+                zmh_fingers_finger(&ports,slot,hood,pose[7],pose[8+slot],pose[14]);
+            if(solved.error || count!=4 || solved.real<0 || solved.real>1)return false;
+            flex=float(solved.real);
+            return true;
+        }
         V at(float t)const{
             // Short Hermite arcs round the joints, without shortening the
             // distal phalanx or flattening a curled fingertip.
@@ -378,57 +401,24 @@ struct Hand {
             strip.finish();
         }
     }
-    void fingers(){
-        // MCP origin, abduction, girth, bone lengths. Radial to ulnar.
-        static const float ray[4][7]={
-            {28.8f,91,.202f,10.9f,39,23,15},
-            {6.2f,94,.03f,11.35f,43,26,17},
-            {-16.2f,91,-.149f,10.75f,40,24,15},
-            {-36.4f,82,-.35f,9.35f,31,18,13}};
+    void fingers(Path* paths){
+        // Palm and back texture coordinates, radial to ulnar. The skeleton
+        // and the direction of thumb opposition come from fingers.zm.
         static const float maps[2][4][4]={
             {{332,267,357,57},{260,259,267,16},{198,270,187,46},{140,297,91,128}},
             {{774,267,744,55},{847,260,840,17},{913,271,919,51},{971,302,1011,134}}};
         for(int k=0;k<4;k++){
-            const float *r=ray[k];
-            float open=p[8+k],curl=1-open;
-            Path path;
-            path.point[0]={r[0],r[1],-2.6f};
-            float spread=r[2]*p[7]*open+(.022f*k-.033f)*curl;
-            float bend=.013f+.005f*sq(k-1.f)+curl*(1.49f+.019f*k)+(k==0?p[14]*.37f:0);
-            for(int j=0;j<3;j++){
-                if(j==1)bend+=.049f+.011f*k+1.59f*sat(curl*1.09f);
-                if(j==2)bend+=.018f+1.12f*curl*curl;
-                V bone={std::sin(spread)*std::cos(bend),std::cos(spread)*std::cos(bend),std::sin(bend)};
-                path.point[j+1]=path.point[j]+bone*r[4+j];
-            }
-            for(int j=0;j<4;j++)path.radius[j]=r[3]*(1.f-.064f*j+(scene.hood?.036f:0));
+            Path& path=paths[k];
             for(int b=0;b<2;b++){
                 const float* q=maps[b][k];
                 path.u0=q[0];path.v0=q[1];path.u1=q[2];path.v1=q[3];
-                digit(path,false,b,curl);
+                digit(path,false,b,path.flex);
             }
         }
-        float up=p[13],t=1-p[12];
-        // A near edge-on, closed fan is a clap. Keep the thumb close
-        // to the palm plane while the hands pass through contact.
-        float contact=sat((std::fabs(p[6])-.65f)*1.7f)*sat((.72f-p[7])*3.2f);
-        t*=1-.9f*contact;
-        Path thumb;
-        // Interpolate directions, preserving each bone length. The arc
-        // comes toward the camera to clear the curled fingers, then settles
-        // closer to the palm as the middle and ring fingers extend.
-        float under=(.58f*(1-p[9])+.42f*(1-p[10]))*(1-.8f*p[14]);
-        auto bone=[&](V open,V folded,V arc,V raised,float length){
-            return along(along(open,folded,t)+arc*(4*t*(1-t)),raised,up).unit()*length;
-        };
-        thumb.point[0]={16,22,3};
-        thumb.point[1]=thumb.point[0]+bone({29,20,6},{21,18,22+8*under},{2,-3,5},{32,17,5},39);
-        thumb.point[2]=thumb.point[1]+bone({20,23,3},{-10,16,10+9*under},{3,-4,12},{29,10,0},30);
-        thumb.point[3]=thumb.point[2]+bone({13,18,-3},{-24,6,-5+11*under},{2,-6,17},{24,13,-2},25);
-        thumb.radius[0]=19.f;thumb.radius[1]=14.4f;thumb.radius[2]=11.65f;thumb.radius[3]=9.85f;
+        Path& thumb=paths[4];
         for(int b=0;b<2;b++){
             thumb.u0=b?738:381;thumb.v0=440;thumb.u1=b?613:507;thumb.v1=309;
-            digit(thumb,true,b,t);
+            digit(thumb,true,b,thumb.flex);
         }
     }
     void forearm(){
@@ -473,10 +463,14 @@ struct Hand {
             }
         }
     }
-    void render(){
+    bool render(){
+        // Never draw a partially evaluated joint chain.
+        Path paths[5];
+        for(int k=0;k<5;k++)if(!paths[k].solve(p,k,scene.hood))return false;
         forearm();
         palm(false);palm(true);
-        fingers();
+        fingers(paths);
+        return true;
     }
 };
 }
@@ -496,13 +490,13 @@ EXPORT int zero_live_arms(uint32_t* dst,float* depth,int width,int height,
     std::memset(dst,0,sizeof(uint32_t)*W*H);
     std::fill(depth,depth+W*H,-2.f);
     Scene renderer{dst,depth,tex,coat,hood!=0,W,0,H};
-    if(pose[0]>.001f)Hand(renderer,pose,1.f).render();
+    if(pose[0]>.001f && !Hand(renderer,pose,1.f).render())return 0;
     if(pose[15]>.001f){
         // The arms share depth even when they cross. Filter disjoint
         // regions independently only if the 8-pixel shadow tiles and the
         // blur margins cannot overlap.
         Scene other{dst,depth,tex,coat,hood!=0,W,0,H};
-        Hand(other,pose+15,-1.f).render();
+        if(!Hand(other,pose+15,-1.f).render())return 0;
         if(other.x0>renderer.x1+64){
             other.finish();
         }else{

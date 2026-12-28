@@ -1,6 +1,7 @@
 // CPU rasterizer for the measured 3D speech surface. Inputs are short-lived
 // read-only views. All writable memory belongs to the output frame.
 #include <algorithm>
+#include "mouth.h"
 
 namespace zero_face {
 constexpr int NX=17, NY=9, N=16, SIZE=224, COUNT=NX*NY;
@@ -52,11 +53,42 @@ struct Surface {
     Point pos[COUNT];
     float alpha[COUNT];
 
+    // These ports stage a complete speech mesh. The renderer touches the
+    // output pixels only after the ZMath projection succeeds.
+    static int read_weight(void* state,int64_t index,double* value){
+        const Surface& s=*static_cast<Surface*>(state);
+        if(index<0 || index>=s.n)return 0;
+        *value=s.layers[index].weight;
+        return 1;
+    }
+    static int use_weight(void* state,int64_t index,double value,int64_t* ok){
+        Surface& s=*static_cast<Surface*>(state);
+        if(index<0 || index>=s.n || !(value>0 && value<=1))return 0;
+        s.layers[index].weight=float(value);
+        *ok=1;
+        return 1;
+    }
+    static int read_coord(void* state,int64_t index,int64_t offset,double* value){
+        const Surface& s=*static_cast<Surface*>(state);
+        // Position zero is jaw travel, immediately before vertex zero.
+        if(index<0 || index>=s.n || offset<0 || offset>=STRIDE)return 0;
+        *value=s.layers[index].verts[offset-1];
+        return std::fabs(*value)<=4096;
+    }
+    static int set_point(void* state,int64_t index,double x,double y,double opacity,int64_t* ok){
+        Surface& s=*static_cast<Surface*>(state);
+        if(index<0 || index>=COUNT || std::fabs(x)>1000000 || std::fabs(y)>1000000 ||
+           !(opacity>=0 && opacity<=1))return 0;
+        s.pos[index]={float(x),float(y)};
+        s.alpha[index]=float(opacity);
+        *ok=1;
+        return 1;
+    }
+
     // Rotate the lower face about the hinge behind the cheeks. Fade at the
     // ears and below the chin, retaining the photographed jawline and neck.
-    void mandible(float jaw){
+    void mandible(float travel){
         const float* r=cam.m;
-        float travel=limit(jaw-r[8],-18.f,20.f);
         if(std::fabs(travel)<.1f)return;
         Point centre=cam.project(0,88,14);
         float x0=cam.offset+cam.scale*r[0],y0=cam.scale*r[1];
@@ -135,7 +167,7 @@ struct Surface {
         }
     }
     bool draw(const Pixel* atlas,const float* rig,const float* weights,float target){
-        float jaw=0,sum=0;
+        float sum=0;
         n=0;
         for(int i=0;i<N;i++){
             if(!std::isfinite(weights[i])||weights[i]<0||weights[i]>1.001f)return false;
@@ -144,23 +176,20 @@ struct Surface {
             layer.weight=weights[i];sum+=weights[i];
             layer.texture=atlas+i*SIZE*SIZE*4;
             layer.verts=rig+i*STRIDE+1;
-            jaw+=rig[i*STRIDE]*weights[i];
-        }
-        if(sum<.97f||sum>1.03f)return false;
-        for(int l=0;l<n;l++)layers[l].weight/=sum;
-        for(int j=0;j<COUNT;j++){
-            float x=0,y=0,z=0;
-            for(int l=0;l<n;l++){
-                const Layer& layer=layers[l];
+            // UVs stay in the native texture sampler. Reject bad input
+            // before converting texture positions to integer offsets.
+            for(int j=0;j<COUNT;j++){
                 const float* v=layer.verts+5*j;
-                x+=v[0]*layer.weight;y+=v[1]*layer.weight;z+=v[2]*layer.weight;
+                if(!(std::fabs(v[3])<=4096 && std::fabs(v[4])<=4096))return false;
             }
-            pos[j]=cam.project(x,y,z);
-            float dx=x/81.f,dy=(y-48.f)/(y<48?42.f:51.f);
-            alpha[j]=limit((1-dx*dx-dy*dy)*2.2f,0,1);
-            if(j%NY==0||j%NY==NY-1||j/NY==0||j/NY==NX-1)alpha[j]=0;
         }
-        mandible(target>=0.f?target:jaw/sum);
+        static_assert(NX==17 && NY==9 && N==16,"Check the speech grid in mouth.zm");
+        const float* m=cam.m;
+        const zmi_mouth_ports ports={this,read_weight,use_weight,read_coord,set_point};
+        const zmh_result mesh=zmh_mouth_compose(&ports,n,sum,target,cam.scale,cam.offset,
+                                                 m[0],m[1],m[2],m[3],m[4],m[5],m[6],m[7],m[8]);
+        if(mesh.error)return false;
+        mandible(float(mesh.real));
         for(int l=0;l<n;l++)light(layers[l]);
         for(int x=0;x<NX-1;x++)for(int y=0;y<NY-1;y++){
             int i=x*NY+y;

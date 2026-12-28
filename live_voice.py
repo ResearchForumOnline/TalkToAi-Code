@@ -14,6 +14,10 @@ from PySide6.QtCore import QObject, QTimer, Signal, Qt
 from voice_dialog import VoiceController
 from voice_engines import settings, WavePlayer
 from person_audio import SpeechTrack
+from call_speech import zmath_call as speech_rule
+
+
+_IGNORE, _CHECK_STOP, _SUBMIT, _INTERRUPT, _TRY_GESTURE = range(5)
 
 
 class Phrases:
@@ -595,22 +599,22 @@ class LiveVoice(QObject):
         if not text.strip() or re.fullmatch(r'(?:\s*(?:\[[^\]\n]*\]|\([^()\n]*\)|[♪♫….,!?*-]))+\s*', text):
             QTimer.singleShot(0, self.listen)
             return
-        if (self.output.persona and self.responding
-                and re.fullmatch(r'\s*(?:m{2,}|u+m+|u+h+|h+m+|mm[- ]?hmm+)[\s.,!…]*',text,re.I)):
-            # A thinking noise while loading used to cancel the caller's
-            # question and send a new request containing only "Mm."
-            QTimer.singleShot(0,self.listen)
+        # Only observations reach the rule. The controller owns the original
+        # transcript, current capture sequence and all device operations.
+        filler = re.fullmatch(r'\s*(?:m{2,}|u+m+|u+h+|h+m+|mm[- ]?hmm+)[\s.,!…]*', text, re.I)
+        stop_cue = re.search(r'\bstop zero\b', text, re.I)
+        action = speech_rule('voice_turn', [int(bool(flag)) for flag in
+                             (self.output.persona, self.responding, self.headphones, near_output, filler, stop_cue)])
+        if action == _CHECK_STOP:
+            self._stop_cue(self.capture.sequence)
             return
-        if near_output:
-            if re.search(r'\bstop zero\b',text,re.I) and self.responding:
-                self._stop_cue(self.capture.sequence)
-                return
+        if action not in (_SUBMIT, _INTERRUPT, _TRY_GESTURE):
             QTimer.singleShot(0, self.listen)
             return
-        if self.responding and self.headphones:
+        if action in (_INTERRUPT, _TRY_GESTURE):
             # A caller can direct the hands while waiting for a reply or
             # between phrases. Never forward anything overlapping playback.
-            if (self.output.persona and self.active and not self.muted
+            if (action == _TRY_GESTURE and self.active and not self.muted
                     and self.hand_command is not None and len(text) <= 320
                     and not re.search(r"\b(?:stop|cancel|pause|halt|no|not|never|don['’]?t)\b", text, re.I)
                     and self.hand_command(text.strip()) is True):

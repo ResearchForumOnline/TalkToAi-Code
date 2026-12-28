@@ -15,6 +15,8 @@ from call_speech import zmath_call as speech_rule
 FORMATS = {'UInt8': ('B', 1, 128.), 'Int16': ('h', 2, 32768.),
            'Int32': ('i', 4, 2147483648.), 'Float': ('f', 4, 1.)}
 FRAME_SECONDS = .02
+_RMS_SCALE = 10**12  # Trillionths of full scale in call_speech.zm.
+_SECOND_NS = 10**9
 
 
 @lru_cache(maxsize=1)
@@ -93,12 +95,14 @@ class TurnGate:
             frame = bytes(self.pending[offset:offset + self.frame_bytes])
             offset += self.frame_bytes
             self.level, _ = pcm_stats(frame, self.format, self.channels, self.rate)
+            level = round(self.level * _RMS_SCALE)
+            noise = round(self.noise * _RMS_SCALE)
             if not self.started:
                 self.lead.append(frame)
-                active = self.level > max(.0018, self.noise * 2.7)
-                self.onset = speech_rule('speech_onset', self.onset, int(active))
-                if not active:
-                    self.noise += .045 * (min(self.level, .08) - self.noise)
+                updated = speech_rule('noise_sample', level, noise)
+                self.onset = speech_rule('speech_onset', self.onset, int(updated == -1))
+                if updated >= 0:
+                    self.noise = updated / _RMS_SCALE
                 if self.onset >= 5:
                     self.started = True
                     self.samples.extend(b''.join(self.lead))
@@ -107,9 +111,9 @@ class TurnGate:
                 continue
             self.samples.extend(frame)
             self.recorded += 1
-            self.peak = max(self.level, self.peak * .993)
-            release = max(.0011, self.noise * 1.8, min(.018, self.peak * .09))
-            self.silence = self.silence + 1 if self.level < release else 0
+            peak = speech_rule('speech_peak', level, round(self.peak * _RMS_SCALE))
+            self.peak = max(0, peak) / _RMS_SCALE
+            self.silence = speech_rule('quiet_frames', level, noise, peak, self.silence)
             tail = speech_rule('finish_turn', [self.recorded, self.silence, self.pause_frames, self.max_frames])
             if tail != -1:
                 self.complete = True
@@ -156,11 +160,10 @@ class WordClock:
         self.origin = self.offset = self.goal = 0.
 
     def at(self, elapsed):
-        # Slew at 0.4x to 1.8x speed. Repeated paints at a timestamp
-        # produce the same position, independent of the display frame rate.
-        dt = max(0., elapsed-self.origin)
-        delta = max(-.6*dt, min(.8*dt, self.goal-self.offset))
-        return max(0., elapsed+self.offset+delta)
+        # Repeated paints at a timestamp must produce the same mouth position.
+        ticks = speech_rule('word_time', round(elapsed * _SECOND_NS), round(self.origin * _SECOND_NS),
+                            round(self.offset * _SECOND_NS), round(self.goal * _SECOND_NS))
+        return max(0, ticks) / _SECOND_NS
 
     def hear(self, word, elapsed):
         match = _WORD.search(word[:96].casefold())

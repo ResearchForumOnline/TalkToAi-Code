@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$BuildName = '9.9.3', [string]$OutputDirectory = '', [string]$AssetCollection = '', [switch]$AgentZero)
+param([string]$BuildName = '9.9.4', [string]$OutputDirectory = '', [string]$AssetCollection = '', [switch]$AgentZero)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($BuildName -notmatch '^\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+)?$') { throw 'BuildName must identify the source release.' }
@@ -34,6 +34,11 @@ $samples += '--add-data', ((Join-Path $root 'native/zmath/desktop.zm') + ';nativ
 $samples += '--add-data', ((Join-Path $root 'native/zmath/arithmetic.zm') + ';native/zmath')
 $samples += '--add-data', ((Join-Path $root 'native/zmath/pc_policy.zm') + ';native/zmath')
 $samples += '--add-data', ((Join-Path $root 'native/zmath/call_speech.zm') + ';native/zmath')
+$samples += '--add-data', ((Join-Path $root 'native/zmath/local_inference.zm') + ';native/zmath')
+$samples += '--add-data', ((Join-Path $root 'native/person-signal/voice.zm') + ';native/person-signal')
+$samples += '--add-data', ((Join-Path $root 'native/person-signal/joints.zm') + ';native/person-signal')
+$samples += '--add-data', ((Join-Path $root 'native/person-signal/fingers.zm') + ';native/person-signal')
+$samples += '--add-data', ((Join-Path $root 'native/person-signal/mouth.zm') + ';native/person-signal')
 $samples += '--add-data', ((Join-Path $root 'native/zmath/ZMath-Code') + ';native/zmath/ZMath-Code')
 if ($env:TALKTOAI_ZMATH_ARCHIVE) {
     $compilerFolder = Join-Path $work 'zmath-cli'

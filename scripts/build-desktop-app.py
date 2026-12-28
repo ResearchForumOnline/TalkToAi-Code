@@ -81,6 +81,11 @@ def pyinstaller(target, work, icon=None):
     data.append(f'{ROOT / "native/zmath/arithmetic.zm"}{separator}native/zmath')
     data.append(f'{ROOT / "native/zmath/pc_policy.zm"}{separator}native/zmath')
     data.append(f'{ROOT / "native/zmath/call_speech.zm"}{separator}native/zmath')
+    data.append(f'{ROOT / "native/zmath/local_inference.zm"}{separator}native/zmath')
+    data.append(f'{ROOT / "native/person-signal/voice.zm"}{separator}native/person-signal')
+    data.append(f'{ROOT / "native/person-signal/joints.zm"}{separator}native/person-signal')
+    data.append(f'{ROOT / "native/person-signal/fingers.zm"}{separator}native/person-signal')
+    data.append(f'{ROOT / "native/person-signal/mouth.zm"}{separator}native/person-signal')
     data.append(f'{ROOT / "native/zmath/ZMath-Code"}{separator}native/zmath/ZMath-Code')
     command += ['--add-binary', f'{math_library}{separator}native']
     zmath_archive = os.environ.get('TALKTOAI_ZMATH_ARCHIVE')

@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QWidget
 
 from call_agents import AGENTS
 from call_effects import eye_colour, scene_light
+from call_speech import zmath_call as speech_rule
 from hand_actions import hand_pose, BEAT, HOLD, LIFT, Hands
 from live_gestures import ArmSurface, Gestures, LABELS, DOWN, EXPRESSIONS, LOOKS
 from live_portrait import Portrait, LiveSpeech
@@ -19,6 +20,10 @@ import faceless_portrait
 
 
 MOODS=('neutral',)+EXPRESSIONS
+_NS = 10**9
+_LIFT_NS = round(LIFT * _NS)
+_BEAT_NS = round(BEAT * _NS)
+_HOLD_NS = round(HOLD * _NS)
 # The two native rasterizers write to independent buffers and release the
 # GIL. Wait for the matching pair on each paint. Never queue stale frames.
 _ARM_WORKER=ThreadPoolExecutor(max_workers=1,thread_name_prefix='live-hand')
@@ -199,20 +204,18 @@ class PersonStage(QWidget):
         return self.hand_serial
 
     def hand_time(self,now):
-        elapsed=max(0.,now-self.hand_started)
-        if self.keep_pose:
-            # Pin the target only. Breathing and wrist stabilization keep
-            # advancing on wall time, with no cycling through a filmed hold.
-            return min(elapsed,HOLD-.55)
-        beat=HOLD if len(self.hand_steps)==1 else BEAT
-        while self.hand_next<len(self.hand_steps) and self.hand_steps[self.hand_next]==Hands():
+        count=len(self.hand_steps)
+        beat=_HOLD_NS if count==1 else _BEAT_NS
+        while self.hand_next<count and self.hand_steps[self.hand_next]==Hands():
             self.hand_next+=1
-        # A delayed first paint must leave a readable hold. Debit no more
-        # than a small part of that hold before the pose has been shown.
-        if self.hand_next<len(self.hand_steps) and elapsed>=self.hand_next*beat+LIFT+.25:
-            elapsed=self.hand_next*beat+LIFT+.04
-            self.hand_started=now-elapsed
-        return elapsed
+        elapsed=round(max(0.,now-self.hand_started)*_NS)
+        target=speech_rule('hand_clock',elapsed,beat,_LIFT_NS,count,self.hand_next,int(self.keep_pose))
+        if target<0:
+            return elapsed/_NS
+        if not self.keep_pose and target<elapsed:
+            # Rebase only when recovering an unseen pose after a late paint.
+            self.hand_started=now-target/_NS
+        return target/_NS
 
     def lower_hands(self):
         self.performance.interrupt(time.monotonic())
@@ -378,12 +381,13 @@ class PersonStage(QWidget):
         presented=None
         if request:
             label,pose=request
-            beat=HOLD if len(self.hand_steps)==1 else BEAT
-            index=int(elapsed/beat)
-            if (painted and index<len(self.hand_steps) and LIFT<=elapsed-index*beat<beat-.36
-                    and self.hand_steps[index]!=Hands() and self.isVisible() and not bounds.isEmpty()):
-                presented=self.hand_steps[index]
-                self.hand_next=index+1
+            if painted and self.isVisible() and not bounds.isEmpty():
+                count=len(self.hand_steps)
+                beat=_HOLD_NS if count==1 else _BEAT_NS
+                index=speech_rule('hand_presented',round(elapsed*_NS),beat,_LIFT_NS,count)
+                if 0<=index<count and self.hand_steps[index]!=Hands():
+                    presented=self.hand_steps[index]
+                    self.hand_next=index+1
             if self.keep_pose:
                 label+='   ·   Say “Hands down” to finish'
 

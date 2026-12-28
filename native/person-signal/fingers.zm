@@ -1,0 +1,114 @@
+# Live call hand skeleton in millimetres, in the local palm frame.
+# The host stages four joint centres and their radii before it skins a digit.
+fn place(index: i64, x: f64, y: f64, z: f64, radius: f64) -> i64:
+    assert(index >= 0 and index < 4 and radius > 0.0)
+    return 1
+
+fn sat(x: f64) -> f64:
+    if x < 0.0:
+        return 0.0
+    if x > 1.0:
+        return 1.0
+    return x
+
+# Each ray has a calibrated base, spread, girth and three bone lengths.
+# Bend at the knuckle first. The middle and tip joints close progressively.
+fn ray(slot: i64, hood: i64, fan: f64, opened: f64, pointing: f64, base_x: f64, base_y: f64, angle: f64, girth: f64, proximal: f64, middle: f64, distal: f64) -> f64:
+    let x = base_x
+    let y = base_y
+    let z = -2.6
+    let k = f64(slot)
+    let curl = 1.0 - opened
+    let spread = angle * fan * opened + (0.022*k - 0.033) * curl
+    let bend = 0.013 + 0.005*(k-1.0)*(k-1.0) + curl*(1.49 + 0.019*k)
+    if slot == 0:
+        bend += pointing*0.37
+    let padding = 0.036*f64(hood)
+    assert(place(0, x, y, z, girth*(1.0+padding)) == 1)
+    let sx = sin(spread)
+    let sy = cos(spread)
+    for segment in range(3):
+        let length = proximal
+        if segment == 1:
+            length = middle
+            bend += 0.049 + 0.011*k + 1.59*sat(curl*1.09)
+        if segment == 2:
+            length = distal
+            bend += 0.018 + 1.12*curl*curl
+        let along = cos(bend)*length
+        x += sx*along
+        y += sy*along
+        z += sin(bend)*length
+        let radius = girth*(1.0 - 0.064*f64(segment+1) + padding)
+        assert(place(segment+1, x, y, z, radius) == 1)
+    return curl
+
+fn finger(slot: i64, hood: i64, fan: f64, opened: f64, pointing: f64) -> f64:
+    assert(hood == 0 or hood == 1)
+    assert(opened == sat(opened) and pointing == sat(pointing))
+    if slot == 0:
+        return ray(slot, hood, fan, opened, pointing, 28.8, 91.0, 0.202, 10.9, 39.0, 23.0, 15.0)
+    if slot == 1:
+        return ray(slot, hood, fan, opened, pointing, 6.2, 94.0, 0.03, 11.35, 43.0, 26.0, 17.0)
+    if slot == 2:
+        return ray(slot, hood, fan, opened, pointing, -16.2, 91.0, -0.149, 10.75, 40.0, 24.0, 15.0)
+    assert(slot == 3)
+    return ray(slot, hood, fan, opened, pointing, -36.4, 82.0, -0.35, 9.35, 31.0, 18.0, 13.0)
+
+# Blend a thumb direction between open, folded and raised. The extra arc
+# clears curled fingers in the middle of the motion.
+fn arc(start: f64, end: f64, offset: f64, raised: f64, t: f64, up: f64) -> f64:
+    let bent = start + (end-start)*t + offset*(4.0*t*(1.0-t))
+    return bent + (raised-bent)*up
+
+fn thumb(turn: f64, fan: f64, opened: f64, up: f64, middle: f64, ring: f64, pointing: f64) -> f64:
+    assert(opened == sat(opened) and up == sat(up) and pointing == sat(pointing))
+    assert(middle == sat(middle) and ring == sat(ring))
+    # Bring the thumb closer to the palm when the hands meet edge on.
+    let rotation = turn
+    if rotation < 0.0:
+        rotation = -rotation
+    let contact = sat((rotation-0.65)*1.7)*sat((0.72-fan)*3.2)
+    let t = (1.0-opened)*(1.0-0.9*contact)
+    let under = (0.58*(1.0-middle)+0.42*(1.0-ring))*(1.0-0.8*pointing)
+    let x = 16.0
+    let y = 22.0
+    let z = 3.0
+    assert(place(0, x, y, z, 19.0) == 1)
+    for segment in range(3):
+        let dx = 0.0
+        let dy = 0.0
+        let dz = 0.0
+        let length = 39.0
+        let radius = 14.4
+        if segment == 0:
+            dx = arc(29.0, 21.0, 2.0, 32.0, t, up)
+            dy = arc(20.0, 18.0, -3.0, 17.0, t, up)
+            dz = arc(6.0, 22.0+8.0*under, 5.0, 5.0, t, up)
+        if segment == 1:
+            dx = arc(20.0, -10.0, 3.0, 29.0, t, up)
+            dy = arc(23.0, 16.0, -4.0, 10.0, t, up)
+            dz = arc(3.0, 10.0+9.0*under, 12.0, 0.0, t, up)
+            length = 30.0
+            radius = 11.65
+        if segment == 2:
+            dx = arc(13.0, -24.0, 2.0, 24.0, t, up)
+            dy = arc(18.0, 6.0, -6.0, 13.0, t, up)
+            dz = arc(-3.0, -5.0+11.0*under, 17.0, -2.0, t, up)
+            length = 25.0
+            radius = 9.85
+        # Normalize after interpolation so a curling thumb cannot shrink.
+        let scale = length / sqrt(dx*dx + dy*dy + dz*dz)
+        x += dx*scale
+        y += dy*scale
+        z += dz*scale
+        assert(place(segment+1, x, y, z, radius) == 1)
+    return t
+
+fn main() -> i64:
+    for k in range(4):
+        assert(finger(k, 0, 1.0, 0.25, 0.0) == 0.75)
+        assert(finger(k, 1, 0.8, 1.0, 1.0) == 0.0)
+    assert(thumb(0.0, 0.9, 0.25, 0.5, 0.5, 0.0, 0.0) == 0.75)
+    assert(thumb(-1.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0) < 0.11)
+    return 1

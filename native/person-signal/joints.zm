@@ -1,0 +1,60 @@
+# Shared upper-body inverse kinematics for the face and hand renderers.
+# Coordinates are in visible frame heights. The adapter only stores one pose.
+fn submit(lift: f64, side: f64, dx: f64, dy: f64, roll: f64, fold: f64, wx: f64, wy: f64, wz: f64, sx: f64, sy: f64, sz: f64, ex: f64, ey: f64, ez: f64) -> i64:
+    assert(side == 1.0 or side == -1.0)
+    return 1
+
+fn bound(x: f64, low: f64, high: f64) -> f64:
+    if x < low:
+        return low
+    if x > high:
+        return high
+    return x
+
+fn nonzero(x: f64, lower: f64) -> f64:
+    if x < lower:
+        return lower
+    return x
+
+fn length_squared(x: f64, y: f64, z: f64) -> f64:
+    return x*x + y*y + z*z
+
+fn solve(hood: i64, lift: f64, px: f64, py: f64, z: f64, mirror: f64) -> i64:
+    let side = -mirror
+    let scale = 1.0 - z/3.45
+    let wx = side*px*scale
+    let wy = 0.48 + (py-0.48)*scale
+    let reach = bound((z-0.31)*2.0, 0.0, 1.0)
+    let high = bound((py+0.02)*2.8, 0.0, 1.0)
+    let dx = lift*((px-0.34)*0.069+0.010*high)
+    let dy = lift*(0.009+0.014*high+0.010*reach)
+    let sx = side*(0.383+dx)
+    let sy = 0.238+dy
+    if hood:
+        sx = side*(0.353+dx)
+        sy = 0.303+dy
+    let sz = 0.012+0.052*lift*reach
+    let d2 = length_squared(wx-sx,wy-sy,z-sz)
+    let chord = 1.0/sqrt(nonzero(d2,0.000000000001))
+    let cx = (wx-sx)*chord
+    let cy = (wy-sy)*chord
+    let cz = (z-sz)*chord
+    # Project the elbow pole onto the plane perpendicular to the arm.
+    let dotp = 0.32*side*cx-cy+0.23*cz
+    let ax = 0.32*side - cx*dotp
+    let ay = -1.0 - cy*dotp
+    let az = 0.23 - cz*dotp
+    let lower = 0.56
+    let upper = 0.635
+    let arm = (upper*upper - lower*lower + d2)/(2.0*nonzero(sqrt(d2),0.001))
+    let offset = sqrt(nonzero(upper*upper-arm*arm,0.001)/nonzero(length_squared(ax,ay,az),0.000000000001))
+    let ex = sx+cx*arm+ax*offset
+    let ey = sy+cy*arm+ay*offset
+    let ez = sz+cz*arm+az*offset
+    let roll = lift*bound((side*(ex-sx)-0.161)*0.54,-0.119,0.116)
+    let fold = lift*bound((ez-0.075)*0.056,-0.011,0.034)
+    return submit(lift,side,dx,dy,roll,fold,wx,wy,z,sx,sy,sz,ex,ey,ez)
+
+fn main() -> i64:
+    assert(solve(0,0.7,0.25,0.52,0.56,-1.0) == 1)
+    return solve(1,1.0,0.4,0.64,0.5,1.0)

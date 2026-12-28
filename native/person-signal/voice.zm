@@ -1,0 +1,57 @@
+# Native PCM streaming for AI Person. The host binds read_pcm and save_pcm.
+# The ordinary VM uses the built-in test waveform and a validation sink.
+fn read_pcm(index: i64) -> f64:
+    if index % 4 < 2:
+        return -16384.0
+    return 16384.0
+
+fn save_pcm(energy: f64, rises: i64, mask: i64) -> i64:
+    assert(energy >= 0.0 and rises >= 0 and mask >= 0)
+    return 1
+
+fn normalized(raw: f64, fmt: i64) -> f64:
+    if fmt == 0:
+        return (raw - 128.0) / 128.0
+    if fmt == 1:
+        return raw / 32768.0
+    if fmt == 2:
+        return raw / 2147483648.0
+    assert(fmt == 3)
+    if raw < -1.0:
+        return -1.0
+    if raw > 1.0:
+        return 1.0
+    return raw
+
+# Mask bit k records whether the last sample of channel k was nonpositive.
+# A clear initial mask excludes the first sample without special casing.
+fn block(start: i64, count: i64, fmt: i64, channels: i64, energy: f64, rises: i64, mask: i64) -> i64:
+    assert(0 <= fmt and fmt <= 3 and channels >= 1 and channels <= 8)
+    assert(start >= 0 and count > 0 and count <= 4096)
+    assert(start <= 9223372036854775807 - count)
+    for i in range(start, start+count):
+        let value = normalized(read_pcm(i), fmt)
+        energy += value * value
+        let bit = 1 << (i % channels)
+        if value > 0.0:
+            if (mask & bit) != 0:
+                rises += 1
+            mask = mask & ~bit
+        else:
+            mask = mask | bit
+    assert(save_pcm(energy, rises, mask) == 1)
+    return rises
+
+fn root_mean_square(energy: f64, samples: i64) -> f64:
+    assert(energy >= 0.0 and samples > 0)
+    return sqrt(energy/f64(samples))
+
+fn crossing_rate(rises: i64, rate: i64, samples: i64) -> f64:
+    assert(rises >= 0 and rate > 0 and samples > 0)
+    return f64(rises)*f64(rate)/f64(samples)
+
+fn main() -> i64:
+    assert(block(0,16,1,2,0.0,0,0) == 8)
+    assert(root_mean_square(4.0,16) == 0.5)
+    assert(crossing_rate(8,48000,16) == 24000.0)
+    return 1

@@ -4,6 +4,7 @@ import time
 
 from agent_focus import focus_guidance, normalize_focus
 from auto_tune import local_options
+from local_inference_zm import zmath_call as inference_rule
 from chat_web import evidence_text, source_footer
 from effort import effort_from
 from ollama_retention import keep_alive_for, local_port
@@ -86,6 +87,23 @@ def _tail(text, room):
     return _EARLIER + kept
 
 
+def _selected_turns(costs, available):
+    """Newest-first slices keep each ZMath invocation within its step budget."""
+    count = size = 0
+    end = len(costs)
+    while end:
+        batch = costs[max(0, end - 8192):end][::-1]
+        take = inference_rule('complete_turns', batch, available - size)
+        if not 0 <= take <= len(batch):
+            raise ValueError('Unable to fit the current message into the selected context.')
+        count += take
+        size += sum(batch[:take])
+        if take < len(batch):
+            break
+        end -= take
+    return count, size
+
+
 def _conversation_payload(model, history, performance, *, url=None, focus=None, memory_event=None, system_prompt=CHAT_PROMPT):
     from session_recall import fit_text, memory_block, recall
     turns = []
@@ -105,7 +123,7 @@ def _conversation_payload(model, history, performance, *, url=None, focus=None, 
     if not turns or len(turns[-1]) != 1:
         raise ValueError('Enter a message to start this reply.')
 
-    capacity = max(2048, int(performance.get('num_ctx', 8192)))
+    capacity = min(2147483647, max(2048, int(performance.get('num_ctx', 8192))))
     profile = effort_from(performance)
     output_tokens = min(profile.chat_tokens, capacity // 2)
     system_prompt += f"\nTalkToAi routed this request to model ID {model}. Use this runtime identity when asked."
@@ -132,7 +150,7 @@ def _conversation_payload(model, history, performance, *, url=None, focus=None, 
     prompt_bytes = len(system_prompt.encode('utf-8'))
     # Keep complete recent exchanges, with space for the reply and template.
     # The full transcript remains in Studio. Never silently cut an attachment.
-    budget = (capacity - output_tokens - 256) * 3 - prompt_bytes
+    budget = inference_rule('chat_budget', capacity, output_tokens, prompt_bytes)
     if evidence:
         question = turns[-1][0]
         remaining = budget - len(question['content'].encode('utf-8')) - 64
@@ -141,34 +159,29 @@ def _conversation_payload(model, history, performance, *, url=None, focus=None, 
             question['content'] += '\n\n' + excerpt
     # Reserve room only after the latest user message fits intact. Keep space
     # for its preceding exchange so "continue" can still see the reply.
-    current_cost = len(turns[-1][0]['content'].encode('utf-8')) + 32
+    costs = [sum(len(m['content'].encode('utf-8')) + 32 for m in turn) for turn in turns]
+    current_cost = costs[-1]
     remaining = max(0, budget-current_cost)
     pin = fit_text(str(performance.get('session_note') or '').strip(), min(1200, max(0, remaining-360)))
     pin_cost = len(memory_block(pin, '').encode('utf-8'))
-    raw_cost = sum(len(m['content'].encode('utf-8'))+32 for turn in turns for m in turn)
-    prior_cost = sum(len(m['content'].encode('utf-8'))+32 for m in turns[-2]) if len(turns)>1 else 0
-    space_after_pin = max(0, remaining-pin_cost)
-    allowance = min(1500, budget//5, space_after_pin-min(prior_cost, 1800, space_after_pin*2//3))
-    reserve = allowance if len(turns)>=4 and raw_cost+pin_cost>budget and allowance>=320 else 0
+    prior_cost = costs[-2] if len(turns) > 1 else 0
+    reserve = inference_rule('recall_budget', budget, current_cost, prior_cost, pin_cost, sum(costs), len(turns))
+    if reserve < 0 or current_cost + pin_cost + reserve > budget:
+        raise ValueError('This message is too long for the selected context. Shorten it, split the attachment, or increase Model context in Settings.')
     budget -= pin_cost + reserve
-    size = 0
-    selected = []
-    for turn in reversed(turns):
-        cost = sum(len(m['content'].encode('utf-8', errors='replace')) + 32 for m in turn)
-        if size + cost > budget:
-            if not selected:
-                raise ValueError('This message is too long for the selected context. Shorten it, split the attachment, or increase Model context in Settings.')
-            # A long reply must not vanish from the very next request, or "continue" has
-            # nothing to continue. Keep the question and the end of that reply. A long
-            # user message or attachment is never cut: that exchange is left out whole.
-            room = budget - size - 64
-            asked = len(turn[0]['content'].encode('utf-8', errors='replace')) + 32
-            if len(selected) == 1 and len(turn) == 2 and asked <= room // 2 and room - asked >= 1500:
-                selected.append([turn[0], dict(turn[1], content=_tail(turn[1]['content'], room - asked))])
-                size = budget
-            break
-        selected.append(turn)
-        size += cost
+    count, size = _selected_turns(costs, budget)
+    if count < 1:
+        raise ValueError('Unable to fit the current message into the selected context.')
+    selected = turns[-count:][::-1]
+    if count < len(turns):
+        # Preserve the last exchange for "continue" without cutting any user
+        # message or attachment. Only the assistant's reply may be shortened.
+        turn = turns[-count-1]
+        asked = len(turn[0]['content'].encode('utf-8')) + 32
+        tail = inference_rule('prior_reply_room', count, len(turn), budget - size, asked)
+        if tail:
+            selected.append([turn[0], dict(turn[1], content=_tail(turn[1]['content'], tail))])
+            size = budget
     recalled = ''
     if reserve and len(selected) < len(turns):
         # Use only the omitted user turns. Each excerpt retains the order of its source.
@@ -192,10 +205,10 @@ def _conversation_payload(model, history, performance, *, url=None, focus=None, 
             memory_event({'pinned': bool(pin), 'excerpts': recalled, 'omitted_turns': len(turns)-len(selected)})
     # Cold short chats can fit a smaller KV cache. Reuse a suitable warm context
     # because changing num_ctx can make Ollama reload the same model.
-    context = min(capacity, 4096) if size + prompt_bytes <= (4096 - output_tokens - 256) * 3 else capacity
     resident = performance.get('resident_context')
-    if (url is None or local_port(url) is not None) and type(resident) is int and context <= resident <= capacity:
-        context = resident
+    if (url is not None and local_port(url) is None) or type(resident) is not int or not 0 < resident < 2**63:
+        resident = 0
+    context = inference_rule('chat_context', capacity, output_tokens, size + prompt_bytes, resident)
     options = {'num_ctx': context, 'num_predict': output_tokens, 'temperature': .7}
     if url is None or local_port(url) is not None:
         options.update(local_options(performance))

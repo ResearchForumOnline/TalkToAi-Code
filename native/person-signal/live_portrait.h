@@ -1,6 +1,7 @@
 // Perspective texture projection for the two call characters. The calibrated
 // front view supplies albedo. Neck, clavicles and spine have separate joints.
 // All state lives on the caller's clock, no decoder or global mutable state.
+#include "joints.h"
 namespace live_portrait {
 using namespace zero_face;
 struct V3 {
@@ -17,29 +18,32 @@ struct V3 {
 struct Sleeve {
     V3 wrist,shoulder,elbow;
     float side,lift=0,dx=0,dy=0,roll=0,fold=0;
+    static int accept(void* state, double height, double sign, double dx, double dy,
+                      double roll, double fold, double wx, double wy, double wz,
+                      double sx, double sy, double sz, double ex, double ey, double ez,
+                      int64_t* ok){
+        Sleeve* pose=static_cast<Sleeve*>(state);
+        pose->lift=float(height);
+        pose->side=float(sign);
+        pose->dx=float(dx);
+        pose->dy=float(dy);
+        pose->roll=float(roll);
+        pose->fold=float(fold);
+        pose->wrist={float(wx),float(wy),float(wz)};
+        pose->shoulder={float(sx),float(sy),float(sz)};
+        pose->elbow={float(ex),float(ey),float(ez)};
+        *ok=1;
+        return 1;
+    }
     void solve(bool hood,const float* p,float mirror){
-        side=-mirror;
-        lift=p[0];
-        float z=p[3],f=1-z/3.45f;
-        wrist={side*p[1]*f,.48f+(p[2]-.48f)*f,z};
-        // The collar rolls forward as the wrist reaches out. A high
-        // wave shrugs the shoulder more than a gesture near the chest.
-        float reach=limit((z-.31f)*2,0,1);
-        float high=limit((p[2]+.02f)*2.8f,0,1);
-        dx=lift*((p[1]-.34f)*.069f+.010f*high);
-        dy=lift*(.009f+.014f*high+.010f*reach);
-        shoulder={side*((hood?.353f:.383f)+dx),(hood?.303f:.238f)+dy,.012f+.052f*lift*reach};
-        V3 delta=wrist-shoulder;
-        float d=std::sqrt(delta.dot(delta));
-        V3 chord=delta.unit(), pole={.32f*side,-1.f,.23f};
-        V3 down=(pole-chord*pole.dot(chord)).unit();
-        const float lower=.56f,upper=.635f;
-        float arm=(upper*upper-lower*lower+d*d)/(2*std::fmax(d,.001f));
-        elbow=shoulder+chord*arm+down*std::sqrt(std::fmax(.001f,upper*upper-arm*arm));
-        // Project the upper sleeve back to the calibrated resting arm.
-        float span=side*(elbow.x-shoulder.x);
-        roll=lift*limit((span-.161f)*.54f,-.119f,.116f);
-        fold=lift*limit((elbow.z-.075f)*.056f,-.011f,.034f);
+        const zmi_joints_ports ports={this,accept};
+        const zmh_result pose=zmh_joints_solve(&ports,hood,p[0],p[1],p[2],p[3],mirror);
+        if(pose.error || !pose.value){
+            // Invalid host input must not leave a stale gesture on screen.
+            side=-mirror;
+            lift=dx=dy=roll=fold=0;
+            wrist=shoulder=elbow=V3{0,0,0};
+        }
     }
 };
 struct Rotation {

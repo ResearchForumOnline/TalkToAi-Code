@@ -1,0 +1,87 @@
+# Speech surface in mouth-local millimetres. Each active layer contains
+# jaw travel followed by 17 columns of 9 registered XYZ and texture vertices.
+# Only the three spatial components enter the projection.
+
+# The interpreter blends two flat test surfaces. The native host replaces
+# these four functions with checked access to its staged frame.
+fn weight(layer: i64) -> f64:
+    if layer == 0:
+        return 0.75
+    return 0.25
+
+fn normalize(layer: i64, value: f64) -> i64:
+    assert(value == weight(layer))
+    return 1
+
+fn sample(layer: i64, offset: i64) -> f64:
+    if offset == 0:
+        return 4.0 + f64(layer)*8.0
+    let k = (offset-1)/5
+    let component = (offset-1)%5
+    if component == 0:
+        return f64(k/9 - 8)*8.0 + 4.0*f64(layer)
+    if component == 1:
+        return f64(k%9)*12.0
+    assert(component == 2)
+    return 2.0
+
+fn project(index: i64, x: f64, y: f64, opacity: f64) -> i64:
+    assert(index >= 0 and index < 153 and opacity >= 0.0 and opacity <= 1.0)
+    if index == 76:
+        assert(x == 501.5 and y == 348.0 and opacity == 1.0)
+    if index == 0 or index == 148:
+        assert(opacity == 0.0)
+    return 1
+
+fn bounded(x: f64, low: f64, high: f64) -> f64:
+    if x < low:
+        return low
+    if x > high:
+        return high
+    return x
+
+# Fade the blend at the cheeks and chin. The outer ring stays transparent
+# to avoid drawing a rectangular seam when the actor moves.
+fn mask(index: i64, x: f64, y: f64) -> f64:
+    if index < 9 or index >= 144 or index%9 == 0 or index%9 == 8:
+        return 0.0
+    let radius = 51.0
+    if y < 48.0:
+        radius = 42.0
+    let dx = x/81.0
+    let dy = (y-48.0)/radius
+    return bounded((1.0-dx*dx-dy*dy)*2.2, 0.0, 1.0)
+
+# Read back the normalized weights at the same precision as the texture
+# compositor. The two projections must always use the same active layers.
+fn compose(active: i64, total: f64, target: f64, scale: f64, offset: f64, cx: f64, cy: f64, ux: f64, uy: f64, uz: f64, vx: f64, vy: f64, vz: f64, rest: f64) -> f64:
+    assert(active >= 1 and active <= 16 and total >= 0.97 and total <= 1.03)
+    assert(scale > 0.0)
+    let jaw = 0.0
+    for layer in range(active):
+        let raw = weight(layer)
+        jaw += sample(layer,0)*raw
+        assert(normalize(layer,raw/total) == 1)
+    for vertex in range(153):
+        let base = 1 + 5*vertex
+        let x = 0.0
+        let y = 0.0
+        let z = 0.0
+        for layer in range(active):
+            let amount = weight(layer)
+            x += sample(layer,base)*amount
+            y += sample(layer,base+1)*amount
+            z += sample(layer,base+2)*amount
+        let u = offset + scale*(cx + x*ux + y*uy + z*uz)
+        let v = scale*(cy + x*vx + y*vy + z*vz)
+        assert(project(vertex,u,v,mask(vertex,x,y)) == 1)
+    # A measured playback target takes priority over the blended travel.
+    if target < 0.0:
+        target = jaw/total
+    return bounded(target-rest, -18.0, 20.0)
+
+fn main() -> i64:
+    assert(compose(2,1.0,-1.0,1.0,0.0,500.0,300.0,1.0,0.0,0.25,0.0,1.0,0.0,2.0) == 4.0)
+    assert(compose(2,1.0,25.0,1.0,0.0,500.0,300.0,1.0,0.0,0.25,0.0,1.0,0.0,1.0) == 20.0)
+    assert(mask(76,80.0,48.0) < 0.1)
+    return 1

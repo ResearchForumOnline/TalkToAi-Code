@@ -1,5 +1,6 @@
 """Exercise the embedded ZMath speech policy and real microphone-free call dispatch."""
 from contextlib import ExitStack
+from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
@@ -12,6 +13,64 @@ import ai_person
 from call_speech import zmath_call
 from hand_actions import Hands
 from zero_character import ORIGINAL, ZERO
+
+
+class VoiceTiming(unittest.TestCase):
+    def test_stalled_hand_clock_and_presentation_window(self):
+        beat, lift, hold = 2_050_000_000, 680_000_000, 4_150_000_000
+        first_seen = beat + lift
+        before = first_seen + 249_999_999
+        self.assertEqual(zmath_call('hand_clock', before, beat, lift, 3, 1, 0), before)
+        self.assertEqual(zmath_call('hand_clock', before+1, beat, lift, 3, 1, 0), first_seen + 40_000_000)
+        self.assertEqual(zmath_call('hand_clock', 90*10**9, beat, lift, 3, 3, 0), 90*10**9)
+        self.assertEqual(zmath_call('hand_clock', 90*10**9, hold, lift, 1, 1, 1), 3_600_000_000)
+        self.assertEqual(zmath_call('hand_clock', 0, beat, lift, 3, 1, 1), -1)
+        self.assertEqual(zmath_call('hand_clock', 0, beat, lift, 3, 4, 0), -1)
+        for when, index in ((first_seen-1, -1), (first_seen, 1), (2*beat-360_000_001, 1),
+                            (2*beat-360_000_000, -1), (3*beat, -1)):
+            self.assertEqual(zmath_call('hand_presented', when, beat, lift, 3), index)
+        self.assertEqual(zmath_call('hand_presented', 0, 0, 0, 0), -1)
+        self.assertEqual(zmath_call('hand_presented', 0, 2**63-1, 0, 2**63-1), -1)
+
+    def test_noise_floor_and_release_thresholds_use_strict_comparisons(self):
+        self.assertEqual(zmath_call('noise_sample', 1_800_000_000, 0), 81_000_000)
+        self.assertEqual(zmath_call('noise_sample', 1_800_000_001, 0), -1)
+        self.assertEqual(zmath_call('noise_sample', 2_700_000_000, 10**9), 1_076_500_000)
+        self.assertEqual(zmath_call('noise_sample', 2_700_000_001, 10**9), -1)
+        self.assertEqual(zmath_call('noise_sample', 10**12+1, 0), -2)
+        self.assertEqual(zmath_call('speech_peak', 0, 10**12), 993_000_000_000)
+        self.assertEqual(zmath_call('speech_peak', 10**12, -1), -1)
+        for noise, peak, threshold in ((0, 0, 1_100_000_000), (10**9, 0, 1_800_000_000),
+                                       (0, 10**11, 9_000_000_000), (0, 10**12, 18_000_000_000)):
+            self.assertEqual(zmath_call('quiet_frames', threshold, noise, peak, 3), 0)
+            self.assertEqual(zmath_call('quiet_frames', threshold-1, noise, peak, 3), 4)
+
+    def test_playback_clock_steers_late_and_early_events_without_jumping(self):
+        from person_audio import WordClock
+        for goal, expected in ((0, 1.04), (2, 1.18)):
+            clock = WordClock([('mouth', goal)])
+            clock.hear('mouth', 1.)
+            self.assertEqual(clock.at(1.), 1.)
+            self.assertEqual(clock.at(1.1), expected)
+            ticks = [clock.at(i/60) for i in range(60, 250)]
+            self.assertEqual(ticks, sorted(ticks))
+            self.assertEqual(clock.at(1.1), expected)
+        self.assertEqual(zmath_call('word_time', -1, 0, 0, 0), -1)
+
+    def test_echo_never_becomes_a_prompt_and_only_headphones_may_interrupt(self):
+        for flags in product((0, 1), repeat=6):
+            persona, speaking, headphones, overlap, filler, stop = flags
+            result = zmath_call('voice_turn', list(flags))
+            if speaking and persona and filler:
+                self.assertEqual(result, 0)
+            elif overlap:
+                self.assertEqual(result, 1 if stop and speaking and headphones else 0)
+            elif speaking and headphones:
+                self.assertEqual(result, 4 if persona else 3)
+            else:
+                self.assertEqual(result, 2)
+        for malformed in ([], [0]*5, [0, 1, 1, 0, 0, 2], [-1, 0, 0, 0, 0, 0]):
+            self.assertEqual(zmath_call('voice_turn', malformed), 0)
 
 
 class SentencePolicy(unittest.TestCase):
