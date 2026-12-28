@@ -40,11 +40,11 @@ Open **AI Person · Agent Zero** in the Studio sidebar. Pick a character at the 
 
 Try **“Wave with both hands”**, **“Left thumbs up”**, **“Clap”**, **“Wave, then nod”** or **“Explain with your hands”**. Ask for different numbers on each hand, switch hands or lower them. Use the gesture menu while a reply is playing to move the hands without cutting off the voice. **Stop Zero** interrupts the reply.
 
-The desktop call renderer computes the current pose from timing, audio levels and gesture requests. It uses still surface textures. There is no clip playback, camera cut or imported performance mode in either call. Older custom files are left on disk. The listener uses audio levels and has no view of you. Auto prefers the matching local Ollama model when installed. Saved model choices take priority.
+The desktop call renderer computes the current pose from timing, audio levels and gesture requests. It uses still surface textures. There is no clip playback, camera cut or imported performance mode in either call. Older custom files are left on disk. The listener uses audio levels and has no view of you. In 9.8, Auto prefers an installed Qwen3.5 9B over either 9B call edition. A model you pin in the call menu takes priority.
 
 **Video options → Ultra motion** targets 30 frames per second. Low power targets 15. Turn off **Motion** for a still picture. To build from source, run `python scripts/build-person-signal.py native` with a C++ compiler before launching the app. Without that library the portraits and hand controls use simplified fallbacks.
 
-Run `python studio.py --agent-zero` to launch the separate Agent Zero edition. For a Windows build, run `./store/build-payload.ps1 -BuildName 9.7.3-zero -AgentZero` in the normal Windows build environment. Its settings and call histories live under `TalkToAiCode-AgentZero` in the local application data directory. It reads installed voice engine locations on first use. The standard edition keeps its own profile.
+Run `python studio.py --agent-zero` to launch the separate Agent Zero edition. For a Windows build, run `./store/build-payload.ps1 -BuildName 9.8.0-zero -AgentZero` in the normal Windows build environment. Its settings and call histories live under `TalkToAiCode-AgentZero` in the local application data directory. It reads installed voice engine locations on first use. The standard edition keeps its own profile.
 
 The separate edition starts with [Agent Zero](https://huggingface.co/shafire/Agent-Zero-GGUF) for the hooded character and Studio, and [AI Person Agent Zero](https://huggingface.co/shafire/AI-Person-Agent-Zero-GGUF) for the original character. The local Ollama tags are `agent-zero:iq4-xs` and `ai-person-agent-zero:iq4-xs`. Weights are separate. If a tag is unavailable, open **Models** or pick **Auto**. Studio starts at **Max** effort in this profile. In calls, **Deep dive** requests more detail and **Quick chat** skips extra review.
 
@@ -142,11 +142,15 @@ Use **New session in folder…** to work on a different drive. **Memory** shows 
 
 ## Install
 
+The GitHub downloads below are for **9.8.0**. Compare your file’s SHA-256 with the [published checksums](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.8.0/SHA256SUMS.txt) before opening it.
+
 | System | Download | Install and open |
 | --- | --- | --- |
-| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.7.3/TalkToAi-Code-9.7.3-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. |
-| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.7.3/TalkToAi-Code-9.7.3-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
-| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.7.3/TalkToAi-Code-9.7.3-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.7.3/TalkToAi-Code-9.7.3-Linux-x86_64.tar.gz) | Make the AppImage executable and open it, or extract the archive and run `./install.sh` for an applications-menu entry. The binaries require glibc 2.35 or newer. |
+| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.8.0/TalkToAi-Code-9.8.0-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. The GitHub installer is unsigned. |
+| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.8.0/TalkToAi-Code-9.8.0-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
+| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.8.0/TalkToAi-Code-9.8.0-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.8.0/TalkToAi-Code-9.8.0-Linux-x86_64.tar.gz) | Make the AppImage executable and open it. If it won’t launch, extract the desktop archive. From the extracted folder, run `./TalkToAiCode/TalkToAiCode` directly or `./install.sh` for an applications-menu entry. Both require glibc 2.35 or newer. |
+
+**Upgrading an existing installation?** For the Windows installer or an AppImage from 9.6.6 or later, choose **About & updates → Check GitHub for updates**. The Microsoft Store manages its own installations. For macOS or the Linux archive, choose **About & updates → Open GitHub release notes** and download the matching package.
 
 For smaller local models, install [Ollama](https://ollama.com/download) if you do not have it. TalkToAi reuses installed models and can set up Ollama on Windows. Choose **Models → Recommended → Install OpenZero 1.7B** to get started with about 1.1 GB of weights. If Qwen3.6 35B A3B already appears under **Installed Ollama**, select it without downloading again.
 
