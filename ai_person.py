@@ -1,4 +1,5 @@
 """Zero's local AI Person workspace. Video, speech and the conversation run independently."""
+from collections import deque
 from functools import partial
 from html import escape
 import json
@@ -29,6 +30,7 @@ from person_stage import MOODS, PersonStage
 from person_video import GESTURES
 from session_store import atomic_write
 from voice_call_bar import CallBar
+import zchip_math
 from zero_character import (CALL_MODELS, IDENTITY, NAMES, ORIGINAL, PERSON_MODEL, ZERO, ZERO_MODEL,
                             introduction, requested_character, review_needed)
 
@@ -241,7 +243,7 @@ def preload(state, choice, stop, native_ready=False, native_default=DEFAULT_LOCA
 
 
 _ASK_TO_REPEAT = re.compile(
-    r"^\s*(?:(?:please|zero|can you|could you|would you)\W+)*(?:repeat|quote|echo|say again|say that again|say after me)\b", re.I)
+    r"^\s*(?:(?:please|(?:agent )?zero|ai person|can you|could you|would you)\W+)*(?:repeat|quote|echo|say again|say that again|say after me)\b", re.I)
 _TOOL_DEMO = re.compile(
     r"(?:^|[,.!?]\s*|\b(?:please|so|zero|can you|could you)\s+)(?:try|use|show me|demonstrate|demo)\s+"
     r"(?:out\s+)?(?:(?:some|a|one|your|the|a few|one of your)\s+)?tools?\b"
@@ -249,45 +251,116 @@ _TOOL_DEMO = re.compile(
 
 
 def _words(text):
-    text = re.sub(r'^\s*\[(' + '|'.join((*MOODS, *GESTURES, *live_gestures.LABELS)) + r')\]\s*', '', text, flags=re.I)
+    text = re.sub(r'^\s*\[(?:(?:look|looks|looking|act|feel)\s+)?(' +
+                  '|'.join((*MOODS, *GESTURES, *live_gestures.LABELS)) + r')\]\s*', '', text, flags=re.I)
     return ' '.join(re.findall(r'\w+', text.casefold()))
 
 
 _REPEAT_FEEDBACK = re.compile(
-    r"(?:(?:zero|but|okay|so)[, ]+)*(?:(?:why (?:are|do) you|you(?:'re| are)?|please stop|stop)\s+)"
-    r"(?:keep\s+)?repeat(?:ing|ed)?\s+(?:the same (?:thing|answer|reply)|yourself|that)"
+    r"(?:(?:zero|but|okay|so)[, ]+)*(?:why (?:are|do) you|you(?:'re| are| need to stop)?|please stop|stop)\s+"
+    r"(?:just |still )?(?:keep\s+)?repeat(?:ing|ed)?(?:\s+(?:the same (?:things?|answers?|replies|reply|"
+    r"words?|stuff|line|phrase|response)|yourself|that|it))?"
     r"(?:\s+(?:again|and|over|are|you|how|broken|why|it|is|what's|wrong)|[,.!? ])*$", re.I)
+
+
+# Some local fine-tunes change a greeting, name or finger cue, then reproduce
+# the rest of a previous answer. Compare the ending after at most five opening
+# words. A new ending or a change of quantity or polarity is significant.
+_OPENING = 5
+_FACTS = re.compile(r"\b(?:\w*\d\w*|no|not|never|yes|cannot|t|left|right|zero|one|two|three|four|five|six|seven|eight|nine|ten)\b")
+
+
+def _opening_facts(words):
+    # In a call only the local renderer can confirm a hand pose. Changing a
+    # claimed pose before repeating a long monologue is still a loop.
+    words = re.sub(r'^(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten) fingers? up\b', '', words)
+    words = re.sub(r'\b(?:agent|hello|hey|hi|i m|i am) zero\b', '', words)
+    return _FACTS.findall(words)
+
+
+def _same_ending(answer, previous):
+    current, old = answer.split(), previous.split()
+    longer = max(len(current), len(old))
+    if min(len(current), len(old)) < 8 or abs(len(current) - len(old)) > _OPENING:
+        return False
+    shared = 0
+    for left, right in zip(reversed(current), reversed(old)):
+        if left != right:
+            break
+        shared += 1
+    return (longer - shared <= _OPENING and zchip_math.call_overlap(shared, longer)
+            and _opening_facts(answer) == _opening_facts(previous))
+
+
+class _RecentReplies:
+    """Use the same test for live speech, restored calls and loop feedback."""
+    def __init__(self):
+        self.exact = set()
+        self.recent = deque(maxlen=10)
+
+    def add(self, answer):
+        size = len(answer.split())
+        if size >= 4:
+            self.exact.add(answer)
+            if size >= 8:
+                self.recent.append(answer)
+
+    def matches(self, answer):
+        return answer in self.exact or any(_same_ending(answer, old) for old in self.recent)
+
+    def possible_prefix(self, prefix):
+        if any(old.startswith(prefix) for old in self.exact):
+            return True
+        if not self.recent:
+            return False
+        # End on a partial token if necessary. Once no alignment can match,
+        # release the buffered words and stream the rest with no further delay.
+        parts = prefix.split(' ', _OPENING)
+        if len(parts) <= _OPENING:
+            return True
+        tail = parts[-1]
+        for old in self.recent:
+            start = 0
+            for _ in range(2 * _OPENING + 1):
+                if old.startswith(tail, start):
+                    return True
+                start = old.find(' ', start) + 1
+                if not start:
+                    break
+        return False
 
 
 def _missed_question(history):
     """Recover the caller's last unanswered turn when they explicitly report a loop."""
-    seen = set()
+    seen = _RecentReplies()
     pending = missed = None
     for turn in history[-22:-1]:
+        if turn.get('role') == 'user':
+            missed = pending = None
+        if turn.get('failed') or turn.get('superseded') or turn.get('source') == 'app':
+            continue
         text = turn.get('content', '')
         if turn.get('role') == 'user':
-            pending = text
+            pending = None if _ASK_TO_REPEAT.match(text) else text
         elif turn.get('role') == 'assistant' and pending:
             answer = _words(text)
-            if len(answer.split()) >= 4 and answer in seen:
-                missed = pending
-            elif not turn.get('interrupted'):
-                missed = None
-            seen.add(answer)
+            if not turn.get('interrupted'):
+                missed = pending if seen.matches(answer) else None
+                seen.add(answer)
             pending = None
     return missed
 
 
 def _call_context(history):
     """Keep the caller's words. A repeated or interrupted answer isn't an example for the next turn."""
-    recent_answers = set()
+    recent_answers = _RecentReplies()
     context = []
     for turn in history:
         if turn.get('failed') or turn.get('superseded'):
             continue
         if turn.get('role') == 'assistant':
             answer = _words(turn.get('content', ''))
-            if turn.get('interrupted') or (len(answer.split()) >= 4 and answer in recent_answers):
+            if turn.get('interrupted') or recent_answers.matches(answer):
                 continue
             recent_answers.add(answer)
         context.append(turn)
@@ -295,21 +368,20 @@ def _call_context(history):
 
 
 class _EchoGuard:
-    """Stream new words immediately, but hold a matching prefix until it differs."""
+    """Keep potential exact and near-repeats out of both audio and captions."""
     def __init__(self, question, emit, previous=()):
         self.emit = emit
         self.buffer = ''
         self.echo = False
-        self.matches = set()
+        self.previous = _RecentReplies()
+        self.question = ''
         if not _ASK_TO_REPEAT.match(question):
             for old in previous:
-                words = _words(old)
-                if len(words.split()) >= 4:
-                    self.matches.add(words)
+                self.previous.add(_words(old))
             words = _words(question)
             if len(words.split()) >= 5:
-                self.matches.add(words)
-        self.checking = bool(self.matches)
+                self.question = words
+        self.checking = bool(self.previous.exact or self.question)
 
     def __call__(self, kind, value):
         if not self.checking or kind not in ('delta', 'message'):
@@ -320,11 +392,13 @@ class _EchoGuard:
             if self.buffer.lstrip().startswith('[') and ']' not in self.buffer and len(self.buffer) < 25:
                 return
             prefix = _words(self.buffer)
-            if any(old.startswith(prefix) for old in self.matches):
+            if self.question.startswith(prefix) or self.previous.possible_prefix(prefix):
                 return
-        elif _words(value.get('content', '')) in self.matches:
-            self.echo = True
-            return
+        else:
+            answer = _words(value.get('content', ''))
+            if (self.question and answer == self.question) or self.previous.matches(answer):
+                self.echo = True
+                return
         self.checking = False
         if self.buffer:
             self.emit('delta', self.buffer)
@@ -340,19 +414,42 @@ def _device_demo(state):
     return f'I checked the local clock. It reads {local_time}.' + (f' The device report lists {details}.' if details else '')
 
 
-def reply(state, history, choice, stop, emit, *, native_profile=None, native_ready=False, performance_note='', call_style='natural', call_agent='zero', character=ORIGINAL,
+def _typed_math_reply(body):
+    """Keep typed commands out of the speech recognizer's ordinary conversation."""
+    if not re.fullmatch(r'[ -~]{1,256}', body):
+        return None
+    if re.match(r'/v14(?: |$)', body, re.I):
+        result = zchip_math.v14_command(body)
+        if result:
+            text = result.replace('**','')
+            speech = re.sub(r' \(0b[01]{14}\)', '', text).replace(' → ', ' gives ')
+            return {'role':'assistant','content':text,'spoken':speech}
+    if re.match(r'(?:please )?(?:calculate|compute|evaluate) ', body, re.I):
+        answer = zchip_math.calculate(body)
+        if answer is not None:
+            return {'role':'assistant','content':'ZMath · '+answer,'spoken':answer}
+
+
+def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None, native_ready=False, performance_note='', call_style='natural', call_agent='zero', character=ORIGINAL,
           browser_name='auto', search_engine='auto', native_default=DEFAULT_LOCAL_LARGE_MODEL, warm_done=None, github_context=('', '')):
     question=history[-1]['content']
     if stop.is_set():
         return
     body = _ZERO_ADDRESS.sub('', question).strip()
-    if _REPEAT_FEEDBACK.fullmatch(body.replace('’', "'")):
+    if typed and (math_reply := _typed_math_reply(body)):
+        emit('message', math_reply)
+        return
+    recovering = _REPEAT_FEEDBACK.fullmatch(body.replace('’', "'"))
+    if recovering:
         missed = _missed_question(history)
         if missed:
             emit('status', 'Returning to the question that received a repeated answer…')
             question = missed
             body = _ZERO_ADDRESS.sub('', question).strip()
             history = [*history[:-1], dict(history[-1], content=question)]
+        else:
+            emit('message', {'role':'assistant', 'content':'Which question should I take another pass at?'})
+            return
     agent = AGENTS[agent_key(call_agent)]
     faceless = character == ZERO
     if faceless and (intro := introduction(body)):
@@ -367,7 +464,7 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
         if pc_check_request(body):
             emit('status', 'Checking local hardware and tool availability…')
             local_result = pc_report(state)
-    if not local_result:
+    if not local_result and not recovering:
         local_result = _call_tools(body, history, stop, emit, github_context)
         if stop.is_set():
             return
@@ -399,9 +496,10 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
     from conversation import conversational_reply
     from routing import LOCAL_PORT, ensure_local_model
     from agent_focus import resolve_focus
-    query = chat_web_query(body)
+    # Reporting a loop does not request another network lookup.
+    query = None if recovering else chat_web_query(body)
     previous=next((m['content'] for m in reversed(history[:-1]) if m.get('role')=='user'),'')
-    if re.fullmatch(r"(?:please )?(?:look (?:that|it) up|(?:search|check|verify|fact[- ]check) (?:that|it)(?: online)?)[?.! ]*",body,re.I):
+    if not recovering and re.fullmatch(r"(?:please )?(?:look (?:that|it) up|(?:search|check|verify|fact[- ]check) (?:that|it)(?: online)?)[?.! ]*",body,re.I):
         query = chat_web_query(previous) if previous else None
         if not query:
             emit('message', {'role':'assistant','content':'Which public topic should I look up?'})
@@ -433,7 +531,12 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
     if stop.is_set():
         return
     emit('model', model)
-    from model_identity import identity_question, route_identity
+    from model_identity import identity_question, route_identity, about_question, about_answer
+    topic = about_question(body)
+    if topic in ('zchip', 'v14', 'zmath') and not query:
+        text = about_answer(topic, '', fit3=model == 'spectramind-q').replace('**', '')
+        emit('message', {'role':'assistant', 'content':text, 'spoken':text.split(' Try ')[0]})
+        return
     if identity_question(body):
         identity = route_identity(NAMES[character], model, 'local_large' if model in NATIVE_QWEN_MODELS else 'local')
         if not installed:
@@ -469,24 +572,32 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
     if stop.is_set():
         return
 
-    def stream(endpoint, payload, cancel):
+    def stream(endpoint, payload, cancel, *, retry=False):
         options = dict(payload['options'])
         if model in CALL_MODELS:
             # Keep the KV allocation stable when a chat alternates between quick and checked turns.
             options['num_ctx'] = 8192
         if faceless:
             options.update(temperature=min(options.get('temperature', .7), 0. if check else .25))
+        if retry and model in CALL_MODELS and not check:
+            # The original low-temperature personality settings can reproduce
+            # the same stock reply even when stale examples have been removed.
+            options.update(temperature=.65, repeat_penalty=1.12)
         if not detailed and not check:
             options.update(num_predict=min(options['num_predict'], 88 if style=='quick' else 168), reasoning_effort='off')
         return send(endpoint, dict(payload, options=options), cancel)
 
     performance = {'num_ctx':8192 if detailed or check else 4096, 'resident_context':resident.get('context_length'),
                    'show_sources_separately':True, 'show_thinking':False, 'ollama_keep_alive':'5m'}
+    if model == 'spectramind-q':
+        performance['fit3_local'] = True
     if faceless:
         performance.update(zero_call=True, zero_review=check)
         if check:
             performance['effort'] = 'max'
     prompt = person_prompt(character) + '\n' + performance_note + '\n' + CALL_STYLES['deep' if detailed else style][1]
+    if recovering:
+        prompt += '\nAnswer the missed question directly. No fresh web or GitHub lookup ran. Say what you cannot verify.'
     if faceless:
         prompt += ('\nGive the final answer directly. Check arithmetic, dependencies and exceptions. '
                    'Respect the requested format exactly. Do not recite your process or use stage directions.')
@@ -504,7 +615,8 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
     if any(t['role']=='assistant' for t in history[:-1]):
         prompt += '\nVary the opening and move the conversation on. Never repeat your previous opener.'
     focus = 'quantum' if resolve_focus('auto', question) == 'quantum' else None
-    previous_answers = [m['content'] for m in history[-20:-1] if m.get('role') == 'assistant']
+    previous_answers = [m['content'] for m in history[-21:-1] if m.get('role') == 'assistant'
+                        and not m.get('interrupted') and m.get('source') != 'app']
     guard = _EchoGuard(question, emit, previous_answers)
     conversational_reply(url, model, _call_context(history), stop, guard, performance, stream,
                          focus=focus, system_prompt=prompt)
@@ -512,13 +624,14 @@ def reply(state, history, choice, stop, emit, *, native_profile=None, native_rea
         emit('status', 'The model repeated itself. Trying the latest question with fresh context…')
         # Preserve facts supplied by the caller and this turn's web observations. Replaying
         # the same assistant examples on the retry reinforces the loop in fine-tuned models.
-        prior = [m['content'] for m in history[:-1] if m.get('role') == 'user'][-3:]
+        prior = [m['content'] for m in history[:-1] if m.get('role') == 'user' and not m.get('failed')
+                 and not m.get('superseded') and m.get('source') != 'app' and m['content'] != question][-3:]
         retry_turn = dict(history[-1])
         if prior:
             retry_turn['content'] = ('Earlier caller remarks:\n' + '\n'.join(t[:350] for t in prior)
                                      + '\n\nCurrent question:\n' + question)
         retry = _EchoGuard(question, emit, previous_answers)
-        conversational_reply(url, model, [retry_turn], stop, retry, performance, stream, focus=focus,
+        conversational_reply(url, model, [retry_turn], stop, retry, performance, partial(stream, retry=True), focus=focus,
                              system_prompt=prompt+' Address the current question with a concrete idea. Skip introductions.')
         if retry.echo and not stop.is_set():
             raise ValueError('The selected model gave the same answer again. Try a different question or another call model.')
@@ -820,7 +933,7 @@ class PersonPage(QWidget):
         self.voice.capture.levelChanged.connect(self.stage.input_level)
         self.voice.changed.connect(self._live_words)
         self.voice.capture.changed.connect(self._capture_status)
-        self.voice.utterance.connect(self.submit)
+        self.voice.utterance.connect(partial(self.submit, typed=False))
         self.voice.playback.connect(self.stage.playback)
         self.voice.output.started.connect(self._voice_ready)
         self.stage.warning.connect(self.warn)
@@ -1471,7 +1584,7 @@ class PersonPage(QWidget):
             self.stage.status('ready','Ready to call')
         return True
 
-    def submit(self, text):
+    def submit(self, text, *, typed=True):
         section=connection_requests.pasted_secret(text)
         setup=(section,'token' if section=='github' else '') if section else connection_requests.request(
             _ZERO_ADDRESS.sub('',text),call=True)
@@ -1633,7 +1746,7 @@ class PersonPage(QWidget):
         def work():
             try:
                 ready = self._native_available(self.native_default if selection == 'auto' else selection)
-                reply(self.state,history,selection,stop,publish,native_profile=self._acquire_native if self.native_profile else None,
+                reply(self.state,history,selection,stop,publish,typed=typed,native_profile=self._acquire_native if self.native_profile else None,
                       native_ready=ready,native_default=self.native_default,warm_done=warm_done,performance_note=performance_note,
                       github_context=github_context,call_style=call_style,call_agent=call_agent,character=character,**web_settings)
             except Exception as exc:
@@ -1644,7 +1757,7 @@ class PersonPage(QWidget):
                     events.event.emit(serial,'finished',None)
         threading.Thread(target=work,daemon=True).start()
 
-    def take(self, mood, content):
+    def take(self, mood, content, *, spoken=None):
         if (mood and not self.explicit and not self.actions and not self.stage.hand_steps and not self.stage.priority
                 and self.mood.currentData()=='auto'):
             if mood in MOODS:
@@ -1669,7 +1782,7 @@ class PersonPage(QWidget):
                     self.invited_demo=False
                     self.last_hands=poses[-1]
                     self.stage.show_hands(poses)
-            self.voice.feed(content)
+            self.voice.feed(content if spoken is None else spoken)
             if not self.flush.isActive():
                 self.flush.start()
 
@@ -1681,7 +1794,7 @@ class PersonPage(QWidget):
             self.take(*self.direction.feed(data))
         elif kind=='message':
             if not self.part and not self.direction.buffer:
-                self.take(*self.direction.feed(data.get('content',''),final=True))
+                self.take(*self.direction.feed(data.get('content',''),final=True), spoken=data.get('spoken'))
             self.take(*self.direction.feed('',final=True))
         elif kind=='model':
             title = {DEFAULT_LOCAL_MODEL:'OpenZero 1.7B',QWEN_LOCAL_MODEL:'Qwen3.6 35B A3B',QWEN4_MODEL:QWEN4_LABEL, **CALL_MODELS, **{k:v[0] for k,v in EDITIONS.items()}}.get(data,data)

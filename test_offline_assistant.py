@@ -203,6 +203,14 @@ class OfflineAssistantTests(unittest.TestCase):
             result = self.run_skill('find_files', query='*')
             self.assertEqual(result['details'], [])
 
+    def test_cold_git_has_time_to_start_but_respects_custom_limits(self):
+        import offline_assistant as offline
+        with mock.patch.object(offline, '_git_changes', return_value=offline._result('git_changes', 'completed', 'Done')) as query:
+            self.run_skill('git_changes')
+            self.assertEqual(query.call_args.args[0].limits.max_seconds, 10.0)
+            run_offline(self.root, command='git_changes', limits=offline.ScanLimits(max_seconds=.125))
+            self.assertEqual(query.call_args.args[0].limits.max_seconds, .125)
+
     def test_git_missing_is_friendly(self):
         with mock.patch('offline_assistant.subprocess.Popen', side_effect=FileNotFoundError):
             self.assertEqual(self.run_skill('git_changes')['status'], 'unavailable')

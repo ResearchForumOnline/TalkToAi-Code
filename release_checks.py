@@ -753,6 +753,11 @@ def smoke(destination):
             zmath_dir = Path(__import__('sys')._MEIPASS) / 'native' / 'zmath'
             result['fit3_zmath'] = (zchip_math.calculate('38 * 57') == '2166'
                                     and zchip_math.calculate('7 / 3') is None
+                                    and zchip_math._desktop_backend() is not None
+                                    and zchip_math.map_pixel(639, 1280, 3840) == 1918
+                                    and zchip_math.call_overlap(35, 36)
+                                    and '12382' in zchip_math.v14_command('/v14 encode 5')
+                                    and (zmath_dir / 'desktop.zm').is_file()
                                     and (zmath_dir / 'arithmetic.zm').is_file()
                                     and (zmath_dir / 'ZMath-Code' / 'NOTICE').is_file()
                                     and (zmath_dir / 'ZMath-Code' / 'LICENSE').is_file())

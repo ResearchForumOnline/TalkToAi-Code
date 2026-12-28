@@ -10,13 +10,14 @@ import socket
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 import zlib
 
 from PIL import Image
 
 import media_generation as media
+import media_runtime as runtime
 from media_models import MediaPreset, PRESETS, preferences
 from media_setup import health_report, setup, use_custom_workflow
 from model_library import ModelFile
@@ -107,6 +108,74 @@ class MediaSetupTests(unittest.TestCase):
         self.assertEqual((sampler['steps'],sampler['cfg'],sampler['scheduler']), (4,1,'sgm_uniform'))
 
 
+class ComfyStartupTests(unittest.TestCase):
+    def setUp(self):
+        self.state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.program = self.state / 'python'
+        self.program.touch()
+        main = self.state / 'main.py'
+        main.touch()
+        config = runtime.config_path(self.state)
+        config.parent.mkdir()
+        config.write_text(json.dumps({'python': str(self.program), 'main': str(main),
+                                      'directory': str(self.state)}), encoding='utf-8')
+        self.enterContext(patch.object(runtime, '_process', None))
+        self.enterContext(patch.object(runtime, '_process_log', None))
+        self.launch = self.enterContext(patch.object(runtime.subprocess, 'Popen'))
+        self.launch.return_value.poll.return_value = None
+        self.clock = self.enterContext(patch.object(runtime, 'time')).monotonic
+        self.clock.return_value = 0
+        self.cancel = Mock()
+        self.cancel.is_set.return_value = self.cancel.wait.return_value = False
+        self.emit = Mock()
+        self.ready = {'system': {}, 'devices': []}
+
+    def start(self, request):
+        runtime.ensure_running(self.state, self.cancel, self.emit, request)
+
+    def test_cold_start_beyond_150_seconds_reports_progress_and_reuses_server(self):
+        self.clock.side_effect = [0, 150, 164]
+        probe = Mock(side_effect=[ConnectionError(), ConnectionError(), runtime.ComfyStartupTimeout(),
+                                  self.ready, self.ready])
+        self.start(probe)
+        self.start(probe)
+        self.launch.assert_called_once()
+        self.assertIn('127.0.0.1', self.launch.call_args.args[0])
+        self.assertTrue(any('150 seconds' in call.args[1] for call in self.emit.call_args_list))
+
+    def test_live_timeout_allows_retry_without_relaunch(self):
+        self.clock.side_effect = [0, runtime._STARTUP_LIMIT, 600]
+        with self.assertRaisesRegex(runtime.ComfyStartupTimeout, 'still running.*No job was sent'):
+            self.start(Mock(side_effect=ConnectionError))
+        self.start(Mock(side_effect=[ConnectionError(), self.ready]))
+        self.launch.assert_called_once()
+        self.launch.return_value.terminate.assert_not_called()
+
+    def test_exit_code_and_dependency_hint_do_not_echo_log(self):
+        self.launch.return_value.poll.return_value = 1
+        def probe(_):
+            if self.launch.called:
+                (self.state / 'talktoai-comfy.log').write_bytes(b'ModuleNotFoundError: private contents')
+            raise ConnectionError()
+        with self.assertRaisesRegex(ConnectionError, 'code 1.*dependency.*talktoai-comfy.log') as error:
+            self.start(probe)
+        self.assertNotIn('private contents', str(error.exception))
+
+    def test_busy_server_or_unrelated_response_does_not_launch_another_server(self):
+        with patch.object(media, '_open', side_effect=media.URLError(TimeoutError())):
+            with self.assertRaisesRegex(runtime.ComfyStartupTimeout, 'busy'):
+                self.start(media._request_json)
+        with self.assertRaisesRegex(ValueError, 'Port 8188'):
+            self.start(Mock(return_value={}))
+        self.launch.assert_not_called()
+
+    def test_cancellation_during_start_does_not_kill_shared_process(self):
+        self.cancel.wait.return_value = True
+        with self.assertRaises(InterruptedError):
+            self.start(Mock(side_effect=ConnectionError))
+        self.launch.return_value.terminate.assert_not_called()
+
+
 class Fixture(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -128,6 +197,9 @@ class Fixture(BaseHTTPRequestHandler):
         server = self.server
         url = urlsplit(self.path)
         server.gets.append(self.path)
+        if url.path == '/system_stats':
+            self.as_json({'system': {}, 'devices': []})
+            return
         if server.redirect and url.path.startswith('/object_info/'):
             self.send_response(302)
             self.send_header('Location', '/unexpected-redirect')
@@ -292,6 +364,30 @@ class MediaGenerationTests(unittest.TestCase):
         self.generate()
         inputs = self.server.submitted[0]['prompt']['4']['inputs']
         self.assertEqual((inputs['width'], inputs['height']), (1024, 1024))
+
+    def test_check_engine_reads_preset_metadata_without_submitting_or_switching(self):
+        self.server.checkpoints.append('sdxl_lightning_4step.safetensors')
+        path = runtime.config_path(self.state)
+        path.parent.mkdir()
+        path.write_text('{"directory":"already running"}', encoding='utf-8')
+        settings = path.with_name('models.json')
+        settings.write_text('{"image":"custom"}', encoding='utf-8')
+        result = media.check_local_engine('lightning', self.state, self.cancel, lambda *_: None)
+        self.assertIn('/system_stats', self.server.gets)
+        self.assertIn('/object_info/SaveImage', self.server.gets)
+        self.assertIn('sdxl_lightning_4step.safetensors', result)
+        self.assertEqual(preferences(self.state)['image'], 'custom')
+        self.server.modules['SaveImage'] = 'custom_nodes.fake'
+        with self.assertRaisesRegex(ValueError, 'not registered'):
+            media.check_local_engine('lightning', self.state, self.cancel, lambda *_: None)
+        self.assertFalse(self.server.posts)
+
+    def test_self_portrait_uses_agent_zero_and_submits_once(self):
+        self.generate(wording='draw a picture of yourself')
+        self.assertEqual(len(self.server.submitted), 1)
+        prompt = self.server.submitted[0]['prompt']['2']['inputs']['text']
+        self.assertIn('Agent Zero', prompt)
+        self.assertNotIn('yourself', prompt)
 
     def test_configured_local_workflow_substitutes_literal_text_and_unique_prefix(self):
         self.workflow()

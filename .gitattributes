@@ -1,3 +1,5 @@
 # MANIFEST.json records exact committed bytes, including existing line endings.
 # Preserve those bytes on Windows, macOS and Linux checkouts.
 * -text
+# Preserve the existing CRLF source on all platforms.
+studio.py whitespace=cr-at-eol

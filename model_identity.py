@@ -19,7 +19,59 @@ def route_identity(agent, model, route, *, previous=False):
              'provider': 'your API provider', 'inkling': 'local Inkling'}
     if not model:
         return f"I’m {agent} in TalkToAi Code. Auto routing will select a model when you send a model request."
-    if not previous and route == 'local_large' and model == 'spectramind-q':
+    if route == 'local_large' and model == 'spectramind-q':
         model = 'SpectraMind Q ZChip · Fit 3 [spectramind-q]'
     prefix = "The last model selected for this conversation was" if previous else "The selected model is"
     return f"I’m {agent} in TalkToAi Code. {prefix} {model} ({names.get(route, route)})."
+
+
+# The model ID by itself can also be a user-defined alias on another provider.
+# Only the local-large edition backed by the application's catalog is Fit 3.
+FIT3_CONTEXT = (
+    'SpectraMind Q ZChip · Fit 3 is the local Qwen4 35B A3B edition. '
+    'ZChip here refers to an experiment that used a simulated circuit to adjust model weights. '
+    'The GGUF stores fixed weights. Inference runs locally through llama.cpp. '
+    'The desktop app runs ZMath separately for supported exact arithmetic and V14 operations. '
+    'V14 encodes 32 possible payloads as 14-bit words. The signed ZMath and ZChip conventions differ. '
+    'Do not claim to inspect weights, run quantum hardware, or know undocumented training details.'
+)
+
+
+def about_question(text):
+    """Route only standalone questions about this app. Keep combined tasks with the model."""
+    body = " ".join(text.casefold().replace("’", "'").split()).strip(' .!?')
+    body = re.sub(r'^(?:(?:oh i see|okay|ok|so|sir|please|hey|agent zero)[ ,]+)+', '', body)
+    body = re.sub(r'[, ]+(?:please|sir)$', '', body)
+    for topic, pattern in (
+        ('intro', r"(?:who(?: and what)?|what) are you|what(?:'s| is) your name|introduce yourself"),
+        ('abilities', r"what can you do(?: for me)?|tell me (?:about yourself|who you are)(?: and what you can do)?"),
+        ('zchip', r"(?:what(?:'s| is)|explain|tell me about) (?:your )?zchip(?: in (?:this model|spectramind q))?"),
+        ('v14', r"(?:what(?:'s| is)|explain|tell me about) (?:your )?v14(?: binary)?"),
+        ('zmath', r"(?:what(?:'s| is)|explain|tell me about) zmath(?: code)?"),
+    ):
+        if re.fullmatch(pattern, body):
+            return topic
+    return None
+
+
+def about_answer(topic, identity, *, fit3=False, pc_pilot=False):
+    if topic == 'intro':
+        return identity
+    if topic == 'abilities':
+        tools = (' With PC Pilot enabled, I can also inspect windows and use desktop controls in Act mode.'
+                 if pc_pilot else '')
+        return (identity + ' I can explain a project, edit and test code, or work through a problem with you.'
+                ' I can also talk in AI Person and send image or video requests to your local ComfyUI setup.' + tools)
+    if topic == 'v14':
+        return ('V14 represents each of 32 payloads with a 14-bit word. For example, word 3629 means 0 in '
+                'ZMath’s signed convention and −16 in ZChip’s. Try **/v14 inspect 3629** or **/v14 encode -7**.')
+    if topic == 'zmath':
+        return ('ZMath Code is the language used for the desktop calculator, V14 word checks, screenshot '
+                'coordinate mapping and a call repeat check. Try **/v14 encode 5**.'
+                + (' You can also ask **What is 18 * (7 + 2)?** in Chat.' if fit3 else ''))
+    if topic == 'zchip':
+        return (('Your selected Fit 3 model' if fit3 else 'The optional SpectraMind Q ZChip Fit 3 model')
+                + ' uses weights adjusted in a simulated circuit experiment. Those changes are stored in the '
+                  'Qwen4 GGUF file. Chat runs locally through llama.cpp without live quantum hardware. '
+                  'ZChip also uses a 14-bit format called V14. Try **/v14 inspect 3629** to see how it works.')
+    raise ValueError('Unknown app question')

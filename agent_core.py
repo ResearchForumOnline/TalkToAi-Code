@@ -26,6 +26,7 @@ from agent_workflow import (ToolCatalog, PLAN_TOOL, normalize_plan, previous_pla
 from process_jobs import ProcessJobs
 from workspace_outputs import read_batch, register_output
 from progress_guard import CommandProgressGuard, DiscoveryProgressGuard, source_excerpt
+from computer_tools import INPUT_ACTIONS as COMPUTER_INPUTS, compact_observation, preview_size
 from run_control import control_intent, empty_promise, numeric_result
 from reasoning_stream import OpenZeroReplyStart, ReasoningActivity
 from model_library import DEFAULT_LOCAL_MODEL
@@ -102,7 +103,9 @@ def image_for_model(path):
     """Make a bounded JPEG for an Ollama vision turn without persisting another copy."""
     from PIL import Image
     with Image.open(path) as source:
-        source.thumbnail((1280,720))
+        size=preview_size(*source.size)
+        if size!=source.size:
+            source=source.resize(size, Image.Resampling.BICUBIC, reducing_gap=2.0)
         if source.mode not in ('RGB','L'):source=source.convert('RGB')
         output=io.BytesIO();source.save(output,format='JPEG',quality=82,optimize=True)
     data=output.getvalue()
@@ -660,7 +663,9 @@ def context_window(messages, budget=11000):
         item=dict(original);item.pop('_automation_nudge',None)
         if item.get('role')=='tool':
             limit=min(2400,budget//3)
-            if item.get('tool_name')=='read_project_files' and len(item.get('content',''))>limit:
+            if item.get('tool_name')=='computer' and isinstance(item.get('content'),str):
+                item['content']=compact_observation(item['content'],limit)
+            elif item.get('tool_name')=='read_project_files' and len(item.get('content',''))>limit:
                 try:
                     data=json.loads(item['content'])
                     page_limit=min(600,max(64,limit//3))
@@ -1935,18 +1940,18 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
         active_tools += DESKTOP_TOOLS
         if PC_PILOT and os.name=='nt':
             description=('Windows desktop accessibility. Use browser for ordinary web pages. Use find_window with a title fragment or list windows then inspect a handle. '
-                         'Click, fill, select or focus a control id from inspect. Use window_after as a fresh observation. '
-                         'Read text_verified after fill. If unknown, inspect before retrying. '
+                         'Send one input per turn. Click, fill, select or focus a control id from inspect. Use window_after as a fresh observation. '
+                         'Check text_verified after fill, selection_verified after select and focus_verified after focus. If unknown, inspect before retrying. '
                          'Activate a window to bring it forward or restore it, then inspect again. '
                          'Use verify_text with the expected text in value to check a field without disclosing its contents. Use click_and_wait to click once and wait for new exact control text in value. Never repeat a delivered click. Use wait_for after input. Read observed before reporting success. '
                          'Do not access passwords or credentials.')
             description+=' For scroll, use a returned scrollable control id or the inspected window, with down,line,3 or up,page,1. If the pane has no scroll pattern, inspect a different pane.'
             actions='windows, find_window, inspect, verify_text, activate, click, click_and_wait, fill, select, set_checked, focus, key, scroll, wait_for, wait or screenshot'
-            value='Optional control-name or type filter for inspect; expected text for click_and_wait/wait_for; literal text for fill/select; on/off for set_checked; navigation key for key; direction,amount,count for scroll; seconds for wait'
+            value='Optional name or type filter for inspect; expected text for click_and_wait/wait_for; text for fill; option label for select (omit for item or radio id); on/off for set_checked; key for key; direction,amount,count for scroll; seconds for wait'
             if vision_enabled:
-                description+=' For click_point, inspect then capture a fresh screenshot of that window; coordinates expire after 30 seconds and if it moves or resizes. Screenshots attach for model vision.'
+                description+=' For click_point, capture one screenshot after inspecting. Click on the next turn using zero-based preview pixels. Coordinates expire after 30 seconds or if the window moves or resizes.'
                 actions='windows, find_window, inspect, verify_text, activate, click, click_and_wait, fill, select, set_checked, focus, key, scroll, click_point, wait_for, wait or screenshot'
-                value+='; window-relative x,y for click_point from a fresh screenshot'
+                value+='; x,y for click_point in the attached preview_size, without rescaling'
             else:
                 description+=' This model has no screenshot vision; use accessibility text and control ids. Screenshots are saved evidence only.'
             computer_tool=schema('computer',description,{'action':actions,'target':'Title fragment for find_window; handle for inspect; control id for click/click_and_wait/fill/select/set_checked/verify_text/focus; otherwise omit','value':value})
@@ -2863,6 +2868,9 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
         if reasoning_finished:emit('reasoning',reasoning_finished)
         # Images are for the immediately following vision turn only. The textual
         # tool result stays in history, without repeatedly shipping screenshot bytes.
+        previews = [item for item in window if item.get('images')]
+        computer_preview = (len(previews)==1 and previews[0].get('tool_name')=='computer'
+                            and len(previews[0]['images'])==1)
         for message in messages:message.pop('images',None)
         emit('metrics',model_metrics(stats,started,first,step+1))
         visible_tail=visible_stream.finish()
@@ -3307,6 +3315,7 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
         discovery_guard.repeated_source=False
         blocked_command=False
         repeated_command=False
+        computer_input_attempted=False
         for call in calls:
             if cancel.is_set():
                 goal_checkpoint('stopped',step)
@@ -3347,6 +3356,12 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                     raise PermissionError('This tool is not enabled for this turn.')
                 if failed_calls.get(signature,0)>=2:
                     raise ValueError('This exact action already failed twice. Inspect the cause, change the approach, or report a blocker instead of repeating it.')
+                if name=='computer' and args.get('action') in COMPUTER_INPUTS:
+                    if computer_input_attempted:
+                        raise ValueError('Skipped a second desktop input. Check the first result before continuing.')
+                    computer_input_attempted=True
+                    if args['action']=='click_point' and (not computer_preview or call is not calls[0]):
+                        raise ValueError('No unambiguous preview for this click. Capture one computer screenshot and use its preview on the next turn.')
                 guard_result=discovery_guard.before(name,args)
                 if guard_result is not None:
                     result=guard_result
@@ -3500,7 +3515,8 @@ def _run_agent(url, model, history, project, act, cancel, emit, rounds, performa
                         observation.get('page_observed') and not surface_failed):
                     observation['thumbnail'] = tools.browser.local_preview()
                 emit('surface_activity', observation)
-            tool_message = {'role': 'tool', 'tool_name': name, 'content': result[:24000]}
+            tool_message = {'role': 'tool', 'tool_name': name,
+                            'content': compact_observation(result,24000) if name=='computer' else result[:24000]}
             if call.get('id'):tool_message['tool_call_id']=call['id']
             artifact=None
             if name in ('capture_screenshot','browser','computer','register_output'):

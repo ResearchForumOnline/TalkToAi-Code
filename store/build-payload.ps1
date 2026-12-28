@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$BuildName = '9.7.3', [string]$OutputDirectory = '', [string]$AssetCollection = '', [switch]$AgentZero)
+param([string]$BuildName = '9.8.0', [string]$OutputDirectory = '', [string]$AssetCollection = '', [switch]$AgentZero)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($BuildName -notmatch '^\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+)?$') { throw 'BuildName must identify the source release.' }
@@ -29,6 +29,8 @@ $zmathFolder = Join-Path $work 'zmath-native'
 python (Join-Path $root 'scripts/build-zchip-math.py') --out-dir $zmathFolder
 if ($LASTEXITCODE -ne 0) { throw 'Native ZMath build failed.' }
 $samples += '--add-binary', ((Join-Path $zmathFolder 'zchip_math.dll') + ';native')
+$samples += '--add-data', ((Join-Path $root 'native/zmath/desktop.hpp') + ';native/zmath')
+$samples += '--add-data', ((Join-Path $root 'native/zmath/desktop.zm') + ';native/zmath')
 $samples += '--add-data', ((Join-Path $root 'native/zmath/arithmetic.zm') + ';native/zmath')
 $samples += '--add-data', ((Join-Path $root 'native/zmath/ZMath-Code') + ';native/zmath/ZMath-Code')
 foreach ($relative in @('project.godot','main.gd','main.gd.uid','main.tscn','tests/score_test.gd')) {

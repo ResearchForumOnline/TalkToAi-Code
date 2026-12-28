@@ -1,6 +1,8 @@
 name: Portable desktop smoke
 on:
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   windows-model-setup:
     runs-on: windows-2025
@@ -12,6 +14,15 @@ jobs:
           python-version: '3.12'
       - name: Install desktop dependencies
         run: python -m pip install -r requirements-runtime.txt
+      - name: Build and test native desktop and call components
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python scripts/build-zchip-math.py native
+          if ($LASTEXITCODE -ne 0) { throw 'ZMath build failed.' }
+          python scripts/build-person-signal.py native
+          if ($LASTEXITCODE -ne 0) { throw 'AI Person build failed.' }
+          python -m unittest -v test_zchip_math test_zchip_chat test_zchip_weights test_computer test_call_repetition test_call_fingers test_live_hand_voice
       - name: Provision Windows Package Manager if absent from the runner
         shell: powershell
         run: |
@@ -94,7 +105,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxcb-cursor0 libxkbcommon-x11-0 libxcb-xinerama0 libpulse0
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxcb-cursor0 libxkbcommon-x11-0 libxcb-xinerama0 libpulse0 build-essential cmake
       - name: Install the platform release kit
         env:
           TALKTOAI_SKIP_BROWSER_DOWNLOAD: '1'
@@ -118,9 +129,23 @@ jobs:
           else
             install_dir="$HOME/.local/share/talktoai-code"
           fi
-          for clip in still idle waking working typing making complete; do
-            cmp "assets/zero-avatar/$clip.jpg" "$install_dir/assets/zero-avatar/$clip.jpg"
+          for asset in assets/zero-avatar/{still.jpg,agent-zero.png,hand-materials.png,sleeve-materials.png,speech-camera.json} \
+                       assets/zero-avatar/facial-materials/*.jpg assets/zero-video/{call-portraits.png,eye-cues.json} \
+                       native/zmath/{desktop.zm,desktop.hpp,arithmetic.zm,ZMath-Code/NOTICE}; do
+            cmp "$asset" "$install_dir/$asset"
           done
+          # Load the installed modules, not copies on the checkout's import path.
+          (
+            cd "$install_dir"
+            .venv/bin/python - <<'PY'
+          import person_audio, zchip_math
+          assert person_audio.native_analyser() is not None
+          assert zchip_math._desktop_backend() is not None
+          assert zchip_math.calculate('6 * 7') == '42'
+          assert '1465' in zchip_math.v14_command('/v14 encode 5')
+          PY
+          )
+          python -I -S -B "$GITHUB_WORKSPACE/test_zchip_math.py" --bundle-root "$install_dir"
           python - "$data/config.json" <<'PY'
           import json, sys
           from pathlib import Path
@@ -151,10 +176,16 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == "macOS" ]]; then
-            runtime="$HOME/Library/Application Support/TalkToAiCode/.venv/bin/python"
+            install_dir="$HOME/Library/Application Support/TalkToAiCode"
           else
-            runtime="$HOME/.local/share/talktoai-code/.venv/bin/python"
+            install_dir="$HOME/.local/share/talktoai-code"
           fi
+          runtime="$install_dir/.venv/bin/python"
+          (
+            cd "$RUNNER_TEMP"
+            PYTHONPATH="$install_dir:$GITHUB_WORKSPACE" "$runtime" -m unittest -v \
+              test_zchip_chat test_zchip_weights test_computer test_call_repetition test_call_fingers test_live_hand_voice
+          )
           "$runtime" -m unittest test_free_provider_policy test_api_router test_api_integration test_inventory_providers test_attachment_ingest test_conversation_export test_offline_assistant test_offline_ui test_project_templates test_work_packet test_tool_chains test_first_turn_tools test_remote_intent test_task_navigation test_project_context test_context_window test_computer_route test_project_target test_skynet_mode test_candidate_apply test_app_preferences test_app_capabilities test_routing_evaluation test_agent_workflow test_progress_guard test_engine_discovery test_benchmark_models test_keep_going test_long_session test_reasoning_stream test_research_journal test_project_playbooks test_project_workbench test_workspace_change_evidence test_runtime_diagnostics test_task_goals test_tool_protocol test_control_cancel test_workspace_ui test_source_discovery test_ethics_policy test_activity_bar test_anthropic_provider test_auto_tune test_file_draft test_native_tools test_provider_effort test_scene_kit test_scene_pipeline -v
           "$runtime" -m unittest test_conversation test_chat_ui test_model_storage test_agent_zero test_asset_library test_mcp_plugins test_model_library test_model_library_dialog test_model_routing test_runtime_setup test_inkling_models test_inkling_runtime test_inkling_cuda test_inkling_ui test_openai_provider -v
           "$runtime" -m unittest test_document_filing test_project_python test_project_checks test_chat_web test_local_tuning test_project_workers test_subagents test_chat_intent test_agent_focus test_agent_focus_ui test_media_generation test_voice_transcription test_voice_ui -v
@@ -164,6 +195,7 @@ jobs:
             "$runtime" -m playwright install chromium
           fi
           export TALKTOAI_BROWSER_ACCEPTANCE=1
+          "$runtime" -m unittest -v test_release
           "$runtime" -m unittest -v \
             test_browser_workflows.BrowserWorkflowTests.test_unique_reference_targets_one_duplicate \
             test_browser_workflows.BrowserWorkflowTests.test_cross_origin_frame_references_support_edit_and_click \

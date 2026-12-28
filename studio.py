@@ -619,10 +619,27 @@ class Studio(QMainWindow):
         self.chat_greeting=QLabel('What’s on your mind?');self.chat_greeting.setAlignment(Qt.AlignCenter)
         self.chat_greeting.setStyleSheet('font-size:32px; font-weight:600; color:#e8f5f1;')
         welcome.addWidget(self.chat_greeting)
-        ideas=QHBoxLayout();ideas.addStretch()
-        for label,draft in [('Explain something','Explain how '),('Help me write','Help me write '),('Search the web','Search the web for '),('Create an image','Create an image of ')]:
-            self.button(label,lambda checked=False,text=draft:self.fill_chat_draft(text),ideas)
-        ideas.addStretch();welcome.addLayout(ideas);welcome.addStretch()
+        from PySide6.QtWidgets import QGridLayout
+        ideas = QGridLayout()
+        ideas.setHorizontalSpacing(10)
+        ideas.setVerticalSpacing(9)
+        ideas.setColumnStretch(0, 1)
+        ideas.setColumnStretch(4, 1)
+        for index, (label, draft, hint) in enumerate((
+                ('Explain something', 'Explain how ', 'Start a question'),
+                ('Help me write', 'Help me write ', 'Describe the text you want'),
+                ('Search the web', 'Search the web for ', 'Find public sources for a topic'),
+                ('Create an image', 'Create an image of ', 'Make a picture with local ComfyUI'),
+                ('Design in Blender', 'Make a Blender design of Agent Zero',
+                 'Edit this example, then send in Act mode for a 3D scene. GLB is available without Blender.'),
+                ('Inspect a V14 word', '/v14 inspect 3629', 'Compare signed ZMath and ZChip readings locally'))):
+            button = QPushButton(label)
+            button.setMinimumWidth(152)
+            button.setToolTip(hint)
+            button.clicked.connect(lambda checked=False, text=draft: self.fill_chat_draft(text))
+            ideas.addWidget(button, index // 3, 1 + index % 3)
+        welcome.addLayout(ideas)
+        welcome.addStretch()
         self.chat_welcome.hide();chat.addWidget(self.chat_welcome,1)
         status_row = QHBoxLayout()
         self.status = QLabel('Ready'); self.status.setObjectName('muted'); self.status.setWordWrap(True)
@@ -1475,7 +1492,11 @@ class Studio(QMainWindow):
         for line in self.task['activity'][start:][-60:]:self.output.appendPlainText(line)
         self.title.setText(self.task['title']+(' · Archived' if self.task.get('archived') else ''))
         folder = Path(self.task['project'])
-        self.project_label.setText(str(folder) if len(str(folder)) <= 44 else folder.anchor + '…' + os.sep + folder.name)
+        # The sidebar has a fixed width. A character count clips long folder
+        # names on Windows and can leave only the drive letter on its own line.
+        self.project_label.setWordWrap(False)
+        self.project_label.setTextFormat(Qt.PlainText)
+        self.project_label.setText(self.project_label.fontMetrics().elidedText(str(folder), Qt.ElideMiddle, 210))
         self.project_label.setToolTip(self.task['project']); self.render(); self.refresh_changes();self.refresh_plan();self.refresh_jobs()
         self.files.clear(); self.filter_label.setText('Double-click a file to edit · Refresh to list')
 
@@ -2089,6 +2110,7 @@ class Studio(QMainWindow):
 
     def start_media_request(self,text,request):
         from media_generation import generate_media
+        from media_runtime import ComfyStartupTimeout
         kind,prompt=request
         if self.attachments:
             self.status.setText('Local media uses a text description. Remove the attachments to generate from your message.')
@@ -2096,10 +2118,12 @@ class Studio(QMainWindow):
         self.begin_local_run(text,kind='media')
         self.task['messages'][-1]['media_request'] = {'kind': kind, 'prompt': prompt}
         self.persist()
-        self.route_description='Local media'
+        self.route_description='Local media · ComfyUI'
         self.status.setText('Finding the local media generator…')
         cancel=self.cancel
         bus=self.bus
+        alternative = (' For an editable 3D scene, reply **use Blender instead**.'
+                       if kind == 'image' and self.mode.currentText() == 'Act' else '')
         project = Path(self.task['project'])
         directory = (project.resolve() if project.is_dir() else STATE) / 'media' / 'generated'
         def work():
@@ -2117,11 +2141,15 @@ class Studio(QMainWindow):
                                             'display_content':detail + '\n\n' + str(result['artifact'])})
             except InterruptedError:
                 pass
+            except ComfyStartupTimeout as exc:
+                if not cancel.is_set():
+                    bus.publish('app_reply', str(exc) + '\n\n'
+                                'Check readiness in [Media models](talktoai-settings://media) → Test local engine.' + alternative)
             except (OSError,ValueError,RuntimeError) as exc:
                 if not cancel.is_set():
                     bus.publish('app_reply', str(exc) + '\n\n'
                                 'Open [Media models](talktoai-settings://media) to set up the recommended local models '
-                                'or select your ComfyUI workflow. Your chat model handles the conversation.')
+                                'or select your ComfyUI workflow.' + alternative)
             finally:
                 bus.publish('finished',None)
         threading.Thread(target=work,daemon=True).start()
@@ -2271,6 +2299,7 @@ class Studio(QMainWindow):
     def start_local_scene(self, text, brief, design):
         resume_history = list(self.task['messages']) if brief != text and not scene_revision_request(text) else ()
         self.begin_local_run(text)
+        self.route_description = 'Editable 3D scene · Blender or GLB'
         self.begin_checklist(brief, scene=True)
         if design is None:
             self.bus.publish('app_reply', 'The built-in generator needs a supported subject in the selected project. '
@@ -2312,6 +2341,13 @@ class Studio(QMainWindow):
         from store_update import update_request
         normalized=text.strip().lower().rstrip('.!')
         body = request_body(text)
+        if not self.task.get('pending_question') and not self.attachments:
+            from zchip_math import v14_command
+            if (answer := v14_command(text.strip())) is not None:
+                self.begin_local_run(text)
+                self.bus.event.emit('app_reply', answer)
+                self.bus.event.emit('finished', None)
+                return True
         setup=connection_requests.request(text)
         if setup:
             if setup==('github','signin'):
@@ -2358,13 +2394,16 @@ class Studio(QMainWindow):
         if not self.task.get('pending_question') and update_request(body):
             self.start_store_review(text)
             return True
-        from model_identity import identity_question, route_identity
+        from model_identity import identity_question, route_identity, about_question, about_answer
         if task_workspace(self.task) == 'code' and not self.attachments and not self.task.get('pending_question'):
             url = page_facts_url(body)
             if url:
                 self.start_page_facts(text, url)
                 return True
-        if identity_question(body):
+        topic = (about_question(body) if not self.attachments and not self.task.get('pending_question')
+                 and not self.task.get('session_note') and self.task.get('agent_focus', 'auto') in ('auto', '', None)
+                 else None)
+        if topic or (not self.task.get('pending_question') and identity_question(body)):
             route = MODEL_ROUTES[self.route.currentIndex()]
             model = ''
             last = self.task.get('model_route') or {}
@@ -2382,6 +2421,10 @@ class Studio(QMainWindow):
                                    previous=route == 'auto')
             if not model and route != 'auto':
                 reply = f'I’m {agent}. No model is configured for the selected {route} route.'
+            if topic:
+                reply = about_answer(topic, reply, fit3=route == 'local_large' and model == 'spectramind-q',
+                                     pc_pilot=bool(self.config.get('pc_pilot', True))
+                                     and self.config.get('access_mode', 'full_user') == 'full_user')
             self.begin_local_run(text)
             self.bus.event.emit('app_reply', reply)
             self.bus.event.emit('finished', None)
@@ -4039,6 +4082,9 @@ class Studio(QMainWindow):
     def _local_chat_performance(self, selected, performance):
         from runtime_diagnostics import resident_model, running_probe
 
+        if (selected.get('route') == 'local_large' and selected.get('engine') == 'llama.cpp'
+                and selected.get('model') == 'spectramind-q'):
+            return dict(performance, fit3_local=True)
         port=(local_port(selected['url']) if selected['route'] in ('local','local_large')
               and selected.get('engine') != 'llama.cpp' else None)
         resident=resident_model(running_probe(port),selected['model']) if port is not None else None

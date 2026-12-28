@@ -59,6 +59,10 @@ class MediaPanel:
         repair.clicked.connect(lambda: self.run_setup((self.model.currentData(),)))
         row.addWidget(inspect)
         row.addWidget(repair)
+        self.probe = QPushButton('Test local engine')
+        self.probe.setToolTip('Start or reuse your configured ComfyUI server and check this preset without rendering.')
+        self.probe.clicked.connect(self.check_engine)
+        row.addWidget(self.probe)
         self.custom = QPushButton('Use saved workflow')
         self.custom.clicked.connect(self.select_custom)
         row.addWidget(self.custom)
@@ -68,7 +72,7 @@ class MediaPanel:
         self.report.setAccessibleName('Media setup results')
         self.report.setPlaceholderText('Setup and file checks appear here.')
         page.addWidget(self.report, 1)
-        self.controls = [self.folder, browse, self.model, self.accent, use, recommended, inspect, repair, self.custom]
+        self.controls = [self.folder, browse, self.model, self.accent, use, recommended, inspect, repair, self.probe, self.custom]
         self.model.currentIndexChanged.connect(self.describe)
         self.describe()
 
@@ -77,8 +81,23 @@ class MediaPanel:
         preset = PRESETS[key]
         self.detail.setText(f'{preset.description} Model files total {format_size(preset.size)}.')
         self.accent.setEnabled(key == 'kokoro' and self.dialog.cancel is None)
+        self.probe.setVisible(preset.kind in ('image', 'video'))
         self.custom.setVisible(preset.kind in ('image', 'video') and
                                (self.state / 'media' / f'{preset.kind}.workflow.json').is_file())
+
+    def check_engine(self):
+        from media_generation import check_local_engine
+        key = self.model.currentData()
+        self.report.clear()
+
+        def work(cancel, notify):
+            try:
+                report = check_local_engine(key, self.state, cancel, lambda _, message: notify(message, 0, 0))
+            except InterruptedError:
+                return ('status', 'Local engine check stopped.')
+            return ('media', 'ComfyUI found the preset and its required nodes.', report, False)
+
+        self.dialog._start('Checking the configured local ComfyUI server…', work)
 
     def select_custom(self):
         kind = PRESETS[self.model.currentData()].kind

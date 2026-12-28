@@ -70,6 +70,26 @@ def _flat_mesh(params, detail):
 
 def mesh_for(shape, params, detail=1.0):
     """Return (vertices, faces) centred on the origin, faces wound outward."""
+    if shape == 'loft':
+        # Closed contours in matching order. Join the rings with editable quads.
+        rings = params['rings']
+        n = len(rings[0])
+        vertices = [v for ring in rings for v in ring]
+        faces = []
+        for base in range(0, len(vertices)-n, n):
+            for i in range(n):
+                a, b = base+i, base+(i+1)%n
+                faces.append((a, b, b+n, a+n))
+        for end in (0, 1):
+            if params['caps'][end]:
+                ring = rings[-1 if end else 0]
+                centre = len(vertices)
+                vertices.append(tuple(sum(axis)/n for axis in zip(*ring)))
+                base = (len(rings)-1)*n if end else 0
+                for i in range(n):
+                    a, b = base+i, base+(i+1)%n
+                    faces.append((centre, a, b) if end else (centre, b, a))
+        return vertices, faces
     if shape == 'arch':
         width, depth, height = params['size']
         radius = width / 2
@@ -164,7 +184,7 @@ def mesh_for(shape, params, detail=1.0):
         return vertices, faces
     if shape == 'torus':
         major, tube = params['radius'], params['tube']
-        around = _segments(24, detail, 8)
+        around = _segments(params.get('segments', 24), detail, 8)
         across = _segments(8, detail, 4)
         vertices = []
         for i in range(around):
@@ -345,6 +365,8 @@ def _text(value, default, limit=80):
 
 
 def _triangle_estimate(shape, detail, params=None):
+    if shape == 'loft':
+        return len(params['rings'][0]) * (2 * (len(params['rings']) - 1) + sum(params['caps']))
     if params and params.get('sides') and shape in ('cone', 'cylinder'):
         return 4 * params['sides']
     if shape == 'plane' and params and params.get('outline') == 'crescent':
@@ -359,7 +381,7 @@ def _triangle_estimate(shape, detail, params=None):
     if shape == 'sphere':
         return around * 2 * (max(4, int(round(10 * detail))) - 1)
     if shape == 'torus':
-        return max(8, int(round(24 * detail))) * max(4, int(round(8 * detail))) * 2
+        return max(8, int(round((params or {}).get('segments', 24) * detail))) * max(4, int(round(8 * detail))) * 2
     return around * 4
 
 
@@ -522,11 +544,22 @@ def normalize_scene(data, *, origin='model'):
         shape = {'cube': 'box', 'block': 'box', 'ball': 'sphere', 'uv_sphere': 'sphere', 'icosphere': 'gem',
                  'tube': 'cylinder', 'ring': 'torus', 'donut': 'torus', 'floor': 'plane', 'ground': 'plane',
                  'tetrahedron': 'pyramid', 'diamond': 'crystal'}.get(shape, shape)
-        if shape not in SHAPES:
+        loft = origin == 'template' and shape == 'loft'
+        if shape not in SHAPES and not loft:
             raise ValueError(f'Object {index + 1} has shape "{str(entry.get("shape"))[:30]}". Use one of: '
                              + ', '.join(SHAPES) + '.')
         size = entry.get('size')
-        if shape in ('box', 'pyramid', 'arch', 'leaf'):
+        if loft:
+            rings = entry.get('rings')
+            if (not isinstance(rings, list) or not 2 <= len(rings) <= 48
+                    or not isinstance(rings[0], list) or not 3 <= len(rings[0]) <= 128
+                    or any(not isinstance(row, list) or len(row) != len(rings[0]) for row in rings)
+                    or any(not isinstance(point, (list, tuple)) or len(point) != 3
+                           or not all(_is_number(x) and abs(x) <= 100 for x in point)
+                           for row in rings for point in row)):
+                raise ValueError('The built-in loft needs matching contours of finite 3D points.')
+            params = {'rings': rings, 'caps': [bool(entry.get('back', True)), bool(entry.get('front', True))]}
+        elif shape in ('box', 'pyramid', 'arch', 'leaf'):
             params = {'size': _triple(size if size is not None else entry.get('scale_size'), (1.0, 1.0, 1.0), 0.01, 500.0)}
         elif shape == 'plane':
             pair = _triple(size, (10.0, 10.0, 0.0), 0.01, 2000.0)
@@ -543,6 +576,8 @@ def normalize_scene(data, *, origin='model'):
                 params['top'] = _number(entry.get('top'), 0.0, 0.0, 500.0)
             if shape == 'torus':
                 params['tube'] = _number(entry.get('tube'), radius * 0.2, 0.002, radius)
+                if origin == 'template' and 'segments' in entry:
+                    params['segments'] = int(_number(entry['segments'], 24, 8, 128))
         colour = parse_colour(entry.get('color', entry.get('colour')))
         glow = _number(entry.get('glow', entry.get('emission')), 0.0, 0.0, 50.0)
         if entry.get('glow') is True:
@@ -552,7 +587,8 @@ def normalize_scene(data, *, origin='model'):
         key = (tuple(round(part, 3) for part in colour), round(glow, 2), round(metallic, 2), round(roughness, 2))
         if key not in lookup:
             lookup[key] = len(materials)
-            materials.append({'name': 'Material ' + str(len(materials) + 1), 'color': list(key[0]),
+            label = _text(entry.get('finish'), '') if origin == 'template' else ''
+            materials.append({'name': label or 'Material ' + str(len(materials) + 1), 'color': list(key[0]),
                               'linear': [round(part, 5) for part in linear(key[0])],
                               'glow': key[1], 'metallic': key[2], 'roughness': key[3]})
         item = {'name': _text(entry.get('name'), shape.capitalize() + ' ' + str(index + 1), 48), 'shape': shape,
@@ -846,12 +882,21 @@ def build_in_blender(scene, additions_only=False):
         except Exception as error:
             print('Material detail skipped:', error)
         materials.append(material)
+    sculpted = any(item['shape'] == 'loft' for item in scene['objects'])
     for item in build_meshes(scene):
         mesh = bpy.data.meshes.new(item['name'])
-        mesh.from_pydata(item['vertices'], [], item['faces'])
+        vertices = item['vertices']
+        if sculpted:
+            # A local pivot on each part lets the artist rotate or resize it in place.
+            pivot = tuple((min(axis)+max(axis))/2 for axis in zip(*vertices))
+            vertices = [(x-pivot[0], y-pivot[1], z-pivot[2]) for x, y, z in vertices]
+        mesh.from_pydata(vertices, [], item['faces'])
         mesh.update()
         mesh.materials.append(materials[item['material']])
-        target.collection.objects.link(bpy.data.objects.new(item['name'], mesh))
+        obj = bpy.data.objects.new(item['name'], mesh)
+        if sculpted:
+            obj.location = pivot
+        target.collection.objects.link(obj)
     if additions_only:
         return
     try:
@@ -859,6 +904,8 @@ def build_in_blender(scene, additions_only=False):
             light = bpy.data.lights.new('Light ' + str(number + 1), 'SUN' if spec['kind'] == 'sun' else 'POINT')
             light.color = spec['color']
             light.energy = spec['power']
+            if sculpted and spec['kind'] == 'point':
+                light.shadow_soft_size = .78
             holder = bpy.data.objects.new(light.name, light)
             holder.location = spec['at']
             target.collection.objects.link(holder)
@@ -1125,7 +1172,7 @@ def render_preview(scene, size=(960, 600)):
             colour = []
             for channel in range(3):
                 value = material['color'][channel] * shade * (1.0 - glow) + min(1.0, material['color'][channel] * 1.12) * glow
-                value += specular * (.06 + .75*material['metallic']*material['color'][channel])
+                value += specular * (.06*(1-material['metallic']) + .75*material['metallic']*material['color'][channel])
                 value = value * (1.0 - haze) + sky[channel] * haze
                 colour.append(int(max(0, min(255, round(value * 255)))))
             projected = [(width/2 + focal*x/z, height/2 - focal*y/z, 1/z) for x, y, z in view]
@@ -1401,6 +1448,119 @@ def _sculpture(text, source):
                        {'type': 'point', 'at': [0, 0, 15], 'color': tone(0.0, 0.72), 'power': 3500}]}
 
 
+def _agent_zero():
+    """A faceless hood and tailored suit, built from sections of folded cloth."""
+    parts = []
+    wool = ('Midnight wool', '#233040', .03, .83)
+    satin = ('Midnight satin', '#38495d', .26, .40)
+    shadow = ('Velvet shadow', '#000000', 1., 1.)
+    lining = ('Cowl lining', '#0a101c', .02, .88)
+    graphite = ('Graphite', '#172332', .55, .36)
+    brass = ('Brushed champagne', '#eac083', .78, .30)
+    silk = ('Pearl silk', '#cdd9e0', .08, .55)
+    light = ('Signal teal', '#58e9dc', .1, .35)
+
+    def add(name, finish, shape, at=(0, 0, 0), **params):
+        label, colour, metal, rough = finish
+        parts.append(_shape(shape, at, colour, name=name, finish=label,
+                            metallic=metal, roughness=rough, **params))
+
+    def contour(n, fn):
+        return [tuple(round(x, 5) for x in fn(math.cos(t), math.sin(t), t))
+                for t in (math.tau*i/n for i in range(n))]
+
+    def curve(u, exponent):
+        return math.copysign(abs(u)**exponent, u)
+
+    def body(name, material, rows, exponent=1.0, **options):
+        rings = [contour(48, lambda x,y,t: (w*curve(x, exponent), d*curve(y, exponent), z))
+                 for z, w, d in rows]
+        add(name, material, 'loft', rings=rings, **options)
+
+    body('Plinth - bevelled graphite', graphite, [(0, 1.85, 1.05), (.06, 1.98, 1.13),
+         (.23, 1.98, 1.13), (.29, 1.91, 1.08), (.33, 1.72, .93)])
+    body('Plinth - luminous reveal', light, [(.105, 1.985, 1.135), (.134, 1.985, 1.135)], glow=1.6)
+    body('Plinth - gilt rim', brass, [(.226, 1.986, 1.136), (.248, 1.968, 1.124)])
+    body('Suit - sculpted shoulders', wool, [(.31, 1.43, .76), (.45, 1.61, .80),
+         (.84, 1.85, .85), (1.33, 1.94, .81), (1.66, 1.86, .75), (1.84, 1.70, .72),
+         (2.03, 1.14, .66), (2.27, .74, .54), (2.43, .58, .49)], .76)
+
+    def panel(name, finish, outline, side=1):
+        front = [(side*x, y, z) for x,y,z in outline]
+        area = sum(a[0]*b[2]-a[2]*b[0] for a,b in zip(front,front[1:]+front[:1]))
+        if area < 0:
+            front.reverse()
+        add(name, finish, 'loft', rings=[[(x,y+.045,z) for x,y,z in front], front])
+
+    panel('Suit - silk shirt', silk, [(-.68,-.73,2.11), (.68,-.73,2.11), (0,-.90,.72)])
+    panel('Tie - blade', lining, [(-.10,-.86,1.85), (.10,-.86,1.85),
+                                 (.17,-.922,.96), (0,-.93,.68), (-.17,-.922,.96)])
+    panel('Tie - knot', graphite, [(-.17,-.857,2.035), (.17,-.857,2.035),
+                                   (.09,-.902,1.797), (-.09,-.902,1.797)])
+    add('Tie - tie bar', brass, 'box', (.007,-.935,1.28), size=[.30,.038,.045], rotate=[0,-6,0])
+    for side, tag in ((-1,'L'), (1,'R')):
+        panel('Collar - '+tag, silk, [(.02,-.861,2.04),(.46,-.735,2.28),
+                                     (.56,-.756,2.08), (.25,-.895,1.67)], side)
+        panel('Suit - '+tag+' peaked lapel', satin, [(.02,-.933,.58),(.76,-.756,2.14),
+              (1.34,-.65,1.92),(1.07,-.765,1.61)], side)
+        panel('Suit - '+tag+' collar fold', graphite, [(.40,-.857,1.43),(.59,-.78,2.33),
+              (1.05,-.72,2.06),(.93,-.80,1.82)], side)
+        panel('Suit - '+tag+' lapel welt', wool, [(.022,-.942,.58),(.062,-.942,.60),
+              (1.082,-.771,1.61),(1.065,-.777,1.633)], side)
+    add('Suit - Zero lapel pin', brass, 'torus', (.761,-.874,1.705),
+        radius=.084, tube=.016, scale=[.76,1.15,1], rotate=[90,0,15])
+    add('Suit - fastening', graphite, 'cylinder', (0,-.889,.498),
+        radius=.063, height=.04, rotate=[90,0,0])
+    panel('Suit - pocket welt', satin, [(.99,-.85,1.17),(1.53,-.68,1.24),
+                                       (1.53,-.68,1.29),(.99,-.85,1.22)])
+
+    # Cross-sections run from the back of the hood around the brow to a recessed opening.
+    # Pinching the crown and sweeping the hem forward avoids a spherical helmet silhouette.
+    def hood(y, w, h, centre, fold=1.):
+        def fabric(x, z, t):
+            crease = .033*math.cos(8*t+.4)+.021*math.sin(13*t)
+            fullness = 1 + fold*crease*(1-z)*.75
+            return (w*curve(x,.88)*(1-.13*z)*fullness,
+                    y - fold*(.12*z+.21*abs(z)**3+crease),
+                    centre + h*curve(z,.93) + fold*(.155*max(0,z)**15-.14*max(0,-z)**6))
+        return contour(64,fabric)
+
+    seam = hood(-.74,.841,1.067,3.382)
+    lip = hood(-.781,.787,1.01,3.38)
+    inner = hood(-.733,.712,.944,3.36)
+    recess = hood(-.52,.63,.845,3.36,.7)
+    add('Agent Zero - folded hood', wool, 'loft', front=False, rings=[
+        hood(.998,.18,.36,3.41,.08), hood(.878,.60,.84,3.38,.27),
+        hood(.526,.938,1.131,3.38,.56), hood(.08,1.038,1.227,3.37),
+        hood(-.28,1.005,1.217,3.37), hood(-.56,.968,1.169,3.372),
+        hood(-.693,.915,1.136,3.37), seam])
+    add('Hood - rolled satin edge', satin, 'loft', back=False, front=False, rings=[seam,lip,inner])
+    add('Hood - interior folds', lining, 'loft', back=False, front=False, rings=[inner,recess])
+    add('Hood - pure shadow', shadow, 'loft', back=False, rings=[recess,hood(-.35,.34,.48,3.36,.3)])
+    for side,tag in ((-1,'L'),(1,'R')):
+        panel('Cowl - '+tag+' drape', wool, [(.02,-.998,2.10),(.68,-.867,2.66),
+             (.915,-.71,2.53),(.80,-.80,2.21),(.52,-.891,2.01)],side)
+        panel('Cowl - '+tag+' fold', satin, [(.033,-1.006,2.09),(.84,-.851,2.432),
+             (.64,-.913,2.211),(.385,-.981,2.11)],side)
+
+    # Fourteen divisions reference the local V14 binary format.
+    centre = (0,1.02,3.13)
+    for name, radius, tube, finish, glow in (
+            ('Outer dial',2.31,.026,brass,.22), ('Zero light',2.204,.016,light,1.9)):
+        add(name,finish,'torus',centre,radius=radius,tube=tube,rotate=[90,0,0],segments=112,glow=glow)
+    for index in range(14):
+        a = math.tau*index/14
+        add('V14 - marker '+str(index+1).zfill(2), brass, 'box',
+            (2.31*math.sin(a),1.009,centre[2]+2.31*math.cos(a)),
+            size=[.038,.049,.115 if index%7 else .207],rotate=[0,math.degrees(a),0],glow=.48)
+    return {'title':'Agent Zero - V14 portrait', 'background':'#101c2d', 'objects':parts,
+            'camera':{'at':[1.44,-7.86,3.08], 'look_at':[0,0,2.45]},
+            'lights':[{'type':'sun','at':[-4,-6,8],'color':'#e2efff','power':2.1},
+                      {'type':'point','at':[-3,-3,5.9],'color':'#d2deff','power':410},
+                      {'type':'point','at':[2.26,1.5,4.2],'color':'#56ece7','power':1050},
+                      {'type':'point','at':[-2.2,1.7,3.4],'color':'#ffd39c','power':825}]}
+
+
 def _lunar(text, source):
     """A stylised still built from crater rims, regolith, a luminous flash and arcs of dust."""
     objects = [_shape('plane', (0, 0, -0.08), '#787485', size=[96, 76, 0], name='Lunar regolith'),
@@ -1489,6 +1649,19 @@ def named_scene_subject(request):
     return ' '.join(words)
 
 
+def agent_zero_request(request):
+    """Match the portrait subject, avoiding a greeting or 'do it yourself'."""
+    if not isinstance(request, str):
+        return False
+    text = _MODEL_QUALIFIERS.sub(' ', request.lower())
+    identity = r'(?:agent[ -]?zero|yourself|you|your (?:own )?(?:avatar|character))'
+    if re.search(r'\b(?:of|depicting|showing|portraying)\s+' + identity + r"\b(?!['’]s)", text):
+        return True
+    return bool(re.search(
+        r'\b(?:self[- ]?portrait|(?:draw|model|sculpt|render|depict|portray|design)\s+(?:yourself|your (?:own )?(?:avatar|character)|agent[ -]?zero)'
+        r'|agent[ -]?zero\s+(?:3d\s+)?(?:portrait|bust|avatar|character|model|statue|sculpture))\b', text))
+
+
 def lunar_impact_request(request):
     subject = named_scene_subject(request)
     return bool(_MOON.search(request) and _IMPACT.search(subject or request))
@@ -1506,7 +1679,10 @@ def check_subject_labels(request, object_names):
     """Use geometry names, not a filename, title or the model's prose, as subject evidence."""
     names = [re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', name).lower().replace('_', ' ') for name in object_names]
     subject = named_scene_subject(request)
-    if lunar_impact_request(request):
+    if agent_zero_request(request):
+        if not any(re.search(r'\b(?:agent[ -]?zero|hood|cowl)\b', name) for name in names):
+            raise ValueError('Include named geometry for the Agent Zero portrait.')
+    elif lunar_impact_request(request):
         surface = {i for i, name in enumerate(names) if re.search(r'\b(?:lunar|moon|craters?|regolith)\b', name)}
         effect = {i for i, name in enumerate(names) if re.search(
             r'\b(?:impact|flash|plume|dust|burst|blast|explosion|meteor\w*|ejecta|fireball)\b', name)}
@@ -1522,6 +1698,8 @@ def check_subject_labels(request, object_names):
 def template_scene(request=''):
     """Return (key, scene), or (None, None) when the named subject has no built-in design."""
     text = request if isinstance(request, str) else ''
+    if agent_zero_request(text):
+        return 'agent_zero', normalize_scene(_agent_zero(), origin='template')
     seed = int.from_bytes(hashlib.sha256(text.strip().lower().encode('utf-8')).digest()[:4], 'big')
     builders = {key: builder for key, _, builder in _TEMPLATES}
     if lunar_impact_request(text):

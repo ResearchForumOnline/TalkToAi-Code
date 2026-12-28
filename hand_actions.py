@@ -123,6 +123,11 @@ def _hand_words(body):
     # Disfluencies from live transcription, only within a hand direction.
     body=re.sub(r'^now[, ]+','',body)
     body=re.sub(r'^(?:showing|show us|let me see) ', 'show ',body)
+    # Ignore a complaint about a missed pose only before a fresh, explicit
+    # finger instruction. A negation by itself must never trigger a gesture.
+    body=re.sub(fr"^(?:no[, ]+)?you (?:never|didn't|did not) (?:put|show|hold) (?:up )?{_VALUE} fingers?(?: up)?"
+                fr"[, .!]+(?:try (?:to )?)?(?={_DIRECTION} .+\bfingers?\b)", '',body)
+    body=re.sub(fr'^({_DIRECTION}) like[, ]+(?={_VALUE} fingers?\b)',r'\1 ',body)
     body=re.sub(r'^(?:show(?: me)?|hold up) (?:your |the )?(?:fingers|hands)[ ,.!]+'
                 r'(?=(?:'+_DIGIT+r'|left|right)\b)', 'show ',body)
     body=re.sub(r'\bif you can(?: do (?:it|that))?(?=[ ,.!]|$)', '',body)
@@ -185,6 +190,8 @@ def hand_clarification(text):
     body=_hand_words(spoken_direction(text))
     if not (_FINGERS.search(body) and re.match(r'^'+_DIRECTION+r'\b',body)):
         return ''
+    if re.fullmatch(fr'{_DIRECTION} (?:{_VALUE}|free)(?: fingers?)? or (?:{_VALUE}|free)(?: fingers?)?',body):
+        return 'Which count should I show? Give me one number from zero to ten.'
     # Let legitimate questions, mixed tasks and requests about the caller pass.
     allowed=set(('show me us put stick hold lift raise give make up out in the air with on using of '
                  'hand hands finger fingers fist fists each first both other another right left your '
@@ -202,7 +209,8 @@ def mixed_gesture(text):
     if len(text)>600 or not _FINGERS.search(text.lower()):
         return ()
     for split in re.finditer(r'(?:[.,!?;]\s*|\s+(?:and |then |and then ))'
-                             r'(?=(?:tell|explain|say|read|describe|ask|what|how|why|who|when|where|can you)\b)',
+                             r'(?=(?:tell|explain|say|read|describe|ask|what|how|why|who|when|where|can you|'
+                             r'(?:\w+ ){0,5}(?:something|some (?:stuff|things)) (?:else )?you can do)\b)',
                              text,re.I):
         steps=hand_sequence(text[:split.start()])
         if steps and steps!=(Hands(),):

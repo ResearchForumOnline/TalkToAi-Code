@@ -76,6 +76,8 @@ def pyinstaller(target, work, icon=None):
     command = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--windowed', '--name', NAME,
                '--distpath', target, '--workpath', work / 'build', '--specpath', work,
                '--collect-all', 'playwright', '--add-binary', f'{signal_library}{separator}native']
+    data.append(f'{ROOT / "native/zmath/desktop.hpp"}{separator}native/zmath')
+    data.append(f'{ROOT / "native/zmath/desktop.zm"}{separator}native/zmath')
     data.append(f'{ROOT / "native/zmath/arithmetic.zm"}{separator}native/zmath')
     data.append(f'{ROOT / "native/zmath/ZMath-Code"}{separator}native/zmath/ZMath-Code')
     command += ['--add-binary', f'{math_library}{separator}native']

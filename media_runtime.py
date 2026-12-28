@@ -9,6 +9,15 @@ import time
 
 _lock = threading.Lock()
 _process = None
+_process_log = None
+# Loading the CUDA libraries and native nodes can take several minutes on a
+# cold machine. Bound the wait, not the lifetime of a shared ComfyUI server.
+_STARTUP_LIMIT = 360
+_STATUS_INTERVAL = 15
+
+
+class ComfyStartupTimeout(TimeoutError):
+    """ComfyUI might still become ready. No generation has been submitted."""
 
 
 def config_path(state):
@@ -25,7 +34,33 @@ def _paths(values):
     return program, main, directory
 
 
+def _ready(request_json):
+    stats = request_json('/system_stats')
+    if not isinstance(stats.get('system'), dict) or not isinstance(stats.get('devices'), list):
+        raise ValueError('Port 8188 did not return ComfyUI system information. Check which app is using the port.')
+
+
+def _startup_hint(log_path):
+    """Only show known messages. The log may contain private paths or arbitrary node output."""
+    try:
+        with log_path.open('rb') as handle:
+            handle.seek(max(0, handle.seek(0, os.SEEK_END) - 8192))
+            tail = handle.read(8192).lower()
+    except OSError:
+        return ''
+    if any(term in tail for term in (b'address already in use', b'winerror 10048', b'errno 10048')):
+        return ' Another process is using port 8188.'
+    if b'modulenotfounderror' in tail or b'importerror' in tail:
+        return ' A dependency failed to load. Check the selected ComfyUI Python environment.'
+    if b'out of memory' in tail or b'outofmemoryerror' in tail:
+        return ' ComfyUI ran out of memory. Free up memory before retrying.'
+    return ''
+
+
 def ensure_running(state, cancel, emit, request_json):
+    global _process, _process_log
+    if cancel.is_set():
+        raise InterruptedError('Local media generation stopped.')
     path = config_path(state)
     if not path.is_file():
         return
@@ -34,11 +69,15 @@ def ensure_running(state, cancel, emit, request_json):
         return
     with _lock:
         try:
-            request_json('/system_stats')
+            _ready(request_json)
             return
         except ConnectionError:
             pass
-        global _process
+        except ComfyStartupTimeout:
+            # An existing server accepted the connection. Do not launch a
+            # competing copy or truncate its log just because it is busy.
+            if _process is None or _process.poll() is not None:
+                raise
         if _process is None or _process.poll() is not None:
             program, main, directory = _paths(values)
             args = [str(program), str(main), '--listen', '127.0.0.1', '--port', '8188',
@@ -53,17 +92,33 @@ def ensure_running(state, cancel, emit, request_json):
                 _process = subprocess.Popen(args, cwd=main.parent, stdin=subprocess.DEVNULL, stdout=log,
                                             stderr=subprocess.STDOUT, env=environment(directory),
                                             creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
-        process = _process
-    emit('status', 'Starting ComfyUI on this computer…')
-    deadline = time.monotonic() + 150
+            _process_log = log_path
+        process, log_path = _process, _process_log
+    emit('status', 'Starting local ComfyUI. The first start can take several minutes…')
+    started = time.monotonic()
+    next_status = _STATUS_INTERVAL
     while not cancel.wait(.5):
         try:
-            request_json('/system_stats')
+            _ready(request_json)
             return
-        except ConnectionError:
-            if process.poll() is not None or time.monotonic() >= deadline:
-                log = Path(values['directory']) / 'talktoai-comfy.log'
-                raise ConnectionError(f'ComfyUI did not start. Its startup log is at {log}.') from None
+        except (ConnectionError, ComfyStartupTimeout):
+            if cancel.is_set():
+                break
+            elapsed = int(time.monotonic() - started)
+            code = process.poll()
+            if code is not None:
+                raise ConnectionError(
+                    f'ComfyUI exited during startup (code {code}).{_startup_hint(log_path)} '
+                    f'Startup log: {log_path}'
+                ) from None
+            if elapsed >= _STARTUP_LIMIT:
+                raise ComfyStartupTimeout(
+                    f'ComfyUI is still running but did not respond within {elapsed} seconds. '
+                    f'No job was sent. Retry once it is ready. Startup log: {log_path}'
+                ) from None
+            if elapsed >= next_status:
+                emit('status', f'Waiting for local ComfyUI · {elapsed} seconds. Stop cancels this request.')
+                next_status = elapsed + _STATUS_INTERVAL
     raise InterruptedError('Local media generation stopped.')
 
 

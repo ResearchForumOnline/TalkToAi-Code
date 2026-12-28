@@ -100,7 +100,13 @@ def _request_json(endpoint, data=None):
         if endpoint == '/prompt' and exc.code in (400, 422):
             raise ValueError('ComfyUI rejected the workflow. Open it in ComfyUI and check its nodes and installed model names.') from None
         raise RuntimeError(f'ComfyUI returned HTTP {exc.code}. Check that its local API is available.') from None
-    except (OSError, URLError, http.client.HTTPException):
+    except (OSError, URLError, http.client.HTTPException) as exc:
+        if endpoint == '/system_stats' and isinstance(getattr(exc, 'reason', exc), TimeoutError):
+            from media_runtime import ComfyStartupTimeout
+            raise ComfyStartupTimeout(
+                'The local ComfyUI check timed out on port 8188. No job was sent. '
+                'Check whether the server is busy and retry.'
+            ) from None
         raise ConnectionError(f'Start ComfyUI on {_BASE} and retry. Setup: {SETUP_URL}') from None
     if len(payload) > _LIMIT_JSON:
         raise ValueError('ComfyUI returned too much job or node metadata.')
@@ -605,6 +611,35 @@ def _delete_pending(job_id):
 from media_provenance import workflow_provenance
 
 
+def _local_workflow(kind, prompt, state, cancel, emit, prefix, preset):
+    from media_runtime import ensure_running
+    _check_cancel(cancel)
+    ensure_running(state, cancel, emit, _request_json)
+    _check_cancel(cancel)
+    emit('status', 'Checking the local workflow and available models…')
+    path = Path(state) / 'media' / f'{kind}.workflow.json'
+    cache = {}
+    graph, save_id = _prepare_workflow(_load_workflow(kind, path, cache, cancel, prompt, preset), kind, prompt.strip(), prefix)
+    for node in sorted({row['class_type'] for row in graph.values()}):
+        _node_info(node, cache, cancel)
+    _check_cancel(cancel)
+    return graph, save_id
+
+
+def check_local_engine(preset, state, cancel, emit):
+    """Start or reuse the configured server. Only fetch local API metadata."""
+    from media_models import PRESETS
+    if preset not in PRESETS or PRESETS[preset].kind not in ('image', 'video'):
+        raise ValueError('Choose an image or video preset to test ComfyUI.')
+    started = time.monotonic()
+    kind = PRESETS[preset].kind
+    graph, _ = _local_workflow(kind, 'local engine check', state, cancel, emit, 'TalkToAi', preset)
+    models = [row['inputs'][name] for row in graph.values() for name in _WEIGHTS.get(row['class_type'], ())]
+    return (f'ComfyUI responded at {_BASE} · {time.monotonic() - started:.1f} s\n'
+            f'{PRESETS[preset].name} · {len(graph)} workflow nodes checked\n'
+            + '\n'.join(models) + '\nNo job was queued. This check does not render or change the active model.')
+
+
 def generate_media(kind, prompt, state, cancel, emit, output_dir=None):
     """Run an owner-configured native graph, then verify and save its actual media."""
     if kind not in _JOB_LIMIT:
@@ -615,18 +650,11 @@ def generate_media(kind, prompt, state, cancel, emit, output_dir=None):
     prompt = re.sub(r'\b(?:of|about) yourself\b', 'depicting Agent Zero, a fictional hooded digital assistant in dark clothing with violet rim lighting', prompt, flags=re.I)
     _check_cancel(cancel)
     state = Path(state)
-    path = state / 'media' / f'{kind}.workflow.json'
-    from media_runtime import ensure_running
-    ensure_running(state, cancel, emit, _request_json)
     directory = Path(output_dir if output_dir is not None else state / 'media' / 'generated').resolve()
-    cache = {}
     prefix = 'TalkToAi_' + uuid4().hex
     from media_models import preferences
     preset = preferences(state).get(kind)
-    graph, save_id = _prepare_workflow(_load_workflow(kind, path, cache, cancel, prompt, preset), kind, prompt.strip(), prefix)
-    for node in sorted({row['class_type'] for row in graph.values()}):
-        _node_info(node, cache, cancel)
-    _check_cancel(cancel)
+    graph, save_id = _local_workflow(kind, prompt, state, cancel, emit, prefix, preset)
     emit('status', 'Sending the workflow to local ComfyUI…')
     _check_cancel(cancel)
     requested = str(uuid4())

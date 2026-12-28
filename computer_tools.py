@@ -15,6 +15,70 @@ from pathlib import Path
 _MAX_CONTROLS = 250
 _MAX_SCANNED_CONTROLS = 1200
 _CALL_TIMEOUT = 20
+INPUT_ACTIONS = frozenset({'click', 'click_point', 'click_and_wait', 'fill', 'select',
+                           'set_checked', 'focus', 'activate', 'key', 'scroll'})
+_ITEM_ROLES = frozenset({'RadioButton', 'ListItem', 'TabItem', 'TreeItem'})
+
+
+def preview_size(width, height):
+    """Actual pixel grid supplied to the model, shared with the JPEG encoder."""
+    if width <= 0 or height <= 0:
+        raise ValueError('A screenshot must have positive dimensions.')
+    if width <= 1280 and height <= 720:
+        return width, height
+    if width * 720 >= height * 1280:
+        return 1280, max(1, round(height * 1280 / width))
+    return max(1, round(width * 720 / height)), 720
+
+
+def compact_observation(raw, limit):
+    """Fit whole, actionable control IDs and verification results in a small context."""
+    if len(raw) <= limit:
+        return raw
+    try:
+        report = json.loads(raw)
+    except (ValueError, TypeError):
+        return raw[:limit]
+    if isinstance(report, list):
+        report = {'windows': report}
+    if not isinstance(report, dict):
+        return raw[:limit]
+    view = report.get('window_after', report)
+    if not isinstance(view, dict):
+        return raw[:limit]
+    field = next((key for key in ('controls', 'windows', 'matches') if isinstance(view.get(key), list)), None)
+    if not field:
+        return raw[:limit]
+    rows = view.pop(field)
+    if (not all(isinstance(row, dict) and isinstance(row.get('type', ''), str) for row in rows)
+            or not isinstance(view.get('omitted', 0), int) or not isinstance(view.get('title', ''), str)):
+        return raw[:limit]
+    if field == 'controls':
+        # Prioritize active and interactive controls over layout containers.
+        roles = {'Button','Edit','CheckBox','ComboBox','RadioButton','TabItem','MenuItem','Hyperlink'}
+        rows.sort(key=lambda row: (not row.get('focused'), not row.get('enabled'),
+                                   row.get('type') not in roles, not row.get('name')))
+        view['instruction'] = 'Use listed IDs. Inspect with a name or type filter for more controls.'
+    else:
+        view['instruction'] = 'Use find_window with a title fragment for more windows.'
+    if 'title' in view:
+        view['title'] = view['title'][:120]
+    view['omitted'] = view.get('omitted', 0) + len(rows)
+    view[field] = []
+    def encode(value):
+        return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+    space = limit - len(encode(report))
+    if space < 0:
+        summary = {k:report[k] for k in ('input_delivered','observed','text_verified') if k in report}
+        summary['next'] = 'Result too long. Inspect with a specific filter before any more input.'
+        return encode(summary)
+    for row in rows:
+        width = len(encode(row)) + 1
+        if width <= space:
+            view[field].append(row)
+            view['omitted'] -= 1
+            space -= width
+    return encode(report)
 
 
 def _runtime_id(info):
@@ -40,7 +104,7 @@ class ComputerTools:
         self.project=Path(project);self.cancel=cancel;self.desktop=desktop
         self.window=None;self.controls={};self.observed=0;self.handles=set()
         self.scan_truncated=False
-        self.window_bounds=None;self.pixel_observed=0;self.pixel_bounds=None
+        self.window_bounds=None;self.pixel_observed=0;self.pixel_bounds=None;self.pixel_size=None
         self.window_handle=None;self.window_identity=None
         self.native=desktop is None
         self.window_processes={}
@@ -152,6 +216,42 @@ class ComputerTools:
             if candidate==control.element_info:return
             candidate=candidate.parent
         raise ValueError('The observed control is covered at its click point. Inspect again or choose a visible control.')
+
+    def _check_before_click(self, expected):
+        """A filtered or stale snapshot cannot establish that a result is new."""
+        self._validate_window()
+        items = self.window.iter_descendants() if self.native else self.window.descendants()
+        deadline = time.monotonic() + 3
+        for index, control in enumerate(islice(items, _MAX_SCANNED_CONTROLS + 1)):
+            if self.cancel.is_set():
+                raise InterruptedError('Computer control stopped.')
+            if index >= _MAX_SCANNED_CONTROLS or time.monotonic() >= deadline:
+                raise ValueError('Could not inspect the whole window before clicking. No click sent.')
+            try:
+                if control.element_info.element.CurrentIsPassword or not control.is_visible():
+                    continue
+                present = control.window_text().casefold() == expected.casefold()
+            except Exception as exc:
+                raise ValueError('Controls changed during the result check. No click sent. Inspect again.') from exc
+            if present:
+                raise ValueError('The expected result was already visible. No click sent. Choose a distinct result.')
+
+    def _verify_choice(self, observed, action, value):
+        """Read the selected state on the same control without returning its contents."""
+        control = self._validate_control(observed)
+        if action == 'focus':
+            state = control.element_info.element.CurrentHasKeyboardFocus
+        elif observed.role in _ITEM_ROLES:
+            state = control.is_selected()
+        elif observed.role == 'ComboBox':
+            current = control.selected_text()
+            return current == value if isinstance(current, str) else None
+        else:
+            selected = control.get_selection()
+            if not isinstance(selected, list):
+                return None
+            return any(item.name == value for item in selected)
+        return bool(state) if state in (0, 1) else None
 
     def _click_control(self, observed):
         self._activate()
@@ -268,7 +368,7 @@ class ComputerTools:
                     entry = {'id': key, 'name': name, 'type': observed.role,
                              'enabled': bool(control.is_enabled()), 'bounds': list(bounds)}
                     try:
-                        if info.element.CurrentHasKeyboardFocus is True:
+                        if info.element.CurrentHasKeyboardFocus == 1:
                             entry['focused'] = True
                     except Exception:
                         pass
@@ -315,7 +415,7 @@ class ComputerTools:
             if not 0 <= seconds <= 10:raise ValueError('Computer wait must be between 0 and 10 seconds.')
             if self.cancel.wait(seconds):raise InterruptedError('Computer control stopped.')
             return f'Waited {seconds:g} seconds. Inspect the window again.'
-        if not self.window or time.monotonic()-self.observed>90:
+        if not self.window or not self.observed or time.monotonic()-self.observed>90:
             raise ValueError('Inspect the target window first; observations expire after 90 seconds or one input.')
         rect=self._validate_window()
         if action=='verify_text':
@@ -337,6 +437,8 @@ class ComputerTools:
             # The current contents may be private. Return only the comparison.
             return json.dumps({'observed':actual.replace('\r\n','\n')==value.replace('\r\n','\n')})
         if action=='screenshot':
+            # A failed recapture must never leave an older image actionable.
+            self.pixel_observed=0;self.pixel_bounds=None;self.pixel_size=None
             if self.native:self._activate()
             rect=self._validate_window()
             bounds=(rect.left,rect.top,rect.right,rect.bottom)
@@ -347,11 +449,16 @@ class ComputerTools:
             image=self.window.capture_as_image()
             if image is None:
                 raise RuntimeError('The window image is unavailable. Restore the target window and inspect again.')
+            self._validate_window()
+            if image.size != (rect.width(),rect.height()):
+                raise ValueError('Screenshot dimensions changed during capture. Inspect the window and capture again.')
+            size=preview_size(*image.size)
             image.save(path)
-            self.pixel_observed=time.monotonic();self.pixel_bounds=bounds
+            self.pixel_observed=time.monotonic();self.pixel_bounds=bounds;self.pixel_size=size
             return json.dumps({'artifact':str(path),'type':'image','window_bounds':list(bounds),
                                'coordinate_system':'window-relative x,y','title':self.window.window_text()[:200],
-                               'note':'Use point coordinates only from this screenshot. It expires after 30 seconds or a window move. Inspect after input; screenshot alone does not prove a task result.'})
+                               'preview_size':size,'original_size':image.size,
+                               'note':'Use zero-based x,y in the attached preview. PC Pilot scales to the original automatically. Coordinates expire in 30 seconds or on a window move.'})
         if action not in ('click','fill','select','set_checked','focus','activate','key','scroll','click_point'):raise ValueError('Unknown computer action.')
         targets_control=action in ('click','fill','select','set_checked','focus') or (action=='scroll' and target)
         observed=self._control_for_target(target) if targets_control else None
@@ -370,7 +477,13 @@ class ComputerTools:
             else:
                 self._click_control(observed)
         elif action=='fill':control.set_edit_text(value)
-        elif action=='select':control.select(value)
+        elif action=='select':
+            if observed.role in _ITEM_ROLES:
+                if value and value!=observed.name:
+                    raise ValueError('For an item or radio button, select its exact id and omit the value.')
+                control.select()
+            else:
+                control.select(value)
         elif action=='set_checked':return self._set_checked(observed, value)
         elif action=='focus':control.set_focus()
         elif action=='activate':self._activate()
@@ -418,7 +531,14 @@ class ComputerTools:
                 x,y=(int(part.strip()) for part in parts)
             except (TypeError,ValueError):
                 raise ValueError('Point coordinates must be window-relative integer x,y from the latest screenshot.') from None
-            if not (0<=x<rect.width() and 0<=y<rect.height()):raise ValueError('Point must be inside the screenshot window.')
+            width,height=self.pixel_size
+            if not (0<=x<width and 0<=y<height):
+                raise ValueError(f'Point must be inside the attached {width} by {height} preview.')
+            from zchip_math import map_pixel
+            x,y=map_pixel(x,width,rect.width()),map_pixel(y,height,rect.height())
+            if not (0<=x<rect.width() and 0<=y<rect.height()):
+                raise ValueError('Point mapping failed. Inspect and capture the window again.')
+            self._validate_window()
             if self.native:self._assert_point_visible(rect.left+x,rect.top+y)
             if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
             if self.native:self.window.click_input(coords=(rect.left+x,rect.top+y),absolute=True)
@@ -433,6 +553,7 @@ def _observed_action(engine, action, target, value):
             raise ValueError('Provide the expected visible control text before clicking.')
         if any(c.name.casefold()==expected.casefold() for c in engine.controls.values()):
             raise ValueError('The expected result was already visible. No click sent. Choose a distinct result.')
+        engine._check_before_click(expected)
         handle=str(engine.window_handle)
         engine.execute('click',target,'')
         report={'input_delivered':True,'observed':False,'expected':expected,'handle':handle}
@@ -440,36 +561,44 @@ def _observed_action(engine, action, target, value):
             report.update(json.loads(engine.execute('wait_for',handle,expected)))
         except InterruptedError:
             raise
-        except (ValueError,RuntimeError,OSError) as exc:
+        except Exception as exc:
             report['observation_error']=str(exc)[:240]
         if not report['observed']:
             report['next']='Click already sent. Inspect the window or list windows for a new dialog. Do not repeat the click.'
         return json.dumps(report)
     # Match the same UI Automation element across snapshots, never a similar name.
-    identity = engine._control_for_target(target).runtime_id if action == 'fill' else None
+    verdict = {'fill':'text_verified', 'select':'selection_verified', 'focus':'focus_verified'}.get(action)
+    identity = engine._control_for_target(target).runtime_id if verdict else None
     result = engine.execute(action, target, value)
-    if action not in ('click', 'click_point', 'fill', 'select', 'set_checked', 'focus', 'activate', 'key', 'scroll'):
+    if action not in INPUT_ACTIONS:
         return result
     report = {'input_delivered': True}
-    if action == 'fill':
-        report['text_verified'] = None
+    if verdict:
+        report[verdict] = None
     if action == 'set_checked':
         report.update(json.loads(result))
+        report['input_delivered'] = report['changed']
     try:
         report['window_after'] = json.loads(engine.execute('inspect'))
-        if action == 'fill' and identity:
+        if verdict and identity:
             ids = [key for key,item in engine.controls.items() if item.runtime_id == identity]
             if len(ids) == 1:
-                try:
+                if action == 'fill':
                     check = json.loads(engine.execute('verify_text', ids[0], value))
                     report['text_verified'] = check['observed']
-                except (ValueError, RuntimeError, OSError):
-                    pass
-    except (ValueError, RuntimeError, OSError) as exc:
+                else:
+                    state = engine._verify_choice(engine.controls[ids[0]], action, value)
+                    report[verdict] = state
+                    if state is not None:
+                        report['observed'] = state
+    except InterruptedError:
+        raise
+    except Exception as exc:
+        # COM providers can disappear after a successful input. Preserve the receipt.
         report['observation_error'] = str(exc)[:240]
-        report['next'] = 'List windows and inspect the active window. Input was already delivered.'
-    if action == 'fill' and report['text_verified'] is not True:
-        report['next'] = 'Inspect the field before any further action. Do not blindly repeat input.'
+        report['next'] = 'List windows and inspect the active window. Do not blindly repeat input.'
+    if verdict and report[verdict] is not True:
+        report['next'] = 'Inspect the control before any further action. Do not blindly repeat input.'
     return json.dumps(report)
 
 

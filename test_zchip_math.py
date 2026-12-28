@@ -57,6 +57,21 @@ class BindingTests(unittest.TestCase):
             with patch.object(sys, 'platform', 'unsupported'):
                 self.assertIsNone(math._library_path())
 
+    def test_portable_fallback_and_unsafe_sizes(self):
+        with patch.object(math, '_desktop_backend', return_value=None):
+            self.assertEqual(math.map_pixel(639, 1280, 3840), 1918)
+            self.assertFalse(math.call_overlap(7, 7))
+            self.assertTrue(math.call_overlap(14, 20))
+            self.assertFalse(math.call_overlap(13, 20))
+            self.assertIn('unavailable', math.v14_command('/v14 encode 3'))
+        for values in ((True, 2, 3), (1, 1, 1), (-1, 2, 3), (1, 2, 0), (0, 2**31, 2)):
+            with self.assertRaises(ValueError):
+                math.map_pixel(*values)
+        self.assertFalse(math.call_overlap(8, 7))
+        self.assertIsNone(math.v14_command('Explain /v14'))
+        self.assertIsNone(math.v14_command('/v140'))
+        self.assertIn('Use **/v14', math.v14_command('/v14 encode -2 and print a file'))
+
     def test_loader_errors_and_bad_abi_decline_once(self):
         for obj in (OSError('load failed'), object(), Mock()):
             with patch.object(math, '_library_path', return_value=_HERE / 'native' / 'unused'), \
@@ -79,7 +94,7 @@ class NativeTests(unittest.TestCase):
             # the DLL before the temporary directory is removed.
             tools = ['clang++', 'g++', 'c++']
             if sys.platform == 'win32':
-                tools += ['cl', 'cmake']
+                tools += ['cl', 'cmake', 'zig']
             if not os.environ.get('CXX') and not any(map(shutil.which, tools)):
                 self.skipTest('Provide CXX or pass --bundle-root with the compiled library.')
             with tempfile.TemporaryDirectory() as temp:
@@ -95,10 +110,41 @@ class NativeTests(unittest.TestCase):
             math._backend.cache_clear()
             self.addCleanup(math._backend.cache_clear)
             self.assertIsNotNone(math._backend(), 'The requested native calculator failed to load.')
+            self.check_desktop()
             self.check_grammar()
             self.check_abi_limits()
             self.check_integer_oracle()
             self.check_parallel_calls()
+
+    def check_desktop(self):
+        lib = math._desktop_backend()
+        self.assertIsNotNone(lib, "Missing or incompatible desktop ZMath core")
+        for image, window in ((1, 1), (1280, 3840), (720, 1249), (873, 420), (17, 2**31-1)):
+            for i in range(image):
+                self.assertEqual(math.map_pixel(i, image, window), ((2*i + 1) * window) // (2*image))
+        self.assertEqual(lib.talktoai_map_pixel_v1(0, 0, 1), -1)
+        self.assertEqual(lib.talktoai_map_pixel_v1(2**31-2, 2**31-1, 2**31-1), 2**31-2)
+        for longer in range(151):
+            for shared in range(longer+1):
+                self.assertEqual(math.call_overlap(shared, longer), shared >= 8 and shared*10 >= longer*7)
+        # Primary table from Quantum Seal V. Compare with an independent
+        # fixture for every possible 14-bit input, including invalid aliases.
+        primary = (3629,7257,6325,4461,733,1465,2929,5857,6458,2894,4002,1658,5578,4782,7270,502,
+                   15882,9114,11602,10806,14726,12382,13490,9926,10525,13453,14917,15649,11921,10057,9125,12753)
+        reverse = {w:i for i,w in enumerate(primary)}
+        for word in range(-1, 16385):
+            val = reverse.get(word, -1)
+            self.assertEqual(lib.talktoai_v14_read_v1(word), val)
+            converted = primary[val ^ 16] if val >= 0 else -1
+            self.assertEqual(lib.talktoai_v14_exchange_v1(word), converted)
+        for value in range(-16, 16):
+            encoded = math.v14_command(f'/v14 encode {value}')
+            self.assertIn(f'0b{primary[value & 31]:014b}', encoded)
+            self.assertIn(f'0b{primary[value + 16]:014b}', encoded)
+        self.assertIn('zchip-offset16 reads -16', math.v14_command('/v14 inspect 3629'))
+        self.assertIn('zmath-twos5 reads 5', math.v14_command('/v14 inspect 0b00010110111001'))
+        self.assertIn('No conversion', math.v14_command('/v14 inspect 0'))
+        self.assertIn('Use **/v14', math.v14_command('/v14 encode -17'))
 
     def check_grammar(self):
         accepted = {

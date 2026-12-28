@@ -109,6 +109,9 @@ def _conversation_payload(model, history, performance, *, url=None, focus=None, 
     profile = effort_from(performance)
     output_tokens = min(profile.chat_tokens, capacity // 2)
     system_prompt += f"\nTalkToAi routed this request to model ID {model}. Use this runtime identity when asked."
+    if performance.get('fit3_local') and model == 'spectramind-q':
+        from model_identity import FIT3_CONTEXT
+        system_prompt += '\n' + FIT3_CONTEXT
     guidance = focus_guidance(focus)
     if guidance:
         system_prompt += '\n' + guidance

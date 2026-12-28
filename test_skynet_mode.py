@@ -29,6 +29,9 @@ class SkynetModeTests(unittest.TestCase):
             self.assertIn('source mode changes: app.py', output)
             self.assertEqual(os.stat(source).st_mode & 0o777, 0o644)
 
+    # A restored Windows environment can drop empty config values. The
+    # disposable repository needs no external Git config or template hooks.
+    @patch.dict(os.environ, GIT_CONFIG_COUNT='0', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
     def test_git_candidate_copies_safe_untracked_source_used_by_project(self):
         with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as destination:
             root=Path(folder)
@@ -133,6 +136,9 @@ class SkynetModeTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'specific app or game folder'):
                     skynet_mode._source_paths(root)
 
+    # A restored Windows environment can drop empty config values. The
+    # disposable repository needs no external Git config or template hooks.
+    @patch.dict(os.environ, GIT_CONFIG_COUNT='0', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
     def test_git_candidate_includes_eligible_untracked_source(self):
         with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as candidate:
             root = Path(folder)

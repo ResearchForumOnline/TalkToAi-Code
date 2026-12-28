@@ -518,7 +518,10 @@ def run_offline(project, request='', *, command=None, query='', cancel=None, lim
             raise ValueError()
     except (OSError, ValueError, TypeError):
         return _result(command, 'needs_project', 'Open an existing project folder to use this offline skill.')
-    scan = _Scan(root, cancel, limits or ScanLimits(max_seconds=10.0 if command == 'quick_check' else 4.0))
+    # Git starts two processes. Cold Windows launches can exceed the ordinary
+    # inventory budget even in a two-file repository. Explicit limits still win.
+    budget = 10.0 if command in ('quick_check', 'git_changes') else 4.0
+    scan = _Scan(root, cancel, limits or ScanLimits(max_seconds=budget))
     try:
         if scan.stopped():
             return scan.finish(_result(command, 'partial', 'The scan time limit was reached.'))

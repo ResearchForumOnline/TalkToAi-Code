@@ -11,6 +11,49 @@ import agent_core as core
 
 
 class ComputerRouteTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'nt', 'Windows-only PC Pilot schema')
+    def test_click_requires_the_current_preview_and_cannot_chain_blind_inputs(self):
+        delivered,errors=[],[]
+        def execute(tools,name,args):
+            self.assertEqual(name,'computer')
+            delivered.append(args['action'])
+            if args['action']=='screenshot':
+                return json.dumps({'type':'image','artifact':str(tools.root/'mock.png')})
+            return json.dumps({'input_delivered':True})
+        turns=iter((['screenshot','click_point'],['click_point','click'],['click_point'],[]))
+        def stream(url,payload,cancel):
+            actions=next(turns)
+            message={'content':'Finished.'}
+            if actions:
+                message={'content':'','tool_calls':[
+                    {'id':'step-'+str(i)+'-'+str(len(payload['messages'])),
+                     'function':{'name':'computer','arguments':{'action':a,'value':'10,15'}}}
+                    for i,a in enumerate(actions)]}
+            yield {'message':message,'done':True,'eval_count':1,'eval_duration':1000000000}
+        with tempfile.TemporaryDirectory() as project, patch.object(core,'stream_chat',side_effect=stream), \
+                patch.object(core.ProjectTools,'execute',execute), patch.object(core,'image_for_model',return_value='image'), \
+                patch.object(core,'model_supports_vision',return_value=True),patch.object(core,'DESKTOP_ACCESS',True), \
+                patch.object(core,'PC_PILOT',True),patch.object(core,'AUTO_CONTEXT',False),patch.object(core,'ACTIVE_PROVIDER',None):
+            core.run_agent('fixture','fixture',[{'role':'user','content':'Inspect a window using PC Pilot.'}],
+                           project,True,threading.Event(),lambda kind,value: errors.append(value) if kind=='result' else None,
+                           rounds=5,performance={'num_ctx':32768})
+        self.assertEqual(delivered,['screenshot','click_point'])
+        self.assertEqual(sum('No unambiguous preview' in e for e in errors),2)
+        self.assertEqual(sum('Skipped a second desktop input' in e for e in errors),1)
+
+    def test_model_receives_intact_controls_in_a_short_context(self):
+        controls=[{'id':str(i),'type':'Pane','enabled':True,'name':'Item '+str(i)} for i in range(100)]
+        controls[-1]['focused']=True
+        raw=json.dumps({'controls':controls,'title':'Fixture'})
+        messages=[{'role':'system','content':'Fixture'},{'role':'user','content':'Inspect a window.'},
+                  {'role':'assistant','tool_calls':[{'id':'c','function':{'name':'computer','arguments':{'action':'inspect'}}}]},
+                  {'role':'tool','tool_name':'computer','tool_call_id':'c','content':raw}]
+        result=core.context_window(messages,9000)
+        view=json.loads(result[-1]['content'])
+        self.assertEqual(view['controls'][0]['id'],'99')
+        self.assertGreater(view['omitted'],0)
+        self.assertEqual(messages[-1]['content'],raw)
+
     def test_agent_pauses_on_three_identical_browser_captures_with_observed_facts(self):
         events, captures = [], []
         original = core.ProjectTools.execute

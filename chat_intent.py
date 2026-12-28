@@ -143,6 +143,23 @@ _CREATE = re.compile(r"^(?:build|make|create|generate|design|write|code)\s+", re
 _SCENE = re.compile(r"\b3d[ -]+(?:[a-z]+[ -]+){0,3}(?:artwork|design|model|scene|sculpture)\b|"
                     r"\bblender[ -]+(?:artwork|design|model|scene|sculpture)\b|"
                     r"\b(?:in|using|with) blender\b|\b[\w.-]+\.blend\b", re.I)
+_BLENDER_TARGET = re.compile(
+    r"^use blender to\b|\b(?:in|using|with|via) (?:the )?blender\b|\bblender[ -]+(?:3d|design|scene|model|sculpture|portrait|artwork)\b|"
+    r"\b3d[ -]+(?:self[ -]?portrait|(?:agent zero )?(?:portrait|avatar))\b|"
+    r"\b(?:in|as) (?:an? )?3d\b|\b3d[ -]+(?:[a-z]+[ -]+){0,3}(?:model|design|scene|sculpture|bust)\b|"
+    r"\.blend\b", re.I)
+_VISUAL_ACTION = re.compile(r'^(?:use blender to )?(?:draw|paint|illustrate|render|make|create|generate|design|build|model|sculpt)\s+', re.I)
+_BLENDER_SWITCH = re.compile(
+    r"(?:use blender|(?:do|make|build|draw|try|create)(?: (?:it|that|this))? (?:in|with|using) blender)"
+    r"(?: instead)?(?:[, ]+please)?[.!? ]*", re.I)
+
+
+def _scene_target(body):
+    """An explicit design tool or editable format wins over a picture verb."""
+    return bool(_BLENDER_TARGET.search(body) and not re.search(
+        r"\b(?:without|except|avoid|not(?: in)?|(?:don['’]t|do not) use) (?:using )?blender\b", body, re.I))
+
+
 _PROJECT_ARTIFACT = re.compile(
     r"\b(?:html|javascript|web ?page|website|web app|browser game|playable game|"
     r"video game|interactive (?:art|demo|game|animation|visuali[sz]ation)|(?:python|shell) script|"
@@ -222,6 +239,8 @@ def request_body(text):
 def requests_project_creation(text):
     """Recognize requests for an actual local deliverable, including an open-ended creative task."""
     body = request_body(text)
+    if _VISUAL_ACTION.match(body) and _scene_target(body):
+        return not (_EXPLAIN_CREATION.search(body) or _TEXT_FORMAT.search(body) or requests_remote_work(body))
     if (not _CREATE.match(body) or _EXPLAIN_CREATION.search(body)
             or (_MEDIA.match(body) and not _VIDEO_GAME.match(body)) or requests_remote_work(body)
             or re.match(r"^(?:create|build|make)\s+(?:me\s+)?(?:an?\s+)?(?:account|agent|specialist)\b", body, re.I)):
@@ -233,9 +252,9 @@ def requests_project_creation(text):
 def requests_new_blender_scene(text):
     """Use the scene builder for direct local authoring with Blender or no named format."""
     body = request_body(text)
-    return bool(requests_project_creation(body) and _SCENE.search(body)
+    return bool(requests_project_creation(body) and (_SCENE.search(body) or _scene_target(body))
                 and not re.search(r"\b(?:using|with) (?:three\.js|unity|godot|maya|unreal)\b|"
-                                  r"\b(?:export|import|from|upload|script|game|website|animation|render)\b|"
+                                  r"\b(?:export|import|from|upload|script|game|website|animation|video)\b|(?<!^)\brender\b|"
                                   r"\b(?:obj|stl|glb|gltf|fbx|usdz|usd|three\.js)\b|"
                                   r"\.[a-z0-9]{1,8}\b", body, re.I))
 
@@ -247,6 +266,21 @@ def requests_tool_continuation(text):
 
 def scene_creation_brief(text, history=()):
     """Resolve a follow-up from user turns or a saved delivery for a file lookup."""
+    if _BLENDER_SWITCH.fullmatch(request_body(text)):
+        # Only a direct reply to an actual image job may reuse its subject.
+        # Never copy assistant text, an earlier topic, or a path into a brief.
+        prior = next((m for m in reversed(history) if m.get('role') == 'user'), {})
+        request = prior.get('media_request')
+        if isinstance(request, dict) and request.get('kind') == 'image':
+            prompt = request.get('prompt')
+            if (isinstance(prompt, str) and 1 <= len(prompt) <= 240
+                    and re.fullmatch(r"[\w .,!?'-]+", prompt) and not _EXPLAIN_CREATION.search(prompt)):
+                candidate = 'Make a Blender design of ' + re.sub(
+                    r'^(?:(?:draw|make|generate|create|paint|render) )?(?:an? )?(?:picture|image|photo|portrait) of ',
+                    '', prompt, flags=re.I).strip(' .?!')
+                if requests_new_blender_scene(candidate):
+                    return candidate
+        return ''
     if requests_new_blender_scene(text):
         return text
     location = scene_location_question(text)
@@ -361,7 +395,7 @@ def media_request(text, *, previous=None):
         body = re.sub(r'^try (?:to )?(?:make|do|generate)\b', 'make', request_body(body[direct.start():]), flags=re.I)
     body = re.split(r'\b(?:the last (?:\d+ )?(?:videos?|clips?|images?)|the previous (?:video|clip|image))\s+you\b',
                     body, maxsplit=1, flags=re.I)[0].strip()
-    if _TEXT_FORMAT.search(body) or _VIDEO_GAME.match(body):
+    if _TEXT_FORMAT.search(body) or _VIDEO_GAME.match(body) or _scene_target(body):
         return None
     if '\n' in body:
         body = ' '.join(body.split())
@@ -402,7 +436,10 @@ def recent_media_request(history):
         saved = item.get('media_request')
         if isinstance(saved, dict) and saved.get('kind') in ('image', 'video') and isinstance(saved.get('prompt'), str):
             return saved['kind'], saved['prompt']
-        if request := media_request(item.get('typed_content') or item.get('content') or ''):
+        text = item.get('typed_content') or item.get('content') or ''
+        if _BLENDER_SWITCH.fullmatch(request_body(text)) or requests_new_blender_scene(text):
+            return None
+        if request := media_request(text):
             return request
     return None
 
@@ -411,6 +448,8 @@ def chat_requests_tools(text, *, attached=False, followup=False, focus=None):
     """Choose tools for clear actions while preserving advice and attachment chat."""
     body = request_body(text)
     if _ADVICE.match(body):
+        return False
+    if _VISUAL_ACTION.match(body) and _scene_target(body) and _EXPLAIN_CREATION.search(body):
         return False
     if _PUBLIC_SEARCH.fullmatch(body) and not public_search_allowed(body) and not _COMPOUND_SEARCH.search(body):
         return False

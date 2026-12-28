@@ -11,6 +11,8 @@ import tempfile
 
 _SOURCE = Path(__file__).resolve().parents[1] / 'native' / 'zmath'
 _PINNED = {
+    'desktop.zm': '48bb5382c199dbda1951b426928ad94e7e03c91495037929816f23315ccecfff',
+    'desktop.hpp': 'bed96b5555b97b10b01f4717636031e1d7ffa21cc896161af27ec0d2e960998f',
     'arithmetic.zm': '899407e4d79dfc7db46019b2fe15fff2623252872511752efdde09348a61010a',
     'zmath_calculate.hpp': 'a4df58748520c56598b1865011973c986318542c1c1093e57825badb8c83f497',
 }
@@ -33,7 +35,8 @@ def build(destination, cxx=None):
     else:
         compiler = (shutil.which('cl') if sys.platform == 'win32' else None)
         compiler = compiler or shutil.which('clang++') or shutil.which('g++') or shutil.which('c++')
-    if not compiler and not cmake:
+    zig = shutil.which('zig') if not compiler and not cmake and not cxx and not os.environ.get('CXX') else None
+    if not compiler and not cmake and not zig:
         raise SystemExit('Choose a C++17 compiler with --cxx.')
     # Keep the driver name (clang++ and clang can be links to the same file).
     if compiler:
@@ -55,6 +58,11 @@ def build(destination, cxx=None):
                            check=True, cwd=temp, env=env)
             subprocess.run([cmake, '--install', work, '--config', 'Release', '--prefix', temp],
                            check=True, cwd=temp, env=env)
+        elif zig:
+            flags = ['-dynamiclib'] if mac else ['-shared']
+            flags += ['-static', '-s'] if windows else ['-fPIC']
+            subprocess.run([zig, 'c++', '-std=c++17', '-O2', *flags, source, '-o', str(binary)],
+                           check=True, cwd=temp, env=env)
         elif windows and Path(compiler).stem.lower() in ('cl', 'clang-cl'):
             args = ['/nologo', '/std:c++17', '/O2', '/EHsc', '/utf-8', '/LD', '/MT',
                     source, '/Fe:' + str(binary)]
@@ -71,7 +79,7 @@ def build(destination, cxx=None):
             else:
                 args += ['-fPIC']
             args += [source, '-o', str(binary)]
-        if not cmake:
+        if not cmake and not zig:
             subprocess.run([compiler, *args], check=True, cwd=temp, env=env)
         if not binary.is_file() or not binary.stat().st_size:
             raise SystemExit('Compiler produced no ZMath library.')

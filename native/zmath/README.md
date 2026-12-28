@@ -64,3 +64,17 @@ bounded routines. The generated header's SHA-256 must be
 `a4df58748520c56598b1865011973c986318542c1c1093e57825badb8c83f497`.
 See [the portable component notice](ZMath-Code/PORTABLE-NOTICE.txt) for the
 adaptations and [the upstream notice](ZMath-Code/NOTICE) for attribution.
+
+## Desktop operations in 9.8.0
+
+[desktop.zm](desktop.zm) compiles into the same native library. The host maps a zero-based preview pixel to its centre in the original window. Out-of-bounds positions are rejected. Agent Zero checks for at least eight shared ending words covering 70% of the longer answer, with separate host checks for changes to meaning. A missing desktop library uses equivalent integer checks for these two operations.
+
+The V14 inspector requires the compiled core. Use **/v14 encode 5** to compare 1465 under zmath-twos5 and 12382 under zchip-offset16. Use **/v14 inspect 0b00010110111001** for a raw word. A valid primary word carries a five-bit payload. Converted values preserve the signed integer by changing bit 4 of the payload and looking up the new primary word. Invalid words are rejected. The inspector never modifies a file or the GGUF.
+
+To reproduce desktop.hpp, run the following with the pinned Windows ZMath Code compiler.
+
+~~~powershell
+python -I -S -B native/zmath/export_desktop.py PATH/TO/zmath.exe
+~~~
+
+The exporter verifies the compiler, source and complete C17 output before extracting the bounded operations, tables and integer helpers. Build scripts verify the source and generated header. The bundle test checks all 16,384 words, integer boundaries and overlap parity. See [the interchange specification](https://github.com/ResearchForumOnline/ZMath-Code/blob/a11e48e0aa439a36a1add94d9ed8a9bbdff03c61/docs/ZCHIP-SIGNED.md).

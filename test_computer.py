@@ -6,7 +6,7 @@ import threading
 from types import ModuleType
 import unittest
 from unittest.mock import MagicMock, patch
-from computer_tools import ComputerTools, _observed_action
+from computer_tools import ComputerTools, _observed_action, compact_observation
 
 
 class ComputerTests(unittest.TestCase):
@@ -31,6 +31,7 @@ class ComputerTests(unittest.TestCase):
         rect.left=0;rect.top=0;rect.right=100;rect.bottom=40
         rect.width.return_value=100;rect.height.return_value=40
         self.window.rectangle.return_value=rect
+        self.window.capture_as_image.return_value.size=(100,40)
         self.window.handle=123;self.desktop.windows.return_value=[self.window]
         self.temp_project=tempfile.TemporaryDirectory()
         self.cancel=threading.Event();self.engine=ComputerTools(self.temp_project.name,self.cancel,self.desktop)
@@ -122,6 +123,15 @@ class ComputerTests(unittest.TestCase):
         with self.assertRaises(InterruptedError):self.engine.execute('click',self.control_id)
         self.control.click_input.assert_not_called()
 
+    def test_already_checked_reports_no_delivery(self):
+        self.control.element_info.control_type='CheckBox'
+        self.control.get_toggle_state.return_value=1
+        self.inspect()
+        report=json.loads(_observed_action(self.engine,'set_checked',self.control_id,'on'))
+        self.assertFalse(report['input_delivered'])
+        self.assertTrue(report['observed'])
+        self.control.toggle.assert_not_called()
+
     def test_password_controls_not_exposed(self):
         self.control.element_info.element.CurrentIsPassword=True
         self.assertEqual(json.loads(self.inspect())['controls'],[])
@@ -136,6 +146,50 @@ class ComputerTests(unittest.TestCase):
         self.control.select.assert_called_once_with('Windowed')
         self.assertIn('Waited',self.engine.execute('wait','','0'))
 
+    def test_win32_integer_focus_state_is_observed_and_rechecked_after_focus(self):
+        self.control.element_info.runtime_id=[2,4]
+        self.control.element_info.element.CurrentHasKeyboardFocus=1
+        self.assertTrue(json.loads(self.inspect())['controls'][0]['focused'])
+        report=json.loads(_observed_action(self.engine,'focus',self.control_id,''))
+        self.assertTrue(report['focus_verified'])
+        self.control.element_info.element.CurrentHasKeyboardFocus=0
+        report=json.loads(_observed_action(self.engine,'focus','Player name',''))
+        self.assertFalse(report['focus_verified'])
+
+    def test_radio_selection_uses_the_item_pattern_only_once(self):
+        self.control.element_info.control_type='RadioButton'
+        self.control.element_info.runtime_id=[1,2]
+        self.control.is_selected.return_value=1
+        self.inspect()
+        result=json.loads(_observed_action(self.engine,'select',self.control_id,''))
+        self.assertTrue(result['selection_verified'])
+        self.control.select.assert_called_once_with()
+        with self.assertRaisesRegex(ValueError,'omit the value'):
+            _observed_action(self.engine,'select','Player name','Another item')
+        self.control.select.assert_called_once_with()
+
+    def test_selection_verdict_is_private_and_tracks_the_same_control(self):
+        self.control.element_info.control_type='ComboBox'
+        self.control.element_info.runtime_id=[5,7]
+        self.control.selected_text.return_value='Private option'
+        self.inspect()
+        result=json.loads(_observed_action(self.engine,'select',self.control_id,'Private option'))
+        self.assertTrue(result['selection_verified'])
+        self.assertNotIn('Private option',str(result))
+        result=json.loads(_observed_action(self.engine,'select','Player name','Other option'))
+        self.assertFalse(result['selection_verified'])
+        self.control.select.side_effect=lambda _:setattr(self.control.element_info,'runtime_id',[6,7])
+        result=json.loads(_observed_action(self.engine,'select','Player name','Private option'))
+        self.assertIsNone(result['selection_verified'])
+
+    def test_post_action_provider_failure_keeps_the_delivery_receipt(self):
+        self.inspect()
+        self.window.descendants.side_effect=LookupError('Provider disappeared')
+        result=json.loads(_observed_action(self.engine,'click',self.control_id,''))
+        self.assertTrue(result['input_delivered'])
+        self.assertIn('Do not',result['next'])
+        self.control.invoke.assert_called_once_with()
+
     def test_wait_for_reports_the_visible_control_without_another_input(self):
         self.inspect()
         self.control.window_text.side_effect = ['Preparing', 'Ready']
@@ -148,6 +202,33 @@ class ComputerTests(unittest.TestCase):
         self.inspect();self.engine.execute('click',self.control_id)
         self.control.invoke.assert_called_once_with()
         self.control.click_input.assert_not_called()
+
+    def test_filtered_inspect_cannot_turn_existing_text_into_a_new_result(self):
+        status=MagicMock()
+        status.window_text.return_value='Saved'
+        status.element_info.control_type='Text'
+        status.element_info.element.CurrentIsPassword=False
+        self.window.descendants.return_value=[self.control,status]
+        snapshot=json.loads(self.engine.execute('inspect','123','Edit'))
+        self.assertEqual(len(snapshot['controls']),1)
+        with self.assertRaisesRegex(ValueError,'already visible'):
+            _observed_action(self.engine,'click_and_wait',snapshot['controls'][0]['id'],'Saved')
+        self.control.invoke.assert_not_called()
+
+    def test_click_and_wait_requires_a_complete_baseline(self):
+        self.inspect()
+        with patch('computer_tools._MAX_SCANNED_CONTROLS',0):
+            with self.assertRaisesRegex(ValueError,'No click sent'):
+                _observed_action(self.engine,'click_and_wait',self.control_id,'Saved')
+        self.control.invoke.assert_not_called()
+
+    def test_click_and_wait_delivers_once_and_observes_actual_change(self):
+        self.inspect()
+        self.control.invoke.side_effect=lambda:setattr(self.control.window_text,'return_value','Saved')
+        result=json.loads(_observed_action(self.engine,'click_and_wait',self.control_id,'Saved'))
+        self.assertTrue(result['observed'])
+        self.assertTrue(result['input_delivered'])
+        self.control.invoke.assert_called_once_with()
 
     def test_click_only_falls_back_for_missing_invoke_pattern(self):
         from pywinauto.uia_defines import NoPatternInterfaceError
@@ -272,6 +353,77 @@ class ComputerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'fresh screenshot'):
             self.engine.execute('click_point','','30,20')
         self.window.click_input.assert_not_called()
+
+    def test_preview_click_matches_the_actual_jpeg_and_full_size_evidence(self):
+        import base64
+        import io
+        from PIL import Image
+        from agent_core import image_for_model
+        rect=self.window.rectangle.return_value
+        for width,height in ((2560,1440),(1681,1051),(1001,1800),(100,40)):
+            with self.subTest(size=(width,height)):
+                rect.left=-2600
+                rect.right=rect.left+width
+                rect.bottom=height
+                rect.width.return_value=width
+                rect.height.return_value=height
+                self.window.capture_as_image.return_value=Image.new('RGB',(width,height))
+                self.inspect()
+                shot=json.loads(self.engine.execute('screenshot'))
+                with Image.open(shot['artifact']) as original:
+                    self.assertEqual(original.size,(width,height))
+                data=base64.b64decode(image_for_model(shot['artifact']))
+                with Image.open(io.BytesIO(data)) as preview:
+                    w,h=preview.size
+                self.assertEqual([w,h],shot['preview_size'])
+                x,y=w-1,h//3
+                self.engine.execute('click_point','',f'{x},{y}')
+                self.window.click_input.assert_called_with(coords=(int((x+.5)*width/w),int((y+.5)*height/h)))
+
+    def test_refuses_full_resolution_coordinates_outside_preview(self):
+        rect=self.window.rectangle.return_value
+        rect.right=rect.width.return_value=1920
+        rect.bottom=rect.height.return_value=1080
+        self.window.capture_as_image.return_value.size=(1920,1080)
+        self.inspect()
+        self.engine.execute('screenshot')
+        with self.assertRaisesRegex(ValueError,'preview'):
+            self.engine.execute('click_point','','1300,100')
+        self.window.click_input.assert_not_called()
+
+    def test_failed_recapture_invalidates_even_a_recent_screenshot(self):
+        self.inspect()
+        self.engine.execute('screenshot')
+        self.window.capture_as_image.return_value.size=(50,20)
+        with self.assertRaisesRegex(ValueError,'dimensions'):
+            self.engine.execute('screenshot')
+        with self.assertRaisesRegex(ValueError,'fresh screenshot'):
+            self.engine.execute('click_point','','30,20')
+        self.window.click_input.assert_not_called()
+
+    def test_input_spends_observation_during_first_minute_after_boot(self):
+        with patch('computer_tools.time.monotonic',return_value=34):
+            self.inspect()
+            self.engine.execute('key','','tab')
+            with self.assertRaisesRegex(ValueError,'Inspect'):
+                self.engine.execute('key','','tab')
+        self.window.type_keys.assert_called_once()
+
+    def test_bounded_control_reports_keep_entire_ids_and_verdicts(self):
+        controls=[{'id':f'snapshot:{i}','name':'Page '+str(i),'type':'Pane','enabled':True}
+                  for i in range(249)]
+        controls.append({'id':'snapshot:249','name':'Ready','type':'Button','enabled':True,'focused':True})
+        report={'input_delivered':True,'text_verified':False,'window_after':{'title':'Fixture','controls':controls}}
+        raw=json.dumps(report)
+        for bound in (6000,2400,682):
+            raw=compact_observation(raw,bound)
+            self.assertLessEqual(len(raw),bound)
+            result=json.loads(raw)
+            self.assertTrue(result['input_delivered'])
+            self.assertFalse(result['text_verified'])
+            view=result['window_after']
+            self.assertEqual(view['controls'][0]['id'],'snapshot:249')
+            self.assertEqual(view['omitted']+len(view['controls']),250)
 
     def test_point_click_rejects_invalid_or_outside_coordinates(self):
         for point in ('30', 'x,10', '-1,4', '100,20'):

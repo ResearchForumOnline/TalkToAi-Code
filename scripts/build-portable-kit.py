@@ -12,8 +12,6 @@ from tempfile import NamedTemporaryFile
 
 
 ROOT = Path(__file__).resolve().parent.parent
-EXCLUDE = {'installer.py', 'release_checks.py', 'automation_smoke.py', 'render_workspace_preview.py'}
-SAMPLE_FILES = ('project.godot', 'main.gd', 'main.gd.uid', 'main.tscn', 'tests/score_test.gd')
 
 
 def build(platform, destination):
@@ -23,18 +21,13 @@ def build(platform, destination):
     label = {'macos': 'macOS', 'linux': 'Linux'}[platform]
     prefix = f'TalkToAi-Code-{version}-{label}'
     script = f'install-{platform}.sh'
-    sources = ['LICENSE', 'requirements-runtime.txt', script, 'assets/store/talktoai-code-icon-master.png']
-    sources += sorted(file.relative_to(ROOT).as_posix() for file in (ROOT / 'assets/zero-avatar').glob('*.jpg'))
-    sources.append('assets/zero-avatar/agent.json')
-    sources.extend(['assets/zero-avatar/speaking-frames.json','assets/zero-avatar/speaking.frames'])
-    sources.extend(file.relative_to(ROOT).as_posix() for file in (ROOT / 'assets/zero-video').iterdir() if file.is_file())
-    sources.extend(['scripts/person-video-worker.py', 'scripts/media-voice-worker.py'])
-    sources += sorted(file.name for file in ROOT.glob('*.py')
-                      if not file.name.startswith('test_') and file.name not in EXCLUDE)
-    sources += [f'samples/score-arena/{name}' for name in SAMPLE_FILES]
+    installer = runpy.run_path(str(ROOT / 'install_source.py'))
+    sources = [script, 'install_source.py', *installer['runtime_files'](), *installer['BUILD_FILES']]
     guide = (f'# TalkToAi Code {version} for {label}\n\n'
              f'Open a terminal in this folder and run `bash {script}`.\n\n'
              'Python 3.10 or newer and internet access for the first dependency setup are required. '
+             'For ZMath, V14 and native AI Person animation, have a C++17 compiler available when installing. '
+             'Use Xcode Command Line Tools on macOS or a distribution C++ compiler on Linux. '
              'Install Ollama from https://ollama.com/download to run models on your computer. '
              'Conversation history and settings are stored in your own account.\n\n'
              'Guide: https://github.com/ResearchForumOnline/TalkToAi-Code#install\n').encode('utf-8')

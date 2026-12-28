@@ -7,6 +7,8 @@ dist*/
 store-staging*/
 .talktoai-code/
 packaged-release-check.json
+/native/person_signal.lib
+/native/person_signal.pdb
 /native/person_signal.dll
 /native/person_signal.dylib
 /native/person_signal.so

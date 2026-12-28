@@ -1,5 +1,6 @@
 // In-process C ABI for TalkToAi Code. See ZMath-Code/PORTABLE-NOTICE.txt.
 #include "zmath_calculate.hpp"
+#include "desktop.hpp"
 #include <cstddef>
 #include <cstdint>
 
@@ -23,4 +24,22 @@ extern "C" ZCHIP_API std::int64_t talktoai_zchip_math_v1(
     } catch (...) {
         return invalid;
     }
+}
+
+extern "C" ZCHIP_API std::int64_t talktoai_map_pixel_v1(
+    std::int64_t p, std::int64_t image, std::int64_t window) noexcept {
+    return zchip_desktop::map_pixel(p, image, window);
+}
+extern "C" ZCHIP_API std::int64_t talktoai_call_overlap_v1(
+    std::int64_t shared, std::int64_t longer) noexcept {
+    return zchip_desktop::call_overlap(shared, longer);
+}
+extern "C" ZCHIP_API std::int64_t talktoai_v14_encode_v1(std::int64_t payload) noexcept {
+    return zchip_desktop::encode_payload(payload);
+}
+extern "C" ZCHIP_API std::int64_t talktoai_v14_read_v1(std::int64_t word) noexcept {
+    return zchip_desktop::read_payload(word);
+}
+extern "C" ZCHIP_API std::int64_t talktoai_v14_exchange_v1(std::int64_t word) noexcept {
+    return zchip_desktop::exchange_signed(word);
 }

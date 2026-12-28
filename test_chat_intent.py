@@ -82,6 +82,29 @@ class ChatIntentTests(unittest.TestCase):
         self.assertFalse(requests_local_generator('make a quick 3D scene of your choice'))
         self.assertTrue(requests_local_generator('make a 3D scene using the built-in generator'))
 
+    def test_explicit_scene_overrides_image_verbs_and_retries(self):
+        from chat_intent import scene_creation_brief
+        for text in ("Use Blender to design a 3D model of yourself", "Please draw a picture of yourself in Blender", "Create an image of a castle using Blender",
+                     "Render a picture of a castle in Blender", "Make a Blender design of Agent Zero",
+                     "Draw a 3D model of a bird", "Draw yourself in 3D", "Make a 3D self-portrait"):
+            self.assertIsNone(media_request(text), text)
+            self.assertTrue(chat_requests_tools(text), text)
+            self.assertEqual(scene_creation_brief(text), text)
+        for text in ("How do I draw a picture in Blender?", "Write a tutorial for a scene in Blender"):
+            self.assertFalse(scene_creation_brief(text))
+        for text in ("Draw a picture of yourself", "Draw a kitchen blender", "Draw a cat without using Blender"):
+            self.assertEqual(media_request(text)[0], "image")
+        self.assertIsNone(media_request("Make a video in Blender"))
+        self.assertFalse(scene_creation_brief("Make a video in Blender"))
+        history = [{'role':'user', 'source':'app', 'media_request':{'kind':'image','prompt':'a picture of yourself'}},
+                   {'role':'assistant', 'content':'Try something else'}]
+        self.assertEqual(scene_creation_brief('Use Blender instead', history), 'Make a Blender design of yourself')
+        self.assertFalse(scene_creation_brief('Use Blender instead', history + [{'role':'user','content':'an unrelated question'}]))
+        from chat_intent import recent_media_request
+        self.assertIsNone(recent_media_request(history + [{'role':'user','content':'Use Blender instead'}]))
+        history[0]['media_request']['prompt'] = 'a castle in /tmp'
+        self.assertFalse(scene_creation_brief('Use Blender instead', history))
+
     def test_scene_resume_stays_with_its_task_and_respects_new_directions(self):
         from chat_intent import requests_new_blender_scene, scene_creation_brief
         brief = 'sir make a blender design of the moon'

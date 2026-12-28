@@ -1,0 +1,39 @@
+# Desktop kernels for Agent Zero. Each function is a bounded, pure operation.
+# A negative result reports an invalid input.
+fn map_pixel(position: i64, image_size: i64, window_size: i64) -> i64:
+    if position < 0 or position >= image_size:
+        return -1
+    if image_size > 2147483647 or window_size < 1 or window_size > 2147483647:
+        return -1
+    return ((2 * position + 1) * window_size) / (2 * image_size)
+
+fn call_overlap(shared: i64, longer: i64) -> i64:
+    if shared < 0 or shared > longer or longer > 2147483647:
+        return -1
+    if shared >= 8 and shared * 10 >= longer * 7:
+        return 1
+    return 0
+
+# Primary V14 payloads. Never guess the signed convention of a valid word.
+fn encode_payload(value: i64) -> i64:
+    if value < 0 or value > 31:
+        return -1
+    return v14(value)
+
+fn read_payload(word: i64) -> i64:
+    if word < 0 or word > 16383:
+        return -1
+    if valid14(word) == 0:
+        return -1
+    return unv14(word)
+
+# Both ZMath two's complement and ZChip offset-16 represent -16 through 15.
+# Toggle bit 4 in the decoded payload, then emit the new primary word.
+fn exchange_signed(word: i64) -> i64:
+    let value = read_payload(word)
+    if value < 0:
+        return -1
+    return encode_payload((value + 16) % 32)
+
+fn main(word: i64) -> i64:
+    return exchange_signed(word)

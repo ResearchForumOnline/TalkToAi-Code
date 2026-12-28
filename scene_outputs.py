@@ -45,6 +45,9 @@ def saved_scene_locations(tools, brief, history, artifacts=()):
 
 
 def requests_local_generator(brief):
+    if scene_kit.agent_zero_request(brief) and not re.search(
+            r'\b(?:using|use|with)\s+(?:the |my |a |an )?(?:llm|api|selected model|local model)\b', brief, re.I):
+        return True
     return bool(re.search(r"\b(?:offline|without (?:an? |the )?(?:llm|model|api)|no (?:llm|model|api)|built[- ]in generator)\b", brief, re.I))
 
 

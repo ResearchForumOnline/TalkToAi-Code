@@ -20,7 +20,7 @@ permissions:
 jobs:
   tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,6 +32,18 @@ jobs:
           sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxcb-cursor0 libxkbcommon-x11-0 libxcb-xinerama0 libpulse0 build-essential cmake
       - run: python -m pip install -r requirements-runtime.txt
       - run: python scripts/build-person-signal.py native
+      - run: python scripts/build-zchip-math.py native
+      - name: Check ZMath, Fit 3, desktop controls and AI Person calls
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: >-
+          python -m unittest -v
+          test_zchip_math test_zchip_chat test_zchip_weights test_computer
+          test_agent_zero_scene test_call_repetition test_call_fingers test_live_hand_voice test_hand_directions test_hand_surface
+      - name: Check release flows against a local site in a real browser
+        run: |
+          python -m playwright install --with-deps chromium
+          python -m unittest -v test_release
       - name: Unit tests
         env:
           QT_QPA_PLATFORM: offscreen
@@ -71,11 +83,34 @@ jobs:
           $version = python -c "from updates import VERSION; a,b,c=VERSION.split('.'); print(f'1.{9+int(b)}.{c}.0' if a=='9' else '')"
           if (-not $version) { throw 'Update the Store version mapping for this major version.' }
           ./store/build-msix.ps1 -Version $version
+      - name: Verify Store payload and launch the packaged Windows app
+        shell: python
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          import os, subprocess, tempfile, zipfile
+          from pathlib import Path
+          payload = Path('dist-studio-store/TalkToAiCode').resolve()
+          package, = Path('dist-store').glob('*.msix')
+          with zipfile.ZipFile(package) as archive:
+              for name in ('native/zchip_math.dll', 'native/person_signal.dll',
+                           'native/zmath/desktop.zm', 'native/zmath/desktop.hpp'):
+                  member = '_internal/' + name
+                  assert archive.read(member) == (payload / member).read_bytes(), member
+          with tempfile.TemporaryDirectory() as folder:
+              env = dict(os.environ, TALKTOAI_CODE_HOME=folder, LOCALAPPDATA=folder)
+              subprocess.run([payload / 'TalkToAiCode.exe', '--preview'], env=env, check=True, timeout=120)
+              assert (Path(folder) / 'studio-preview.png').stat().st_size > 0
       - name: Build the Windows installer
         shell: pwsh
         run: |
           choco install innosetup --no-progress -y
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" TalkToAi-Code.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed.' }
+          $version = python -c "from updates import VERSION; print(VERSION)"
+          if (-not (Test-Path -LiteralPath "dist-installer/TalkToAi-Code-$version-Windows-Setup.exe" -PathType Leaf)) {
+            throw 'The matching Windows installer was not created.'
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: TalkToAi-Code-Windows
@@ -118,6 +153,10 @@ jobs:
           sudo mount -t squashfs -o "loop,ro,offset=$offset" "${image[0]}" "$mount_dir"
           trap 'sudo umount "$mount_dir"' EXIT
           test ! -w "$mount_dir/usr/bin"
+          python -I -S -B test_zchip_math.py --bundle-root "$mount_dir/usr/bin/_internal"
+          for file in desktop.zm desktop.hpp; do
+            cmp "native/zmath/$file" "$mount_dir/usr/bin/_internal/native/zmath/$file"
+          done
           APPIMAGE="${image[0]}" APPDIR="$mount_dir" python - <<'PY'
           import os, sys
           from pathlib import Path
@@ -159,6 +198,10 @@ jobs:
           app="$mount/TalkToAi Code.app"
           codesign --verify --deep --strict "$app"
           test ! -w "$app/Contents/MacOS"
+          python -I -S -B test_zchip_math.py --bundle-root "$app/Contents/Frameworks"
+          for file in desktop.zm desktop.hpp; do
+            cmp "native/zmath/$file" "$app/Contents/Resources/native/zmath/$file"
+          done
           env -u TALKTOAI_CODE_HOME HOME="$profile_dir" "$app/Contents/MacOS/TalkToAiCode" --preview
           test -s "$profile_dir/Library/Application Support/TalkToAiCode/studio-preview.png"
       - uses: actions/upload-artifact@v4

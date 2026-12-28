@@ -4,7 +4,14 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [What's new](store/RELEASE_NOTES_1.16.3.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [Preview notes](store/RELEASE_NOTES_1.17.0.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+
+## Testing the 9.8.0 desktop preview
+
+* Ask **Who and what are you?** and **What is ZChip?** to check the selected agent and model. AI Person has its own model menu.
+* Use **Create an image**, **Design in Blender** or **Inspect a V14 word** on the welcome screen to start an editable draft. Try **Draw a picture of yourself** for ComfyUI, or **Draw a picture of yourself in Blender** for an editable Agent Zero bust. In Act mode, **Use Blender instead** can carry over the subject of the last image request. **Models → Media → Test local engine** checks the local workflow without submitting a generation.
+* Type **/v14 inspect 3629** or **/v14 encode -7** in Chat or AI Person. The [ZMath desktop source](native/zmath/desktop.zm) also handles the call overlap check and PC Pilot screenshot coordinates.
+* If a call answer loops, say **You are repeating yourself**. Agent Zero can retry the missed question. The call holds the first few words of a possible repeat before speaking.
 
 ## AI Person video calls in 9.7.3
 

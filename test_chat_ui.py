@@ -259,6 +259,77 @@ class ChatUITests(unittest.TestCase):
         self.assertTrue(Path(self.w.task['project']).is_relative_to(self.root))
         self.agent.assert_not_called()
 
+    def test_local_about_answers_and_v14_do_not_start_a_model(self):
+        self.w.workspace = 'chat'
+        self.w.new_task()
+        self.w.route.setCurrentIndex(studio.MODEL_ROUTES.index('local_large'))
+        for text, expected in [('who and what are you?', 'Agent Zero'), ('what llm are you?', 'Fit 3'),
+                               ('oh i see so tell me about yourself and what you can do?', 'AI Person'),
+                               ('what is zchip?', 'simulated circuit'), ('what is v14?', '3629'),
+                               ('/v14', 'encode -7')]:
+            self.w.prompt.setPlainText(text)
+            self.w.send()
+            self.wait_for(lambda: not self.w.busy)
+            self.assertIn(expected, self.w.task['messages'][-1]['content'])
+        self.agent.assert_not_called()
+        self.runtime.assert_not_called()
+
+    def test_only_the_native_fit3_route_adds_local_facts(self):
+        from conversation import _conversation_payload
+        for route, engine, expected in [('local_large', 'llama.cpp', True), ('provider', 'llama.cpp', False),
+                                        ('local_large', 'other', False)]:
+            choice = dict(route=route, engine=engine, model='spectramind-q', url='fixture')
+            settings = self.w._local_chat_performance(choice, {})
+            payload = _conversation_payload(choice['model'], [{'role':'user','content':'Discuss training'}], settings)
+            self.assertEqual('simulated circuit' in payload['messages'][0]['content'], expected)
+
+    def test_welcome_drafts_are_editable_and_never_send_or_replace_text(self):
+        from PySide6.QtWidgets import QPushButton
+        self.w.workspace = 'chat'
+        self.w.new_task()
+        buttons = {b.text(): b for b in self.w.chat_welcome.findChildren(QPushButton)}
+        for label, draft in [('Create an image','Create an image of '),
+                             ('Design in Blender','Make a Blender design of Agent Zero'),
+                             ('Inspect a V14 word','/v14 inspect 3629')]:
+            self.w.prompt.clear()
+            buttons[label].click()
+            self.assertEqual(self.w.prompt.toPlainText(), draft)
+            buttons['Help me write'].click()
+            self.assertEqual(self.w.prompt.toPlainText(), draft)
+        self.assertFalse(self.w.task['messages'])
+        self.assertFalse(self.w.busy)
+
+    def test_agent_zero_scene_reaches_editable_design_after_image_request(self):
+        self.w.workspace = 'chat'
+        self.w.new_task()
+        self.w.mode.setCurrentText('Act')
+        self.w.task['messages'] = [
+            {'role':'user','source':'app','content':'draw a picture of yourself',
+             'media_request':{'kind':'image','prompt':'a picture of yourself'}},
+            {'role':'assistant','source':'app','content':'Waiting for ComfyUI.'}]
+        for text in ('use Blender instead', 'draw a picture of yourself in Blender'):
+            with patch.object(self.w, 'start_media_request') as media, patch.object(self.w, 'start_local_scene') as scene:
+                self.w.prompt.setPlainText(text)
+                self.w.send()
+                media.assert_not_called()
+                scene.assert_called_once()
+                self.assertIn('Zero', scene.call_args.args[2]['title'])
+        self.agent.assert_not_called()
+
+    def test_media_warmup_does_not_recommend_reinstallation(self):
+        from media_runtime import ComfyStartupTimeout
+        self.w.workspace = 'chat'
+        self.w.new_task()
+        self.w.mode.setCurrentText('Act')
+        with patch('media_generation.generate_media', side_effect=ComfyStartupTimeout('Still loading.')):
+            self.w.prompt.setPlainText('draw a picture of yourself')
+            self.w.send()
+            self.wait_for(lambda: not self.w.busy)
+        answer = self.w.task['messages'][-1]['content']
+        self.assertIn('Test local engine', answer)
+        self.assertIn('Blender instead', answer)
+        self.assertNotIn('set up the recommended', answer)
+
     def test_stopping_reports_real_results_without_scheduling_a_model_turn(self):
         self.w.workspace='code'
         self.w.new_task()

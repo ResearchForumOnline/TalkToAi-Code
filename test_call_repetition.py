@@ -1,0 +1,190 @@
+"""Synthetic call transcripts, without a microphone, model or audio device."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+import time
+import unittest
+from unittest.mock import patch
+
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+import ai_person
+from ai_person import _EchoGuard, _call_context, _missed_question
+from hand_actions import Hands, hand_sequence, mixed_gesture, hand_clarification
+from zero_character import ZERO, ZERO_MODEL
+
+
+ENDING = 'the bicycle by the station has a light and a bell on its handlebars.'
+
+
+class RepetitionTests(unittest.TestCase):
+    def test_call_distinguishes_the_actual_model_from_the_optional_edition(self):
+        for model, lead in [('spectramind-q', 'Your selected'), (ZERO_MODEL, 'The optional')]:
+            with patch('ai_person.installed_choice',return_value=(model, True, {})):
+                events = []
+                ai_person.reply('.', [dict(role='user',content='what is ZChip?')], 'auto',
+                                Event(), lambda *e: events.append(e), typed=False)
+                answer = events[-1][1]
+                self.assertTrue(answer['content'].startswith(lead))
+                self.assertNotIn('/v14', answer['spoken'])
+
+    def test_typed_zmath_shortcuts_use_concise_speech_and_skip_the_model(self):
+        events = []
+        def send(text):
+            ai_person.reply('.', [dict(role='user',content=text)], 'auto', Event(), lambda *e: events.append(e))
+            return events[-1][1]
+        with patch('ai_person.installed_choice') as choose, \
+             patch('zchip_math.calculate',return_value='15'), \
+             patch('zchip_math.v14_command',return_value='V14 → 1465 (0b00010110111001)'):
+            for verb in ('Calculate','Compute','Evaluate'):
+                self.assertEqual(send(verb+' 8 + 7')['spoken'], '15')
+            result = send('/v14 encode 5')
+            self.assertIn('0b',result['content'])
+            self.assertNotIn('0b',result['spoken'])
+            self.assertIn('1465',result['spoken'])
+            choose.assert_not_called()
+
+    def test_voice_and_non_math_turns_do_not_trigger_typed_commands(self):
+        with patch('ai_person.installed_choice',return_value=(ZERO_MODEL, True, {})), \
+             patch('agent_core.stream_chat',return_value=[dict(message=dict(content='Hello there.'),done=True)]), \
+             patch('zchip_math.calculate') as compute, patch('zchip_math.v14_command') as inspect:
+            for text in ('Calculate 8 + 7','/v14 encode 5'):
+                ai_person.reply('.', [dict(role='user',content=text)], 'auto', Event(), lambda *_:None, typed=False)
+            for text in ('8 + 7','Calculate 8 + 7\nThen do something', 'Compute '+'8'*300):
+                self.assertIsNone(ai_person._typed_math_reply(text))
+            compute.assert_not_called()
+            inspect.assert_not_called()
+
+    def send(self, previous, answer, question='Where is the key?', step=1):
+        events = []
+        guard = _EchoGuard(question, lambda k, v: events.append((k, v)), [previous])
+        for i in range(0, len(answer), step):
+            guard('delta', answer[i:i+step])
+        guard('message', {'role':'assistant', 'content':answer})
+        if guard.echo:
+            self.assertEqual(events, [])
+        else:
+            self.assertEqual(''.join(v for k,v in events if k == 'delta'), answer)
+            self.assertEqual([k for k,v in events].count('message'), 1)
+        return guard.echo
+
+    def test_changed_openings_do_not_leak_into_speech(self):
+        for first, second in (('Well, ', '[look happy] Hey, Agent Zero! '),
+                              ('Two fingers up! ', 'Four fingers up. '),
+                              ('Three fingers up! ', 'Alright. '),
+                              ('Hey, ', 'Here is what I think. ')):
+            for step in (1, 7, 200):
+                with self.subTest(first=first, second=second, step=step):
+                    self.assertTrue(self.send(first + ENDING, second + ENDING, step=step))
+
+    def test_preserve_numbers_negation_new_endings_and_explicit_replay(self):
+        for first, second in (('At 6, ', 'At 7, '), ('Yes. ', 'No! '),
+                              ('Turn left, ', 'Turn right, '),
+                              ('One mile away, ', 'Two miles away, ')):
+            self.assertFalse(self.send(first + ENDING, second + ENDING))
+        self.assertFalse(self.send('Well, ' + ENDING, 'Well, ' + ENDING + ' The key is in the bag.'))
+        self.assertFalse(self.send(ENDING, ENDING, question='Agent Zero, please repeat that.'))
+        self.assertFalse(self.send('At home I have a blue bicycle.', 'In town I have a blue bicycle.'))
+
+    def test_distinct_response_is_streamed_before_completion(self):
+        events = []
+        guard = _EchoGuard('Why?', lambda k, v: events.append((k,v)), [ENDING])
+        guard('delta', 'You can turn the dial clockwise to make the light brighter.')
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0][0], 'delta')
+
+    def test_context_and_loop_feedback_use_the_same_rule_without_mutation(self):
+        history = [dict(role='user',content='Describe the bicycle.'),
+                   dict(role='assistant',content='Sure, ' + ENDING),
+                   dict(role='user',content='Where is the key?'),
+                   dict(role='assistant',content='Okay, so ' + ENDING),
+                   dict(role='user',content='You keep repeating the same things.')]
+        self.assertEqual(_missed_question(history), 'Where is the key?')
+        self.assertEqual(_call_context(history), history[:3] + history[4:])
+        self.assertEqual(len(history), 5)
+        self.assertIsNotNone(ai_person._REPEAT_FEEDBACK.fullmatch(history[-1]['content']))
+        self.assertIsNone(ai_person._REPEAT_FEEDBACK.fullmatch('You keep repeating that. Now tell me a story.'))
+
+    def test_retry_removes_stale_turns_and_changes_sampling(self):
+        history = [dict(role='user',content='My key is brass.'),
+                   dict(role='assistant',content='Sure, ' + ENDING),
+                   dict(role='user',content='This was interrupted.',superseded=True),
+                   dict(role='user',content='What is the key made of?')]
+        payloads, events = [], []
+        def generate(url, payload, stop, **kwargs):
+            payloads.append(payload)
+            answer = 'Okay, ' + ENDING if len(payloads)==1 else 'Brass.'
+            for char in answer:
+                yield {'message':{'content':char}}
+            yield {'done':True, 'done_reason':'stop'}
+        with patch('ai_person.installed_choice',return_value=(ZERO_MODEL, True, {})), \
+             patch('agent_core.stream_chat',side_effect=generate):
+            ai_person.reply('.', history, 'auto', Event(), lambda *e: events.append(e), character=ZERO)
+        self.assertEqual(len(payloads), 2)
+        self.assertGreater(payloads[1]['options']['temperature'], payloads[0]['options']['temperature'])
+        self.assertIn('My key is brass.',str(payloads[1]['messages']))
+        self.assertNotIn('interrupted.',str(payloads[1]['messages']))
+        self.assertNotIn(ENDING,str(payloads[1]['messages']))
+        self.assertEqual(''.join(v for k,v in events if k=='delta'), 'Brass.')
+        self.assertEqual([v['content'] for k,v in events if k=='message'], ['Brass.'])
+
+    def test_interrupted_and_failed_turns_are_not_examples(self):
+        history = [dict(role='user', content='One more time?', failed=True),
+                   dict(role='assistant', content=ENDING, interrupted=True),
+                   dict(role='user', content='Where did I leave it?')]
+        self.assertEqual(_call_context(history), history[-1:])
+        with patch('ai_person.installed_choice',return_value=(ZERO_MODEL, True, {})), \
+             patch('agent_core.stream_chat', return_value=[dict(message=dict(content=ENDING), done=True)]) as stream:
+            ai_person.reply('.', history, 'auto', Event(), lambda *args: None, character=ZERO)
+        stream.assert_called_once()
+
+    def test_mixed_and_ambiguous_hand_requests(self):
+        self.assertEqual(mixed_gesture('Show me like three fingers and do some stuff you can do.'),
+                         (Hands(None,3),))
+        self.assertEqual(hand_sequence('You never put one finger up. Try to show me two fingers.'), (Hands(None,2),))
+        request = 'You did not hold up one finger. Try to show me free fingers or four.'
+        self.assertFalse(hand_sequence(request))
+        self.assertIn('one number',hand_clarification(request))
+        for text in ('Never show me like two fingers.', 'You never put two fingers up.',
+                     'Why did you never show two fingers?', 'Show me two fingers or tell a story.'):
+            self.assertFalse(hand_sequence(text),text)
+            self.assertFalse(hand_clarification(text),text)
+
+
+class CallIntegration(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_mixed_pose_and_retried_answer_are_presented_once(self):
+        with TemporaryDirectory() as profile:
+            page = ai_person.PersonPage(Path(profile), motion=True, zero_edition=True)
+            try:
+                page.resize(1100, 710)
+                page.show()
+                self.app.processEvents()
+                page.history = [dict(role='user',content='What can you do?'),
+                                dict(role='assistant',content='Well, ' + ENDING)]
+                streams = iter(['Alright, ' + ENDING, 'I can help you plan a cycling route.'])
+                def generate(*args, **kwargs):
+                    for char in next(streams):
+                        yield {'message':{'content':char}}
+                    yield {'done':True}
+                with patch('ai_person.installed_choice',return_value=(ZERO_MODEL, True, {})), \
+                     patch('agent_core.stream_chat',side_effect=generate), patch.object(page.voice,'feed') as speech:
+                    page.submit('Show me like two fingers and tell me what else you can do.')
+                    self.assertEqual(page.stage.hand_steps, (Hands(None,2),))
+                    page.stage.hand_started = time.monotonic() - 1
+                    page.stage.grab()
+                    self.assertEqual(page.stage.presented_hand, Hands(None,2))
+                    for _ in range(300):
+                        if page.stop_event is None:
+                            break
+                        QTest.qWait(10)
+                    self.assertIsNone(page.stop_event)
+                    self.assertEqual(len(page.history),4)
+                    self.assertEqual(page.history[-1]['content'], 'I can help you plan a cycling route.')
+                    self.assertEqual(''.join(c.args[0] for c in speech.call_args_list), page.history[-1]['content'])
+            finally:
+                page.close()
