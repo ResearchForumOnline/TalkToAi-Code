@@ -1115,11 +1115,10 @@ def _draw_triangle(points, colour, pixels, depths, width, height):
             index += 1
 
 
-def render_preview(scene, size=(960, 600)):
-    """Render a material-shaded preview with near-plane clipping and per-pixel depth."""
+def rasterize_scene(scene, image, shade_face, *, centre_x=.5, check=None):
+    """Draw the scene into a studio or preview backdrop with per-pixel depth."""
     from array import array
-    from PIL import Image
-    width, height = size
+    width, height = image.size
     eye, target = scene['camera']['at'], scene['camera']['look_at']
     forward = [target[axis] - eye[axis] for axis in range(3)]
     length = math.sqrt(sum(part * part for part in forward)) or 1.0
@@ -1131,53 +1130,70 @@ def render_preview(scene, size=(960, 600)):
     right = [part / length for part in right]
     up = [right[1] * forward[2] - right[2] * forward[1], right[2] * forward[0] - right[0] * forward[2],
           right[0] * forward[1] - right[1] * forward[0]]
-    sun = next((light for light in scene['lights'] if light['kind'] == 'sun'), None)
-    source = sun['at'] if sun else [scene['centre'][0] + 1.0, scene['centre'][1] - 1.0, scene['centre'][2] + 2.0]
-    toward = [source[axis] - scene['centre'][axis] for axis in range(3)]
-    length = math.sqrt(sum(part * part for part in toward)) or 1.0
-    toward = [part / length for part in toward]
     focal = 0.5 * height / math.tan(0.4)
     near = max(0.05, scene['reach'] / 400.0)
-    sky = scene['background']
-    image = Image.new('RGB', size, tuple(int(round(part * 255)) for part in sky))
     pixels = image.load()
     depths = array('d', [0.0]) * (width * height)
-    for mesh in build_meshes(scene):  # noqa: F821
+    meshes = build_meshes(scene)  # noqa: F821
+    triangles = 0
+    for mesh in meshes:
         material = scene['materials'][mesh['material']]
-        glow = min(0.9, material['glow'] / 5.0)
-        for face in mesh['faces']:
+        # Shared vertices need only one camera transform per mesh.
+        positions = []
+        for point in mesh['vertices']:
+            relative = [point[axis] - eye[axis] for axis in range(3)]
+            positions.append(tuple(sum(relative[axis] * vector[axis] for axis in range(3))
+                                   for vector in (right, up, forward)))
+        for n, face in enumerate(mesh['faces']):
+            if check is not None and n % 64 == 0:
+                check()
+            view = _clip_near([positions[index] for index in face], near)
+            if len(view) < 3:
+                continue
             corners = [mesh['vertices'][index] for index in face]
             normal = _normal(corners[0], corners[1], corners[2])
             centre = [sum(corner[axis] for corner in corners) / len(corners) for axis in range(3)]
             if sum(normal[axis] * (eye[axis] - centre[axis]) for axis in range(3)) < 0:
                 normal = (-normal[0], -normal[1], -normal[2])  # a plane seen from below still shows
-            view = []
-            for corner in corners:
-                relative = [corner[axis] - eye[axis] for axis in range(3)]
-                view.append((sum(relative[axis] * right[axis] for axis in range(3)),
-                             sum(relative[axis] * up[axis] for axis in range(3)),
-                             sum(relative[axis] * forward[axis] for axis in range(3))))
-            view = _clip_near(view, near)
-            if len(view) < 3:
-                continue
-            direct = max(0.0, sum(normal[axis] * toward[axis] for axis in range(3)))
-            shade = 0.34 + 0.22 * (0.5 + 0.5 * normal[2]) + 0.7 * direct
-            sight = [e-c for e, c in zip(eye, centre)]
-            distance = math.hypot(*sight) or 1.
-            half = [v/distance+l for v, l in zip(sight, toward)]
-            length = math.hypot(*half) or 1.
-            specular = max(0., sum(a*b for a, b in zip(half, normal))/length) ** (4+64*(1-material['roughness']))
-            depth = max(point[2] for point in view)
-            haze = min(1.0, depth / (scene['reach'] * 9.0 + 1.0)) ** 2 * 0.6
-            colour = []
-            for channel in range(3):
-                value = material['color'][channel] * shade * (1.0 - glow) + min(1.0, material['color'][channel] * 1.12) * glow
-                value += specular * (.06*(1-material['metallic']) + .75*material['metallic']*material['color'][channel])
-                value = value * (1.0 - haze) + sky[channel] * haze
-                colour.append(int(max(0, min(255, round(value * 255)))))
-            projected = [(width/2 + focal*x/z, height/2 - focal*y/z, 1/z) for x, y, z in view]
+            colour = shade_face(material, normal, centre, max(point[2] for point in view))
+            projected = [(width*centre_x + focal*x/z, height/2 - focal*y/z, 1/z) for x, y, z in view]
             for i in range(1, len(projected)-1):
-                _draw_triangle((projected[0], projected[i], projected[i+1]), tuple(colour), pixels, depths, width, height)
+                _draw_triangle((projected[0], projected[i], projected[i+1]), colour, pixels, depths, width, height)
+                triangles += 1
+    return {'objects': len(meshes), 'triangles': triangles}
+
+
+def render_preview(scene, size=(960, 600)):
+    """Render a material-shaded preview with near-plane clipping and per-pixel depth."""
+    from PIL import Image
+    eye = scene['camera']['at']
+    sky = scene['background']
+    image = Image.new('RGB', size, tuple(int(round(part * 255)) for part in sky))
+    sun = next((light for light in scene['lights'] if light['kind'] == 'sun'), None)
+    source = sun['at'] if sun else [scene['centre'][0] + 1.0, scene['centre'][1] - 1.0, scene['centre'][2] + 2.0]
+    toward = [source[axis] - scene['centre'][axis] for axis in range(3)]
+    length = math.sqrt(sum(part * part for part in toward)) or 1.0
+    toward = [part / length for part in toward]
+
+    def shade_face(material, normal, centre, depth):
+        glow = min(0.9, material['glow'] / 5.0)
+        direct = max(0.0, sum(normal[axis] * toward[axis] for axis in range(3)))
+        shade = 0.34 + 0.22 * (0.5 + 0.5 * normal[2]) + 0.7 * direct
+        sight = [e-c for e, c in zip(eye, centre)]
+        distance = math.hypot(*sight) or 1.
+        half = [v/distance+l for v, l in zip(sight, toward)]
+        length = math.hypot(*half) or 1.
+        specular = max(0., sum(a*b for a, b in zip(half, normal))/length) ** (4+64*(1-material['roughness']))
+        haze = min(1.0, depth / (scene['reach'] * 9.0 + 1.0)) ** 2 * 0.6
+        colour = []
+        for channel in range(3):
+            value = material['color'][channel] * shade * (1.0 - glow) + min(1.0, material['color'][channel] * 1.12) * glow
+            value += specular * (.06*(1-material['metallic']) + .75*material['metallic']*material['color'][channel])
+            value = value * (1.0 - haze) + sky[channel] * haze
+            colour.append(int(max(0, min(255, round(value * 255)))))
+        return tuple(colour)
+
+    rasterize_scene(scene, image, shade_face)
     return image
 
 

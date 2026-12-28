@@ -1,0 +1,138 @@
+"""End-to-end tests for the offline 3D portrait and its routing boundaries."""
+import hashlib
+from pathlib import Path
+import socket
+import tempfile
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+from PIL import Image
+
+from chat_intent import media_request, scene_creation_brief, self_portrait_mode
+import media_generation as media
+import media_portrait as portrait
+from media_provenance import provenance_caption
+from media_runtime import ComfyStartupTimeout
+import scene_kit
+
+
+class PortraitTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.state = Path(temp.name) / 'state'
+        self.area = self.state / 'media'
+        self.area.mkdir(parents=True)
+        self.folder = Path(temp.name) / 'project' / 'media' / 'generated'
+        self.cancel = threading.Event()
+        self.emit = Mock()
+
+    def generate(self, text):
+        return media.generate_media(*media_request(text), self.state, self.cancel, self.emit, self.folder)
+
+    def test_direct_requests_and_explicit_scene_followup(self):
+        for prompt in ('Draw a picture of yourself.', 'Draw yourself', 'Make a self-portrait',
+                       'Please create a portrait of Agent Zero!', 'Draw your avatar'):
+            kind, text = media_request(prompt)
+            self.assertEqual((kind, self_portrait_mode(text)), ('image', 'auto'), prompt)
+        for prompt in ('Draw yourself offline', 'Draw Agent Zero without using ComfyUI',
+                       'Make a self portrait offline, please.'):
+            self.assertEqual(self_portrait_mode(media_request(prompt)[1]), 'offline', prompt)
+        for prompt in ('How do I draw a self-portrait?', 'Yourself', 'Agent Zero',
+                       'Write a tutorial about making a portrait', 'Make a 3D self-portrait',
+                       'Draw yourself in Blender', 'Draw a picture of yourself as SVG'):
+            self.assertIsNone(media_request(prompt), prompt)
+        _, prompt = media_request('Draw a picture of yourself.')
+        history = [{'role': 'user', 'media_request': {'kind': 'image', 'prompt': prompt}}]
+        self.assertEqual(scene_creation_brief('Use Blender instead', history), 'Make a Blender design of yourself')
+
+    def test_unavailable_service_and_explicit_offline_render_same_mesh(self):
+        # A reserved but non-listening port prevents contact with a real server.
+        (self.area / 'runtime.json').write_text('{"directory":"unused"}', encoding='utf-8')
+        (self.area / 'models.json').write_text('{"image":"lightning"}', encoding='utf-8')
+        with socket.socket() as reserved, patch('media_runtime.ensure_running') as launch:
+            reserved.bind(('127.0.0.1', 0))
+            with patch.object(media, '_BASE', f'http://127.0.0.1:{reserved.getsockname()[1]}'):
+                first = self.generate('draw a picture of yourself')
+            with patch.object(media, '_open') as connection:
+                second = self.generate('Draw yourself offline')
+                connection.assert_not_called()
+            launch.assert_not_called()
+        a, b = Path(first['artifact']), Path(second['artifact'])
+        self.assertNotEqual(a, b)
+        self.assertEqual(a.parent, self.folder.resolve())
+        self.assertEqual(a.read_bytes(), b.read_bytes())
+        self.assertEqual(set(self.folder.iterdir()), {a, b})
+        self.assertIn('ComfyUI', first['message'])
+        self.assertNotIn('ComfyUI', second['message'])
+        self.assertNotIn('prompt_id', first)
+        self.assertEqual(first['backend'], 'local-agent-zero')
+        self.assertEqual(first['bytes'], a.stat().st_size)
+        self.assertEqual(first['provenance']['sha256'], hashlib.sha256(a.read_bytes()).hexdigest())
+        _, scene = scene_kit.template_scene('Make a 3D self-portrait')
+        stats = scene_kit.statistics(scene)
+        for field in ('objects', 'triangles'):
+            self.assertEqual(first['provenance'][field], stats[field])
+        caption, detail = provenance_caption(first, a)
+        self.assertIn('3D render', caption)
+        self.assertNotIn('ComfyUI', detail)
+        self.assertIn(first['provenance']['sha256'], detail)
+        with Image.open(a) as image:
+            self.assertEqual((image.format, image.mode, image.size), ('PNG', 'RGB', (1024, 1280)))
+            self.assertEqual((first['width'], first['height']), image.size)
+            # Distinctive dark cowl, cool ring and gold dial in the actual frame.
+            self.assertLess(max(image.getpixel((490, 490))), 12)
+            top = image.crop((425, 80, 625, 155))
+            self.assertGreater(max(g-r for r, g, b in top.getdata()), 90)
+            self.assertGreater(max(r-b for r, g, b in top.getdata()), 30)
+
+    def test_no_fallback_for_styles_other_subjects_video_or_custom_workflows(self):
+        with (patch.object(media, '_local_workflow', side_effect=ConnectionError) as workflow,
+              patch.object(portrait, 'generate_portrait') as render):
+            for prompt in ('Draw yourself in a blue coat', 'Draw a picture of me', 'Draw a portrait of you and me',
+                           'Draw a picture of yourself using ComfyUI', 'Draw Agent Zero’s desk',
+                           'Draw a house yourself', 'Make a video of yourself for 4 seconds'):
+                with self.assertRaises(ConnectionError, msg=prompt):
+                    self.generate(prompt)
+                self.assertTrue(workflow.call_args.kwargs['launch'])
+            (self.area / 'image.workflow.json').write_text('{}', encoding='utf-8')
+            with self.assertRaises(ConnectionError):
+                self.generate('Draw yourself')
+            (self.area / 'image.workflow.json').unlink()
+            (self.area / 'models.json').write_text('{"image":"custom"}', encoding='utf-8')
+            with self.assertRaises(ConnectionError):
+                self.generate('Draw yourself')
+            render.assert_not_called()
+
+    def test_busy_service_falls_back_but_stop_and_invalid_api_are_respected(self):
+        with patch.object(portrait, 'generate_portrait') as render:
+            with patch.object(media, '_request_json', side_effect=ComfyStartupTimeout):
+                self.assertIs(self.generate('Draw yourself'), render.return_value)
+            render.assert_called_once()
+            for error in (InterruptedError, ValueError):
+                with patch.object(media, '_request_json', side_effect=error), self.assertRaises(error):
+                    self.generate('Draw yourself')
+            render.assert_called_once()
+
+    def test_cancel_after_encoding_cleans_only_own_partial_file(self):
+        self.folder.mkdir(parents=True)
+        earlier = self.folder / 'previous.png'
+        earlier.write_bytes(b'keep')
+        image = Image.new('RGB', portrait._SIZE)
+        save = image.save
+
+        def save_then_cancel(*args, **kwargs):
+            save(*args, **kwargs)
+            self.cancel.set()
+
+        with (patch.object(portrait, '_render', return_value=(image, {})),
+              patch.object(image, 'save', side_effect=save_then_cancel),
+              self.assertRaises(InterruptedError)):
+            self.generate('Draw yourself offline')
+        self.assertEqual(list(self.folder.iterdir()), [earlier])
+        self.assertEqual(earlier.read_bytes(), b'keep')
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,4 +1,4 @@
-"""Local ComfyUI media jobs. Workflow protocol follows ComfyUI's official API examples."""
+"""Local media jobs and Agent Zero portraits. ComfyUI uses its native workflow API."""
 from __future__ import annotations
 
 import http.client
@@ -13,7 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
-from chat_intent import MEDIA_SECONDS, video_aspect
+from chat_intent import MEDIA_SECONDS, self_portrait_mode, video_aspect
 
 
 SETUP_URL = 'https://docs.comfy.org/installation/system_requirements'
@@ -151,6 +151,10 @@ def _choices(info, field):
     return []
 
 
+class _MissingImageModel(ValueError):
+    """The local image inventory lacks a usable checkpoint."""
+
+
 def _default_image(cache, cancel, path, preset=None):
     inventory = _choices(_node_info('CheckpointLoaderSimple', cache, cancel), 'ckpt_name')
     candidates = [
@@ -164,9 +168,9 @@ def _default_image(cache, cancel, path, preset=None):
         candidates = [(name, size) for name, size in candidates
                       if name.replace('\\', '/').rsplit('/', 1)[-1].casefold() in wanted]
         if not candidates:
-            raise ValueError('The selected image model is missing from ComfyUI. Open Models → Media and repair it.')
+            raise _MissingImageModel('The selected image model is missing from ComfyUI. Open Models → Media and repair it.')
     if not candidates:
-        raise ValueError(
+        raise _MissingImageModel(
             f'Install a recognized SDXL or SD 1.5 base safetensors checkpoint in ComfyUI, or save a native image workflow at {path}.'
         )
     # Prefer an available SD 1.5 base preset for a lighter default on local PCs.
@@ -611,10 +615,13 @@ def _delete_pending(job_id):
 from media_provenance import workflow_provenance
 
 
-def _local_workflow(kind, prompt, state, cancel, emit, prefix, preset):
-    from media_runtime import ensure_running
+def _local_workflow(kind, prompt, state, cancel, emit, prefix, preset, *, launch=True):
+    from media_runtime import _ready, ensure_running
     _check_cancel(cancel)
-    ensure_running(state, cancel, emit, _request_json)
+    if launch:
+        ensure_running(state, cancel, emit, _request_json)
+    else:
+        _ready(_request_json)
     _check_cancel(cancel)
     emit('status', 'Checking the local workflow and available models…')
     path = Path(state) / 'media' / f'{kind}.workflow.json'
@@ -641,20 +648,42 @@ def check_local_engine(preset, state, cancel, emit):
 
 
 def generate_media(kind, prompt, state, cancel, emit, output_dir=None):
-    """Run an owner-configured native graph, then verify and save its actual media."""
+    """Produce a verified local file. Never change renderer after submission."""
     if kind not in _JOB_LIMIT:
         raise ValueError('Choose image or video generation.')
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 6000:
         raise ValueError('Enter a media prompt between 1 and 6,000 characters.')
     seconds = video_seconds(prompt) if kind == 'video' else None
-    prompt = re.sub(r'\b(?:of|about) yourself\b', 'depicting Agent Zero, a fictional hooded digital assistant in dark clothing with violet rim lighting', prompt, flags=re.I)
     _check_cancel(cancel)
     state = Path(state)
     directory = Path(output_dir if output_dir is not None else state / 'media' / 'generated').resolve()
+    portrait = self_portrait_mode(prompt) if kind == 'image' else ''
+    if portrait == 'offline':
+        from media_portrait import generate_portrait
+        return generate_portrait(directory, cancel, emit)
+    subject = 'Agent Zero, a fictional hooded digital assistant in a dark suit with violet rim lighting'
+    if portrait:
+        prompt = 'A self-portrait of ' + subject
+    else:
+        prompt = re.sub(r'\b(?:of|about) yourself\b', 'depicting ' + subject, prompt, flags=re.I)
+        prompt = re.sub(r'^yourself\b', subject, prompt, flags=re.I)
     prefix = 'TalkToAi_' + uuid4().hex
     from media_models import preferences
+    from media_runtime import ComfyStartupTimeout
     preset = preferences(state).get(kind)
-    graph, save_id = _local_workflow(kind, prompt, state, cancel, emit, prefix, preset)
+    # A cold engine can take minutes to start. Use a ready one for simple
+    # portraits and keep explicit workflows and style requests on their own path.
+    automatic = (portrait == 'auto' and (preset in ('lightning', 'sdxl') or
+                 (preset is None and not (state / 'media' / 'image.workflow.json').exists())))
+    try:
+        graph, save_id = _local_workflow(kind, prompt, state, cancel, emit, prefix, preset, launch=not automatic)
+    except (ConnectionError, ComfyStartupTimeout, _MissingImageModel) as exc:
+        if not automatic:
+            raise
+        from media_portrait import generate_portrait
+        reason = ('ComfyUI had no matching image model.' if isinstance(exc, _MissingImageModel)
+                  else 'ComfyUI wasn’t ready.')
+        return generate_portrait(directory, cancel, emit, reason=reason)
     emit('status', 'Sending the workflow to local ComfyUI…')
     _check_cancel(cancel)
     requested = str(uuid4())

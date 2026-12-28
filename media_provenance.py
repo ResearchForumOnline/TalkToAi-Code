@@ -1,4 +1,4 @@
-"""Provenance of the nodes connected to a saved ComfyUI output."""
+"""Media credits for local 3D portraits and submitted ComfyUI workflows."""
 import hashlib
 import json
 from pathlib import Path
@@ -51,6 +51,15 @@ def image_provenance(path):
 
 def provenance_caption(record, path):
     info = record.get('provenance')
+    if record.get('backend') == 'local-agent-zero':
+        caption = 'Agent Zero · Local 3D render'
+        details = [caption, 'Rendered on the CPU from the built-in V14 portrait scene.']
+        if isinstance(info, dict):
+            if type(info.get('objects')) is int and type(info.get('triangles')) is int:
+                details.append(f"{info['objects']} objects · {info['triangles']:,} triangles")
+            if info.get('sha256'):
+                details.append('PNG SHA-256: ' + str(info['sha256']))
+        return caption, '\n'.join(details)
     if not isinstance(info, dict) or not info:
         info = image_provenance(path)
     renderer = 'Local ComfyUI' if record.get('backend') == 'local-comfyui' or info else 'Local media'

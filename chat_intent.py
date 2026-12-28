@@ -386,6 +386,22 @@ def video_aspect(text):
 MEDIA_SECONDS = re.compile(r'(?<![\w.])(\d{1,4}(?:\.\d{1,3})?)\s*[- ]?\s*(?:seconds?|secs?|s)\b', re.I)
 
 
+_PLAIN_PORTRAIT = re.compile(
+    r'(?:(?:draw|paint|illustrate|make|create|generate|render|produce|design) )?(?:me )?(?:(?:an?|the) )?'
+    r'(?:self[- ]?portrait|agent[ -]?zero portrait|(?:(?:image|picture|portrait|illustration) (?:of|showing) )?'
+    r'(?:agent[ -]?zero|yourself|your (?:own )?(?:avatar|character)|you))'
+    r'(?:[, ]+(?P<offline>offline|without (?:using )?comfyui|with the built-in renderer))?'
+    r'(?:[, ]+please)?[.!?]*', re.I)
+
+
+def self_portrait_mode(prompt):
+    """Only an unqualified Agent Zero portrait can use the fixed local scene."""
+    match = _PLAIN_PORTRAIT.fullmatch(' '.join(prompt.split()))
+    if not match:
+        return ''
+    return 'offline' if match['offline'] else 'auto'
+
+
 def media_request(text, *, previous=None):
     body = request_body(text)
     # A short conversational lead-in can precede a direct request in a call.
@@ -418,6 +434,9 @@ def media_request(text, *, previous=None):
     drawing = _DRAW.match(body)
     if drawing and not _WRITING_DRAW.search(drawing[1]):
         return 'image', drawing[1].strip()
+    if (re.match(r'^(?:make|create|generate|render|produce|design) .*(?:portrait|avatar)\b', body, re.I)
+            and self_portrait_mode(body)):
+        return 'image', body
     if previous and (_MEDIA_RETRY.fullmatch(MEDIA_SECONDS.sub('', body).strip()) or
                      (match and not match[2].strip(' ,.!?'))):
         kind, earlier = previous

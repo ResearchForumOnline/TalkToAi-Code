@@ -389,6 +389,20 @@ class MediaGenerationTests(unittest.TestCase):
         self.assertIn('Agent Zero', prompt)
         self.assertNotIn('yourself', prompt)
 
+    def test_portrait_fallback_is_confined_to_pre_submission(self):
+        with patch('media_portrait.generate_portrait') as render:
+            self.server.checkpoints = []
+            self.assertIs(self.generate(wording='yourself'), render.return_value)
+            self.assertIn('model', render.call_args.kwargs['reason'])
+            self.assertFalse(self.server.posts)
+            self.server.checkpoints = ['base/v1-5-pruned-emaonly.safetensors']
+            self.server.job_error = {'status_str': 'error', 'messages': [
+                ['execution_error', {'exception_type': 'torch.OutOfMemoryError'}]]}
+            with self.assertRaisesRegex(RuntimeError, 'ran out of memory'):
+                self.generate(wording='a picture of yourself')
+            self.assertEqual(len(self.server.submitted), 1)
+            render.assert_called_once()
+
     def test_configured_local_workflow_substitutes_literal_text_and_unique_prefix(self):
         self.workflow()
         original = (self.state / 'media/image.workflow.json').read_bytes()
