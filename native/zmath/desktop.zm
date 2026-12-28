@@ -70,5 +70,27 @@ fn mixed_product(activation: i64, weight: i64) -> i64:
         return (left - 32) * (right - 16)
     return left * (right - 16)
 
+# Four primary V14 words carry unsigned 5-bit levels at a 40 ms cadence.
+# The two overlapping windows give a slight anticipatory lead and meet
+# exactly at subframe 1024. The result is a linear scale, not a V14 word.
+fn voice_level(a: i64, b: i64, c: i64, d: i64, phase: i64) -> i64:
+    if phase < 0 or phase > 1024:
+        return -1
+    let prev = read_payload(a)
+    let here = read_payload(b)
+    let next = read_payload(c)
+    let lead = read_payload(d)
+    if prev < 0 or here < 0 or next < 0 or lead < 0:
+        return -1
+    let left = prev + 5 * here + 2 * next
+    let right = here + 5 * next + 2 * lead
+    return (left * (1024 - phase) + right * phase)
+
+# Percentage of a browser control inside the visible viewport.
+fn control_coverage(visible: i64, total: i64) -> i64:
+    if visible < 0 or visible > total or total < 1 or total > 2147483647:
+        return -1
+    return (100 * visible) / total
+
 fn main(word: i64) -> i64:
     return exchange_signed(word)

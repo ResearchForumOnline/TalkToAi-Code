@@ -524,4 +524,176 @@ r20=(I)((U)r5-(U)r19);
 r21=(I)((U)r3*(U)r20);
 return r21;
 }
+static inline I voice_level(I r0,I r1,I r2,I r3,I r4){
+I r5={0};
+I r6={0};
+I r7={0};
+I r8={0};
+I r9={0};
+I r10={0};
+I r11={0};
+I r12={0};
+I r13={0};
+I r14={0};
+I r15={0};
+I r16={0};
+I r17={0};
+I r18={0};
+I r19={0};
+I r20={0};
+I r21={0};
+I r22={0};
+I r23={0};
+I r24={0};
+I r25={0};
+I r26={0};
+I r27={0};
+I r28={0};
+I r29={0};
+I r30={0};
+I r31={0};
+I r32={0};
+I r33={0};
+I r34={0};
+I r35={0};
+I r36={0};
+I r37={0};
+I r38={0};
+I r39={0};
+I r40={0};
+I r41={0};
+I r42={0};
+I r43={0};
+I r44={0};
+I r45={0};
+I r46={0};
+I r47={0};
+I r48={0};
+I r49={0};
+I r50={0};
+I r51={0};
+L0:
+r5=(I)UINT64_C(0);
+r6=r4<r5;
+r7=(I)UINT64_C(1);
+if(r6)goto L7;
+L4:
+r8=(I)UINT64_C(1024);
+r9=r4>r8;
+r7=!!r9;
+L7:
+if(!r7)goto L11;
+L8:
+r10=(I)UINT64_C(1);
+r11=(I)(-(U)r10);
+return r11;
+L11:
+r12=read_payload(r0);
+r13=r12;
+r14=read_payload(r1);
+r15=r14;
+r16=read_payload(r2);
+r17=r16;
+r18=read_payload(r3);
+r19=r18;
+r20=(I)UINT64_C(0);
+r21=r13<r20;
+r22=(I)UINT64_C(1);
+if(r21)goto L26;
+L23:
+r23=(I)UINT64_C(0);
+r24=r15<r23;
+r22=!!r24;
+L26:
+r25=(I)UINT64_C(1);
+if(r22)goto L31;
+L28:
+r26=(I)UINT64_C(0);
+r27=r17<r26;
+r25=!!r27;
+L31:
+r28=(I)UINT64_C(1);
+if(r25)goto L36;
+L33:
+r29=(I)UINT64_C(0);
+r30=r19<r29;
+r28=!!r30;
+L36:
+if(!r28)goto L40;
+L37:
+r31=(I)UINT64_C(1);
+r32=(I)(-(U)r31);
+return r32;
+L40:
+r33=(I)UINT64_C(5);
+r34=(I)((U)r33*(U)r15);
+r35=(I)((U)r13+(U)r34);
+r36=(I)UINT64_C(2);
+r37=(I)((U)r36*(U)r17);
+r38=(I)((U)r35+(U)r37);
+r39=r38;
+r40=(I)UINT64_C(5);
+r41=(I)((U)r40*(U)r17);
+r42=(I)((U)r15+(U)r41);
+r43=(I)UINT64_C(2);
+r44=(I)((U)r43*(U)r19);
+r45=(I)((U)r42+(U)r44);
+r46=r45;
+r47=(I)UINT64_C(1024);
+r48=(I)((U)r47-(U)r4);
+r49=(I)((U)r39*(U)r48);
+r50=(I)((U)r46*(U)r4);
+r51=(I)((U)r49+(U)r50);
+return r51;
+}
+static inline I control_coverage(I r0,I r1){
+I r2={0};
+I r3={0};
+I r4={0};
+I r5={0};
+I r6={0};
+I r7={0};
+I r8={0};
+I r9={0};
+I r10={0};
+I r11={0};
+I r12={0};
+I r13={0};
+I r14={0};
+I r15={0};
+I r16={0};
+L0:
+r2=(I)UINT64_C(0);
+r3=r0<r2;
+r4=(I)UINT64_C(1);
+if(r3)goto L6;
+L4:
+r5=r0>r1;
+r4=!!r5;
+L6:
+r6=(I)UINT64_C(1);
+if(r4)goto L11;
+L8:
+r7=(I)UINT64_C(1);
+r8=r1<r7;
+r6=!!r8;
+L11:
+r9=(I)UINT64_C(1);
+if(r6)goto L16;
+L13:
+r10=(I)UINT64_C(2147483647);
+r11=r1>r10;
+r9=!!r11;
+L16:
+if(!r9)goto L20;
+L17:
+r12=(I)UINT64_C(1);
+r13=(I)(-(U)r12);
+return r13;
+L20:
+r14=(I)UINT64_C(100);
+r15=(I)((U)r14*(U)r0);
+r16=divop(r15,r1,0);
+return r16;
+}
 }

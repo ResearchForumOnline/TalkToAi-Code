@@ -59,3 +59,13 @@ extern "C" ZCHIP_API std::int64_t talktoai_mixed_product_v1(
     std::int64_t activation, std::int64_t weight) noexcept {
     return zchip_desktop::mixed_product(activation, weight);
 }
+extern "C" ZCHIP_API std::int64_t talktoai_voice_level_v1(
+    std::int64_t before, std::int64_t here, std::int64_t next,
+    std::int64_t after, std::int64_t phase) noexcept {
+    return zchip_desktop::voice_level(before, here, next, after, phase);
+}
+
+extern "C" ZCHIP_API std::int64_t talktoai_control_coverage_v1(
+        std::int64_t visible, std::int64_t total) {
+    return zchip_desktop::control_coverage(visible, total);
+}

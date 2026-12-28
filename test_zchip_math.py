@@ -81,6 +81,22 @@ class BindingTests(unittest.TestCase):
                 self.assertIsNone(math.calculate('2+4'))
                 load.assert_called_once()
 
+    def test_desktop_motion_and_coverage_without_updated_bundle(self):
+        for backend in (None, object()):
+            with patch.object(math, '_desktop_backend', return_value=backend):
+                self.assertEqual(math.control_coverage(1, 3), 33)
+                for pair in ((True, 1), (0, 0), (0, -1), (0, 2**31), (0, 1.), (2, 1), (-1, 1)):
+                    self.assertEqual(math.control_coverage(*pair), -1)
+                track = math.VoiceEnvelope([0., 1., 0.], .04)
+                self.assertIsNone(track._native)
+                self.assertEqual(track.level(.02), 2/8)
+                self.assertEqual(track.level(.06), 5/8)
+                self.assertEqual(track.level(.10), 1/8)
+                for time in (-1., .12, .21, float('nan'), float('inf')):
+                    self.assertEqual(track.level(time), 0.)
+                self.assertEqual(math.VoiceEnvelope([], 0.).level(0.), 0.)
+                self.assertEqual(math.VoiceEnvelope([1], float('nan')).level(.1), 0.)
+
     def test_invalid_native_responses(self):
         for result in (10**18, -10**18, 2**63-1, True, '3', None, OSError('failure')):
             with patch.object(math, '_backend', return_value=Mock(side_effect=[result])):
@@ -111,6 +127,7 @@ class NativeTests(unittest.TestCase):
             self.addCleanup(math._backend.cache_clear)
             self.assertIsNotNone(math._backend(), 'The requested native calculator failed to load.')
             self.check_desktop()
+            self.check_v14_levels()
             self.check_grammar()
             self.check_abi_limits()
             self.check_integer_oracle()
@@ -124,6 +141,13 @@ class NativeTests(unittest.TestCase):
                 self.assertEqual(math.map_pixel(i, image, window), ((2*i + 1) * window) // (2*image))
         self.assertEqual(lib.talktoai_map_pixel_v1(0, 0, 1), -1)
         self.assertEqual(lib.talktoai_map_pixel_v1(2**31-2, 2**31-1, 2**31-1), 2**31-2)
+        for total in (1, 19, 200, 2**31 - 1):
+            for visible in (0, 1, total // 3, total - 1, total):
+                expected = visible * 100 // total
+                self.assertEqual(math.control_coverage(visible, total), expected)
+                self.assertEqual(lib.talktoai_control_coverage_v1(visible, total), expected)
+        for pair in ((0, 0), (2, 1), (-1, 1), (2**31, 2**31), (0, 2**63-1)):
+            self.assertEqual(lib.talktoai_control_coverage_v1(*pair), -1)
         for longer in range(151):
             for shared in range(longer+1):
                 self.assertEqual(math.call_overlap(shared, longer), shared >= 8 and shared*10 >= longer*7)
@@ -168,6 +192,28 @@ class NativeTests(unittest.TestCase):
         self.assertIn('zmath-twos5 reads 5', math.v14_command('/v14 inspect 0b00010110111001'))
         self.assertIn('No conversion', math.v14_command('/v14 inspect 0'))
         self.assertIn('Use **/v14', math.v14_command('/v14 encode -17'))
+
+    def check_v14_levels(self):
+        samples = [i/31 for i in range(32)] + [1., 0., 1., 0., 0.]
+        track = math.VoiceEnvelope(samples, .04)
+        self.assertIsNotNone(track._native)
+        for i, code in enumerate(track._words[2:34]):
+            self.assertEqual(math._desktop_backend().talktoai_v14_read_v1(code), i)
+        with patch.object(math, '_desktop_backend', return_value=None):
+            portable = math.VoiceEnvelope(samples, .04)
+        for i in range(37 * 40):
+            self.assertEqual(track.level(i / 1000), portable.level(i / 1000))
+        for i in range(len(track._words)-4):
+            end = track._native(*track._words[i:i+4], 1024)
+            self.assertEqual(end, track._native(*track._words[i+1:i+5], 0))
+        for phase in (-1, 1025, 2**31):
+            self.assertEqual(track._native(*track._words[:4], phase), -1)
+        for slot in range(4):
+            words = track._words[:4]
+            words[slot] = 0  # An invalid primary word, distinct from encoded silence.
+            self.assertEqual(track._native(*words, 641), -1)
+        track._words[7] = 0
+        self.assertEqual(track.level(.226), portable.level(.226))
 
     def check_grammar(self):
         accepted = {

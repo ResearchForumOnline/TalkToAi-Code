@@ -9,8 +9,8 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 PINS = {
     'zmath.exe': 'ac264c82ed4d32eb7d1b7e2496c8e5ac63a435d1c01600510dcfdab8115386d7',
-    'desktop.zm': 'acc561340724e9cebabc16fcb97dd2f0f67663da9ef6cc6f316d1179c9fa6082',
-    'desktop.c': 'e311a65a77fc554cbda3b45c8f8dcbfb6aa8c30086b04adb4f54b2732f62c8c4',
+    'desktop.zm': 'f180f25dd064a3eb6fed4ae17039f2d8d35953897c7bfa5740b09817d4ecb373',
+    'desktop.c': '96ca07d715571242ff0b6db66e369c5276b392b34b525d7aee9ebf351faa34ee',
 }
 
 
@@ -46,12 +46,13 @@ def adapt(code):
     helpers = re.sub(r'stop\("[^"]+"\);', 'return -1;', helpers)
     # Only acyclic functions from this exact reviewed export. Omit VM fuel,
     # retain every branch target and keep the host process alive on error.
-    body = section('static I f0(I r0,I r1,I r2){', 'static I f9(I r0){')
+    body = section('static I f0(I r0,I r1,I r2){', 'static I f11(I r0){')
     body = re.sub(r'^(?:(L\d+): )?charge\(\d+\);\n',
                   lambda m: m[1] + ':\n' if m[1] else '', body, flags=re.M)
     for index, function in enumerate(('map_pixel', 'call_overlap', 'encode_payload',
                                       'read_payload', 'exchange_signed', 'call_fragment',
-                                      'call_reset', 'bit_distance', 'mixed_product')):
+                                      'call_reset', 'bit_distance', 'mixed_product', 'voice_level',
+                                      'control_coverage')):
         body = body.replace(f'f{index}(', f'{function}(')
     if any(token in helpers + body for token in ('charge(', 'stop(', 'exit(', 'malloc(', '#')):
         raise ValueError('Unexpected runtime dependency')

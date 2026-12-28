@@ -1,12 +1,15 @@
 """Exact arithmetic on a complete, bounded prompt using the bundled ZMath core."""
+from array import array
 import ctypes
+import math
 from functools import lru_cache
 from pathlib import Path
 import re
 import sys
 from threading import Lock
 
-__all__ = ('calculate', 'map_pixel', 'call_overlap', 'call_fragment', 'call_reset', 'v14_command')
+__all__ = ('calculate', 'map_pixel', 'call_overlap', 'call_fragment', 'call_reset',
+           'v14_command', 'VoiceEnvelope', 'control_coverage')
 _LIMIT = 10**18  # Reserved by the ZMath program as the refusal sentinel.
 _LOAD_LOCK = Lock()
 # In general chat, "What is 2026-12-27?" can be a calendar question.
@@ -117,10 +120,64 @@ def _desktop_backend():
                         and lib.talktoai_mixed_product_v1(1465, 3629) == -80
                         and lib.talktoai_mixed_product_v1(0, 3629) == 257):
                     raise ValueError('Unexpected desktop core response')
+                coverage = getattr(lib, 'talktoai_control_coverage_v1', None)
+                if coverage is not None:
+                    coverage.argtypes = (ctypes.c_int64,)*2
+                    coverage.restype = ctypes.c_int64
                 run.desktop = lib
             except _ERRORS:
                 run.desktop = None
         return run.desktop
+
+
+class VoiceEnvelope:
+    """Frame-rate independent speech emphasis from the audio playback clock.
+
+    The native lane stores primary V14 words with unsigned 0..31 levels.
+    Keep the compact payload separately so an older desktop library or a
+    rejected word can produce exactly the same sample without a discontinuity.
+    """
+    _SCALE = 31 * 8 * 1024
+
+    def __init__(self, levels, interval):
+        self.interval = interval if interval > 0 and math.isfinite(interval) else 0.
+        self._native = None
+        self._words = None
+        samples = bytes(round(min(1., max(0., level)) * 31) for level in levels)
+        self._payload = b'\0\0' + samples + b'\0\0\0'
+        self.duration = len(samples)*self.interval
+        backend = _desktop_backend()
+        if backend is None:
+            return
+        try:
+            run = backend.talktoai_voice_level_v1
+            run.argtypes = (ctypes.c_int64,)*5
+            run.restype = ctypes.c_int64
+            table = tuple(backend.talktoai_v14_encode_v1(i) for i in range(32))
+            if (any(not 0 <= word < 16384 or backend.talktoai_v14_read_v1(word) != i
+                    for i,word in enumerate(table))
+                    or run(table[0],table[31],table[0],table[0],0) != 5*31*1024
+                    or run(0,table[0],table[0],table[0],0) != -1):
+                return
+            self._words = array('H', (table[n] for n in self._payload))
+            self._native = run
+        except _ERRORS:
+            pass
+
+    def level(self, seconds):
+        if not 0 <= seconds < self.duration:
+            return 0.
+        # Timestamps mark the centre of each analysis block. The two
+        # overlapping filters meet at exactly the same subframe boundary.
+        t = seconds/self.interval + .5
+        i = int(t)
+        phase = round((t-i)*1024)
+        if self._native:
+            value = self._native(*self._words[i:i+4],phase)
+            if 0 <= value <= self._SCALE:
+                return value/self._SCALE
+        a,b,c,d = self._payload[i:i+4]
+        return ((a+5*b+2*c)*(1024-phase) + (b+5*c+2*d)*phase)/self._SCALE
 
 
 def map_pixel(position: int, image_size: int, window_size: int) -> int:
@@ -136,6 +193,17 @@ def map_pixel(position: int, image_size: int, window_size: int) -> int:
     if not 0 <= pixel < window_size:
         raise ValueError('Invalid mapped window coordinate. Capture the window again.')
     return pixel
+
+
+def control_coverage(visible: int, total: int) -> int:
+    """Return the percentage visible, rounded down. Invalid areas return -1."""
+    if (type(visible) is not int or type(total) is not int or total <= 0
+            or not 0 <= visible <= total <= _MAX_DIMENSION):
+        return -1
+    run = getattr(_desktop_backend(), 'talktoai_control_coverage_v1', None)
+    if run is None:
+        return (100 * visible) // total
+    return run(visible, total)
 
 
 def call_overlap(shared_words: int, longer_words: int) -> bool:
