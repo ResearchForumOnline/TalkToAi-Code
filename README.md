@@ -29,7 +29,9 @@ Say **“Show me all your fingers”**, **“Show two fingers on your left hand�
 
 Hands stay at rest during ordinary conversation. A wave or demonstration starts when requested. Finger counts use the live camera view and stay readable after a delayed frame. With headphones, a recognized direction in a quiet gap can change the pose while the answer continues. Speak between phrases to avoid echo suppression.
 
-## SpectraMind Q ZChip · Fit 3 in 9.7.3
+## SpectraMind Q ZChip · Fit 3
+
+[Read the free Fit 3 paper and compare both scoring methods](https://talktoai.org/research/spectramind-q-zchip-fit-3/). Attention tuning added ten correct answers on 200 reused prompts. Simulated circuit scales changed two replies and left their grades unchanged.
 
 Choose **Models → Recommended → Install SpectraMind Q ZChip · Fit 3**. This optional [Qwen4 35B A3B download](https://huggingface.co/shafire/SpectraMind-Q-ZChip-GGUF) uses one 30.13 GB file, `SpectraMind-Q-ZChip-Fit3-UD-IQ3_S.gguf`. You can also choose **Use an existing Fit 3 GGUF**. The app verifies the file's full SHA-256, prepares llama.cpp and keeps the model on the drive you picked. The previous SpectraMind Q download has different weights and its own verification record.
 
@@ -150,13 +152,13 @@ Use **New session in folder…** to work on a different drive. **Memory** shows 
 
 ## Install
 
-The GitHub downloads below are for **9.8.0**. Compare your file’s SHA-256 with the [published checksums](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.8.0/SHA256SUMS.txt) before opening it.
+The GitHub downloads below are for **9.9.1**. Compare your file’s SHA-256 with the [published checksums](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.1/SHA256SUMS.txt) before opening it.
 
 | System | Download | Install and open |
 | --- | --- | --- |
-| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.8.0/TalkToAi-Code-9.8.0-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. The GitHub installer is unsigned. |
-| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.8.0/TalkToAi-Code-9.8.0-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
-| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.8.0/TalkToAi-Code-9.8.0-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.8.0/TalkToAi-Code-9.8.0-Linux-x86_64.tar.gz) | Make the AppImage executable and open it. If it won’t launch, extract the desktop archive. From the extracted folder, run `./TalkToAiCode/TalkToAiCode` directly or `./install.sh` for an applications-menu entry. Both require glibc 2.35 or newer. |
+| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.1/TalkToAi-Code-9.9.1-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. The GitHub installer is unsigned. |
+| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.1/TalkToAi-Code-9.9.1-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
+| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.1/TalkToAi-Code-9.9.1-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.1/TalkToAi-Code-9.9.1-Linux-x86_64.tar.gz) | Make the AppImage executable and open it. If it won’t launch, extract the desktop archive. From the extracted folder, run `./TalkToAiCode/TalkToAiCode` directly or `./install.sh` for an applications-menu entry. Both require glibc 2.35 or newer. |
 
 **Upgrading an existing installation?** For the Windows installer or an AppImage from 9.6.6 or later, choose **About & updates → Check GitHub for updates**. The Microsoft Store manages its own installations. For macOS or the Linux archive, choose **About & updates → Open GitHub release notes** and download the matching package.
 
