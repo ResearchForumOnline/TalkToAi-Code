@@ -437,9 +437,17 @@ class ChatUITests(unittest.TestCase):
         browser.navigate('back')
         self.wait_for(lambda:not browser.busy,timeout=15)
         self.assertEqual(browser.url,url)
+        worker, stop = browser.worker, browser.token
         browser.close()
-        browser.worker.join(5)
-        self.assertFalse(browser.worker.is_alive())
+        # Cancellation must take effect synchronously. The isolated browser
+        # process and its temporary files finish closing on the worker thread.
+        self.assertTrue(stop.is_set())
+        self.assertIsNone(browser.token)
+        self.assertFalse(browser.isVisible())
+        self.assertFalse(browser.busy)
+        self.assertFalse(browser.url)
+        self.assertTrue(browser.image.isNull())
+        self.wait_for(lambda: not worker.is_alive(), timeout=90 if os.name == 'nt' else 5)
 
     def test_controls_do_not_swallow_project_instructions(self):
         from run_control import control_intent, pc_check_request, empty_promise

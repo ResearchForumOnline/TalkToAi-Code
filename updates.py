@@ -57,7 +57,7 @@ def check_release():
         raise ValueError('Unexpected release listing')
     releases = []
     for item in data:
-        if not isinstance(item, dict) or item.get('draft'):
+        if not isinstance(item, dict) or item.get('draft') or item.get('prerelease'):
             continue
         try:
             releases.append(select_release(item))

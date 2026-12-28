@@ -1,4 +1,5 @@
 import hashlib
+import json
 import io
 import tempfile
 import unittest
@@ -23,6 +24,20 @@ class UpdatesTests(unittest.TestCase):
         with patch('updates.VERSION','0.3.0'):self.assertFalse(self.release()['newer'])
         self.assertGreater(version_tuple('0.10.0'),version_tuple('0.9.0'))
         with self.assertRaises(ValueError):select_release(dict(tag_name='v0.3.0-preview',assets=[]))
+    def test_check_release_selects_only_public_stable_installers(self):
+        from updates import check_release
+        def row(version, **flags):
+            name = f'TalkToAi-Code-{version}-Windows-Setup.exe'
+            url = f'{REPO}/releases/download/v{version}/{name}'
+            return dict(tag_name='v'+version, assets=[dict(name=name, browser_download_url=url)], **flags)
+        hidden = [row('99.0.0', prerelease=True), row('98.0.0', draft=True)]
+        with patch('urllib.request.urlopen', return_value=io.BytesIO(json.dumps(hidden).encode())):
+            with self.assertRaisesRegex(ValueError, 'No published Windows installer'):
+                check_release()
+        listed = hidden + [row('9.8.0'), row('9.9.4', prerelease=False, draft=False)]
+        with patch('urllib.request.urlopen', return_value=io.BytesIO(json.dumps(listed).encode())):
+            self.assertEqual(check_release()['version'], '9.9.4')
+
     def test_verified_download(self):
         with tempfile.TemporaryDirectory() as folder, patch('urllib.request.urlopen',return_value=io.BytesIO(b'test')):
             self.assertEqual(Path(download_release(self.release(),folder)).read_bytes(),b'test')
