@@ -204,13 +204,13 @@ Use **New session in folder…** to work on a different drive. **Memory** shows 
 
 ## Install
 
-The GitHub downloads below are for **9.9.9**. Compare your file’s SHA-256 with the [published checksums](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.9/SHA256SUMS.txt) before opening it.
+The GitHub downloads below are for **9.9.10**. Compare your file’s SHA-256 with the [published checksums](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.10/SHA256SUMS.txt) before opening it.
 
 | System | Download | Install and open |
 | --- | --- | --- |
-| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.9/TalkToAi-Code-9.9.9-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. The GitHub installer is unsigned. |
-| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.9/TalkToAi-Code-9.9.9-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
-| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.9/TalkToAi-Code-9.9.9-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.9/TalkToAi-Code-9.9.9-Linux-x86_64.tar.gz) | Make the AppImage executable and open it. If it won’t launch, extract the desktop archive. From the extracted folder, run `./TalkToAiCode/TalkToAiCode` directly or `./install.sh` for an applications-menu entry. Both require glibc 2.35 or newer. |
+| **Windows x64** | [Windows installer](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.10/TalkToAi-Code-9.9.10-Windows-Setup.exe) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) | Run Setup or choose Install in the Store. Open **TalkToAi Code** from Start. The GitHub installer is unsigned. |
+| **macOS on Apple silicon** | [Mac disk image](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.10/TalkToAi-Code-9.9.10-macOS-arm64.dmg) | Open the DMG, drag **TalkToAi Code** to **Applications**, then open the app there. The GitHub build is ad hoc signed and has no Apple notarization. |
+| **Linux x86-64** | [AppImage](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.10/TalkToAi-Code-9.9.10-x86_64.AppImage) · [Desktop archive](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/download/v9.9.10/TalkToAi-Code-9.9.10-Linux-x86_64.tar.gz) | Make the AppImage executable and open it. If it won’t launch, extract the desktop archive. From the extracted folder, run `./TalkToAiCode/TalkToAiCode` directly or `./install.sh` for an applications-menu entry. Both require glibc 2.35 or newer. |
 
 **Upgrading an existing installation?** For the Windows installer or an AppImage from 9.6.6 or later, choose **About & updates → Check GitHub for updates**. The Microsoft Store manages its own installations. For macOS or the Linux archive, choose **About & updates → Open GitHub release notes** and download the matching package.
 
