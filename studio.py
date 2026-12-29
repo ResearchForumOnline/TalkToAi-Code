@@ -2441,8 +2441,9 @@ class Studio(QMainWindow):
         normalized=text.strip().lower().rstrip('.!')
         body = request_body(text)
         if not self.task.get('pending_question') and not self.attachments:
-            from zchip_math import v14_command
-            if (answer := v14_command(text.strip())) is not None:
+            from zchip_math import v14_command, zchip_auto_guide
+            answer = zchip_auto_guide() if text.strip().casefold() == '/zchip auto' else v14_command(text.strip())
+            if answer is not None:
                 self.begin_local_run(text)
                 self.bus.event.emit('app_reply', answer)
                 self.bus.event.emit('finished', None)
@@ -4557,6 +4558,8 @@ Try `check my desktop for server logins` for a non-secret inventory, or `open de
 Say **Connect to my server** and enter its host or IP, port and username. Select **Sign in for agent** with an SSH key or a session-only password. Verify the server fingerprint on first password sign-in. Choose **Open terminal** for an interactive SSH session, including PowerShell or Command Prompt on Windows. Saved profiles contain the address and username. For existing OpenSSH aliases, **Connections** also lets you configure Remote Pilot. Select **Act** and say: `Connect to my server: inspect ~/my-project, fix the failing test, run it, and report evidence.` It verifies the saved SSH alias first, inspects the remote project read-only, then works on the requested task. **Open connections** lets you add or change a metadata-only alias; it never reads password/key contents. Rename your inference server in **Settings → Server name**; the public default is **Server**.
 
 ## Models and API providers
+
+Type **/zchip auto** in Chat for a local guide to verified ZIPs and adaptive workers in the separate ZChip Auto Windows app.
 
 **Agent Zero** runs the task using the model you choose. OpenZero 1.7B is the small local default. For **Local large**, open **Models and setup → Recommended → Install SpectraMind Q ZChip · Fit 3**. The default uses one 30.13 GB GGUF. You can also select the existing-file option to verify a Fit 3 download locally. Chat and Code share a private llama.cpp process. In Chat, when you select **Local large** with Fit 3, ZMath can answer standalone whole-number calculations such as `18 * (7 + 2)` before loading the model. These replies carry a **ZMath** label. Qwen3.6 35B A3B remains available as an Ollama option. **Auto** can select an available configured local or server model. **Server** uses your configured Ollama model and SSH connection. For **API**, use **Private API vault**.
 

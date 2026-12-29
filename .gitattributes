@@ -3,3 +3,4 @@
 * -text
 # Preserve the existing CRLF source on all platforms.
 studio.py whitespace=cr-at-eol
+test_zchip_chat.py whitespace=cr-at-eol

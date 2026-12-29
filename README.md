@@ -4,9 +4,15 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [9.9 release notes](store/RELEASE_NOTES_1.18.9.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [9.9.10 release notes](store/RELEASE_NOTES_1.18.10.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
 
-## New in 9.9.9
+## New in 9.9.10
+
+* **Start speaking sooner.** The Kokoro worker can prepare the verified voice graph while it loads other speech components. To prepare before joining, use **Call tools → Warm up model and voice before calling**.
+* **Use fresh screenshots.** PC Pilot includes capture and saving time in its 30-second point-click limit and checks for a changed window or stop request before accepting the image.
+* **Choose ZIP workers.** Type **/zchip auto** in Chat for an offline guide to adaptive ZIP workers in [ZChip Auto](https://github.com/ResearchForumOnline/ZChip), a separate Windows companion. The guide does not open or change any files.
+
+## Earlier in 9.9.9
 
 The source kit now includes the native WAV header so a clean build can compile the same speech input routine as the desktop packages.
 
@@ -100,7 +106,7 @@ The desktop call renderer computes the current pose from timing, audio levels an
 
 **Video options → Ultra motion** targets 30 frames per second. Low power targets 15. Turn off **Motion** for a still picture. To build from source, run `python scripts/build-person-signal.py native` with a C++ compiler before launching the app. Without that library the portraits and hand controls use simplified fallbacks.
 
-Run `python studio.py --agent-zero` to launch the separate Agent Zero edition. For a Windows build, run `./store/build-payload.ps1 -BuildName 9.9.9-zero -AgentZero` in the normal Windows build environment. Its settings and call histories live under `TalkToAiCode-AgentZero` in the local application data directory. It reads installed voice engine locations on first use. The standard edition keeps its own profile.
+Run `python studio.py --agent-zero` to launch the separate Agent Zero edition. For a Windows build, run `./store/build-payload.ps1 -BuildName 9.9.10-zero -AgentZero` in the normal Windows build environment. Its settings and call histories live under `TalkToAiCode-AgentZero` in the local application data directory. It reads installed voice engine locations on first use. The standard edition keeps its own profile.
 
 The separate edition starts with [Agent Zero](https://huggingface.co/shafire/Agent-Zero-GGUF) for the hooded character and Studio, and [AI Person Agent Zero](https://huggingface.co/shafire/AI-Person-Agent-Zero-GGUF) for the original character. The local Ollama tags are `agent-zero:iq4-xs` and `ai-person-agent-zero:iq4-xs`. Weights are separate. If a tag is unavailable, open **Models** or pick **Auto**. Studio starts at **Max** effort in this profile. In calls, **Deep dive** requests more detail and **Quick chat** skips extra review.
 

@@ -16,6 +16,34 @@ class Inline:
         self.start = target
 
 
+class ZChipGuideTests(unittest.TestCase):
+    def test_local_guide_uses_no_model_or_desktop_actions(self):
+        for count,label in [(None,'unavailable'),(1,'1 logical processor.'),(4,'4 logical processors.')]:
+            with patch('os.cpu_count',return_value=count):
+                view=SimpleNamespace(task={},attachments=[],begin_local_run=Mock(),bus=Mock())
+                self.assertTrue(studio.Studio.natural_control(view,'  /ZCHIP AUTO '))
+                view.begin_local_run.assert_called_once()
+                event,end=view.bus.event.emit.call_args_list
+                self.assertEqual(event.args[0],'app_reply')
+                self.assertEqual(end.args,('finished',None))
+                guide=event.args[1]
+                self.assertIn(label,guide)
+                self.assertIn('Create verified ZIPs',guide)
+                self.assertIn('try six',guide)
+                self.assertIn('https://github.com/ResearchForumOnline/ZChip',guide)
+
+    def test_guide_is_an_exact_unattached_command(self):
+        for task,attachments,text in [({},[],'/zchip auto archive test'),
+                                      ({},['file'],'/zchip auto'),
+                                      ({'pending_question':'question'},[],'/zchip auto')]:
+            view=SimpleNamespace(task=task,attachments=attachments)
+            with patch('zchip_math.zchip_auto_guide') as guide, \
+                    patch('studio.connection_requests.request',side_effect=LookupError('normal routing')):
+                with self.assertRaises(LookupError):
+                    studio.Studio.natural_control(view,text)
+                guide.assert_not_called()
+
+
 class ZChipChatTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

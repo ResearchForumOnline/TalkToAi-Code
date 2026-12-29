@@ -87,6 +87,39 @@ class SpeechLatencyTests(unittest.TestCase):
         page.warm_model.assert_called_once_with()
         page.voice.start.assert_not_called()
 
+    def test_join_during_preparation_uses_one_model_load_and_one_voice_worker(self):
+        from live_voice import LiveVoice
+        self.app = QApplication.instance() or QApplication([])
+
+        page = Mock(stop_event=None, preload_done=None)
+        page.stage.call_agent = 'friendly'
+        page.voice = Mock(active=False, serial=0)
+        page.voice.output = SpeechOutput(Path('.'), None, persona=True)
+        self.addCleanup(page.voice.output.stop, close=True)
+        page.voice.start.side_effect = lambda **kwargs: LiveVoice.start(page.voice, **kwargs)
+        page.warm_model.side_effect = lambda: PersonPage.warm_model(page)
+        page.voice.output.preference = 'bm_george'
+        with patch('live_voice.voice_backend', return_value=('kokoro', ['configured'])) as choose, \
+                patch('live_voice.Renderer') as renderer, \
+                patch('ai_person.threading.Thread') as load:
+            PersonPage._prepare_call(page)
+            pending = page.preload_done
+            self.assertFalse(pending.is_set())
+            self.assertFalse(page.voice.active)
+            PersonPage._typed_call(page)
+            self.assertTrue(page.voice.active and page.voice.muted)
+            self.assertIs(page.preload_done, pending)
+            self.assertIs(page.voice.output.runner, renderer.return_value)
+            page.voice._open_recognizer.assert_not_called()
+            choose.assert_called_once_with(Path('.'), True, 'bm_george')
+            renderer.assert_called_once()
+            renderer.return_value.start.assert_called_once()
+            load.assert_called_once()
+            load.return_value.start.assert_called_once()
+            self.assertIsNone(page.voice.output.current)
+            self.assertEqual(renderer.return_value.jobs.put.call_count, 1)
+            renderer.return_value.close.assert_not_called()
+
 
 class OpeningTests(unittest.TestCase):
     @classmethod
@@ -280,6 +313,100 @@ class WorkerTests(unittest.TestCase):
                 runtime = self.worker['_voice_runtime']('voice.onnx')
             self.assertEqual(order, ['import','verify'] if call=='1' else ['import'])
             self.assertEqual(runtime, (modules,b'approved' if call=='1' else None))
+
+    def test_model_digest_matches_standard_sha256_including_embedded_zeroes(self):
+        import hashlib
+        for sample in (b'', b'\0', b'a\0b\0', bytes(range(256))*1025, b'abc'*700):
+            self.assertEqual(self.worker['_sha256_bytes'](sample),hashlib.sha256(sample).hexdigest())
+
+    def test_windows_digest_failure_falls_back_and_releases_the_provider(self):
+        import ctypes
+        import hashlib
+        sample = b'model\0and-more'
+        expected = hashlib.sha256(sample).hexdigest()
+        engine = SimpleNamespace(
+            BCryptOpenAlgorithmProvider=Mock(return_value=0),
+            BCryptHash=Mock(return_value=-1),
+            BCryptCloseAlgorithmProvider=Mock(return_value=0))
+        with patch('os.name','nt'), patch.object(ctypes,'WinDLL',create=True,return_value=engine) as resolve:
+            self.assertEqual(self.worker['_sha256_bytes'](sample), expected)
+            resolve.assert_called_once_with('bcrypt.dll',winmode=0x800)
+            self.assertEqual(engine.BCryptHash.call_args.args[3:5],(sample,len(sample)))
+            engine.BCryptCloseAlgorithmProvider.assert_called_once()
+            resolve.side_effect = OSError('provider unavailable')
+            self.assertEqual(self.worker['_sha256_bytes'](sample), expected)
+
+    def test_model_export_never_edits_an_unverified_graph(self):
+        path = Mock()
+        path.stat.return_value.st_size = 92361116
+        path.read_bytes.return_value = b'wrong model bytes'
+        with patch.dict(self.worker, Path=Mock(return_value=path)):
+            self.assertIsNone(self.worker['timed_model']('other.onnx'))
+            path.read_bytes.assert_called_once()
+            path.stat.return_value.st_size -= 1
+            self.assertIsNone(self.worker['timed_model']('short.onnx'))
+            path.read_bytes.assert_called_once()
+
+    def test_graph_preparation_waits_for_integrity_and_overlaps_voice_import(self):
+        verified, opening, importing = threading.Event(),threading.Event(),threading.Event()
+        modules = (object(), object(), SimpleNamespace(create_timed=object()))
+        prepared = object()
+
+        def verify(_):
+            verified.set()
+            return b'checked graph'
+
+        def load(raw):
+            self.assertTrue(verified.is_set())
+            self.assertEqual(raw,b'checked graph')
+            opening.set()
+            self.assertTrue(importing.wait(2))
+            return prepared
+
+        def imports():
+            self.assertTrue(opening.wait(2))
+            importing.set()
+            return modules
+
+        with patch.dict(os.environ, TALKTOAI_CALL_ACTOR='1'), patch('os.cpu_count', return_value=4), \
+                patch.dict(sys.modules,onnxruntime=object()), \
+                patch.dict(self.worker,timed_model=verify,_load_session=load,_voice_modules=imports):
+            self.assertEqual(self.worker['_voice_runtime']('m.onnx',session=True),(modules,prepared))
+
+    def test_untimed_or_rejected_session_uses_the_existing_uncalibrated_reader(self):
+        modules = (object(), object(), SimpleNamespace(create_timed=object()))
+        for cores in (1,4):
+            for result in (None, OSError('read error'), b'checked graph'):
+                verify = Mock(side_effect=[result])
+                load = Mock(side_effect=RuntimeError('unsupported export'))
+                with patch.dict(os.environ,TALKTOAI_CALL_ACTOR='1'),patch('os.cpu_count',return_value=cores), \
+                        patch.dict(sys.modules,onnxruntime=object()), \
+                        patch.dict(self.worker,timed_model=verify,_load_session=load,_voice_modules=lambda:modules):
+                    self.assertEqual(self.worker['_voice_runtime']('m.onnx',session=True),(modules,None))
+                verify.assert_called_once_with('m.onnx')
+                self.assertEqual(load.call_count, int(result==b'checked graph'))
+
+    def test_worker_pool_unavailable_uses_serial_checked_path(self):
+        modules = (object(), object(), SimpleNamespace(create_timed=object()))
+        load = Mock(return_value=object())
+        with patch.dict(os.environ,TALKTOAI_CALL_ACTOR='1'),patch('os.cpu_count',return_value=4), \
+                patch('concurrent.futures.ThreadPoolExecutor.submit', side_effect=RuntimeError('no worker')), \
+                patch.dict(self.worker,timed_model=lambda _:b'graph',_load_session=load,_voice_modules=lambda:modules):
+            self.assertEqual(self.worker['_voice_runtime']('m.onnx',session=True),(modules,load.return_value))
+            load.assert_called_once_with(b'graph')
+
+    def test_standard_reader_and_missing_timing_api_do_not_claim_calibration(self):
+        modules = (object(), object(), object())
+        for call in ('0','1'):
+            verify = Mock(return_value=b'checked graph')
+            load = Mock(return_value=object())
+            with patch.dict(os.environ,TALKTOAI_CALL_ACTOR=call),patch('os.cpu_count',return_value=4), \
+                    patch.dict(sys.modules,onnxruntime=object()), \
+                    patch.dict(self.worker,timed_model=verify,_load_session=load,_voice_modules=lambda:modules):
+                self.assertEqual(self.worker['_voice_runtime']('m.onnx',session=True),(modules,None))
+            if call=='0':
+                verify.assert_not_called()
+                load.assert_not_called()
 
     def test_replay_cache_scope_and_eviction(self):
         rendered = []

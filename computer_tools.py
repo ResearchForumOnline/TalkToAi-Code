@@ -179,6 +179,8 @@ class ComputerTools:
         rect=self.window.rectangle()
         if (rect.left,rect.top,rect.right,rect.bottom)!=self.window_bounds:
             raise ValueError('The window moved or resized after inspection. Inspect again before acting.')
+        # UI Automation calls can block while a stop request is issued.
+        if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
         return rect
 
     def connect(self):
@@ -721,6 +723,9 @@ class ComputerTools:
             self.handles.clear()
             self.window_titles.clear()
             windows=self._windows()
+            if self.cancel.is_set():
+                self.window_processes.clear()
+                raise InterruptedError('Computer control stopped.')
             self.handles={w['handle'] for w in windows}
             self.window_titles={w['handle']:w['title'] for w in windows}
             return json.dumps(windows)
@@ -785,6 +790,7 @@ class ComputerTools:
                 raise ValueError('The window moved or resized after inspection. Inspect again before taking a point-click screenshot.')
             folder=self.project/'.talktoai-code/screenshots';folder.mkdir(parents=True,exist_ok=True)
             path=folder/('computer-'+uuid.uuid4().hex+'.png')
+            captured_at=time.monotonic()
             image=self.window.capture_as_image()
             if image is None:
                 raise RuntimeError('The window image is unavailable. Restore the target window and inspect again.')
@@ -792,8 +798,14 @@ class ComputerTools:
             if image.size != (rect.width(),rect.height()):
                 raise ValueError('Screenshot dimensions changed during capture. Inspect the window and capture again.')
             size=preview_size(*image.size)
+            # A slow capture or PNG write cannot extend the 30 s click window.
+            if time.monotonic()-captured_at >= 30:
+                raise ValueError('Screenshot took too long. Take a fresh screenshot before clicking.')
             image.save(path)
-            self.pixel_observed=time.monotonic();self.pixel_bounds=bounds;self.pixel_size=size
+            self._validate_window()
+            if time.monotonic()-captured_at >= 30:
+                raise ValueError('Screenshot took too long. Take a fresh screenshot before clicking.')
+            self.pixel_observed=captured_at;self.pixel_bounds=bounds;self.pixel_size=size
             self.pixel_image=image
             return json.dumps({'artifact':str(path),'type':'image','window_bounds':list(bounds),
                                'coordinate_system':'window-relative x,y','title':self.window_title[:200],

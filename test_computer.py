@@ -500,6 +500,77 @@ class ComputerTests(unittest.TestCase):
         self.assertEqual(result['controls'],[])
         self.assertEqual(self.engine.controls,{})
 
+    def test_cancel_while_listing_windows_drops_every_handle(self):
+        self.inspect()
+        def cancel():
+            self.cancel.set()
+            return [self.window]
+        self.desktop.windows.side_effect=cancel
+        with self.assertRaises(InterruptedError):
+            self.engine.execute('windows')
+        self.assertFalse(self.engine.handles or self.engine.controls or self.engine.observed)
+
+    def test_cancel_during_final_inspection_check_is_not_actionable(self):
+        count=0
+        rect=self.window.rectangle.return_value
+        def check():
+            nonlocal count
+            count+=1
+            if count==2:self.cancel.set()
+            return rect
+        self.window.rectangle.side_effect=check
+        with self.assertRaises(InterruptedError):
+            self.engine.execute('inspect','123')
+        self.assertFalse(self.engine.controls or self.engine.observed)
+
+    def test_point_click_deadline_runs_from_capture_not_file_write(self):
+        clock=[50.]
+        with patch('computer_tools.time.monotonic', side_effect=lambda: clock[0]):
+            self.inspect()
+            image=self.window.capture_as_image.return_value
+            image.save.side_effect=lambda _:clock.__setitem__(0,64.)
+            self.engine.execute('screenshot')
+            self.assertEqual(self.engine.pixel_observed,50.)
+            clock[0]=81.
+            with self.assertRaisesRegex(ValueError,'fresh screenshot'):
+                self.engine.execute('click_point','','30,20')
+            self.window.click_input.assert_not_called()
+
+    def test_expired_or_interrupted_screen_image_cannot_be_reused(self):
+        clock=[100.]
+        with patch('computer_tools.time.monotonic', side_effect=lambda: clock[0]):
+            self.inspect()
+            image=self.window.capture_as_image.return_value
+            self.engine.execute('screenshot')
+            image.save.side_effect=lambda _:clock.__setitem__(0,130.)
+            with self.assertRaisesRegex(ValueError,'fresh screenshot'):
+                self.engine.execute('screenshot')
+            self.assertFalse(self.engine.pixel_observed or self.engine.pixel_image)
+            image.save.side_effect=lambda _:self.cancel.set()
+            with self.assertRaises(InterruptedError):
+                self.engine.execute('screenshot')
+            self.assertFalse(self.engine.pixel_observed or self.engine.pixel_image)
+            self.cancel.clear()
+            image.save.side_effect=lambda _:setattr(self.window.rectangle.return_value,'right',110)
+            with self.assertRaisesRegex(ValueError,'moved or resized'):
+                self.engine.execute('screenshot')
+            self.assertFalse(self.engine.pixel_observed or self.engine.pixel_image)
+            self.window.click_input.assert_not_called()
+
+    def test_expired_capture_never_reaches_png_writer(self):
+        self.inspect()
+        image=self.window.capture_as_image.return_value
+        now=[105.]
+        def take():
+            now[0]+=33.
+            return image
+        self.window.capture_as_image.side_effect=take
+        with patch('computer_tools.time.monotonic', side_effect=lambda: now[0]):
+            with self.assertRaisesRegex(ValueError,'fresh screenshot'):
+                self.engine.execute('screenshot')
+        image.save.assert_not_called()
+        self.assertFalse(self.engine.pixel_observed or self.engine.pixel_image)
+
     def test_point_click_requires_recent_screenshot_of_same_window(self):
         self.inspect()
         with self.assertRaisesRegex(ValueError,'fresh screenshot'):

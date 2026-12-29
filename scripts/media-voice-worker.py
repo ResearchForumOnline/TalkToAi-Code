@@ -10,6 +10,33 @@ import tempfile
 import wave
 
 
+def _sha256_bytes(raw):
+    """Hash all model bytes. Use the Windows system implementation where available."""
+    if os.name == 'nt' and len(raw) <= 0xffffffff:
+        try:
+            import ctypes as ct
+            # Restrict the search to System32, independent of the media folder.
+            provider = ct.WinDLL('bcrypt.dll', winmode=0x800)
+            handle = ct.c_void_p()
+            open_alg = provider.BCryptOpenAlgorithmProvider
+            open_alg.argtypes = (ct.POINTER(ct.c_void_p), ct.c_wchar_p, ct.c_wchar_p, ct.c_uint32)
+            close_alg = provider.BCryptCloseAlgorithmProvider
+            close_alg.argtypes = (ct.c_void_p, ct.c_uint32)
+            calculate = provider.BCryptHash
+            calculate.argtypes = (ct.c_void_p, ct.c_void_p, ct.c_uint32,
+                                  ct.c_char_p, ct.c_uint32, ct.c_void_p, ct.c_uint32)
+            if open_alg(ct.byref(handle), 'SHA256', None, 0) == 0:
+                try:
+                    digest = ct.create_string_buffer(32)
+                    if calculate(handle, None, 0, raw, len(raw), digest, 32) == 0:
+                        return digest.raw.hex()
+                finally:
+                    close_alg(handle, 0)
+        except (AttributeError, ImportError, OSError, ValueError):
+            pass
+    return hashlib.sha256(raw).hexdigest()
+
+
 def timed_model(model):
     """Expose Kokoro's per-token frame count for our exact quantised release.
 
@@ -21,7 +48,7 @@ def timed_model(model):
     if path.stat().st_size != 92361116:
         return None
     raw = path.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != 'fbae9257e1e05ffc727e951ef9b9c98418e6d79f1c9b6b13bd59f5c9028a1478':
+    if _sha256_bytes(raw) != 'fbae9257e1e05ffc727e951ef9b9c98418e6d79f1c9b6b13bd59f5c9028a1478':
         return None
     # Encoded by onnx.helper.make_node('Cast', ['/encoder/Gather_output_0'],
     # ['duration'], to=TensorProto.INT64) and the matching INT64[tokens]
@@ -39,36 +66,54 @@ def _voice_modules():
     return np, ort, Kokoro
 
 
-def _voice_runtime(model):
-    """Overlap the optional timing export check with cold library imports."""
+def _voice_runtime(model, *, session=False):
+    """Overlap graph validation, package imports and creation of the timed session."""
     if os.getenv('TALKTOAI_CALL_ACTOR') != '1':
         return _voice_modules(), None
-    pending = None
+
+    def verified():
+        try:
+            return timed_model(model)
+        except Exception:
+            return None
+
+    def prepare(timed):
+        if not session or not timed:
+            return timed
+        try:
+            return _load_session(timed)
+        except Exception:
+            return None
+
+    prepared = None
     if (os.cpu_count() or 1) > 1:
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=1) as pool:
             try:
-                pending = pool.submit(timed_model, model)
+                pending = pool.submit(verified)
             except (RuntimeError, OSError):
-                pass
+                pending = None
+            if session and pending is not None:
+                # Import the C extensions on the main thread. Then load ORT's
+                # verified graph while Kokoro imports its phonemizer.
+                import onnxruntime
+                try:
+                    prepared = pool.submit(lambda: prepare(pending.result()))
+                except (RuntimeError, OSError):
+                    pass
             modules = _voice_modules()
     else:
+        pending = None
         modules = _voice_modules()
     if not hasattr(modules[2], 'create_timed'):
         return modules, None
-    try:
-        timed = pending.result() if pending is not None else timed_model(model)
-    except Exception:
-        # A damaged or incompatible timing export can never be loaded as calibrated.
-        timed = None
-    return modules, timed
+    if prepared is not None:
+        return modules, prepared.result()
+    return modules, prepare(pending.result() if pending is not None else verified())
 
 
-@contextmanager
-def kokoro_reader(model, voice, directory):
-    (np, ort, Kokoro), timed = _voice_runtime(model)
-    voice = Path(voice)
-    styles = np.fromfile(voice, dtype='<f4').reshape(-1, 1, 256)
+def _load_session(source):
+    import onnxruntime as ort
     options = ort.SessionOptions()
     cores = os.cpu_count() or 2
     options.intra_op_num_threads = (max(1,min(3,cores-1)) if os.getenv('TALKTOAI_CALL_ACTOR')=='1'
@@ -76,20 +121,17 @@ def kokoro_reader(model, voice, directory):
     options.inter_op_num_threads = 1
     options.add_session_config_entry('session.intra_op.allow_spinning', '0')
     options.add_session_config_entry('session.inter_op.allow_spinning', '0')
-    def load(source):
-        return ort.InferenceSession(source, sess_options=options, providers=['CPUExecutionProvider'])
-    session = None
-    calibrated = False
-    if timed:
-        try:
-            session = load(timed)
-            calibrated = True
-        except Exception:
-            # Older runtimes and other exports must still be able to speak.
-            session = None
-    del timed
+    return ort.InferenceSession(source, sess_options=options, providers=['CPUExecutionProvider'])
+
+
+@contextmanager
+def kokoro_reader(model, voice, directory):
+    (np, _, Kokoro), session = _voice_runtime(model, session=True)
+    voice = Path(voice)
+    styles = np.fromfile(voice, dtype='<f4').reshape(-1, 1, 256)
+    calibrated = session is not None
     if session is None:
-        session = load(str(model))
+        session = _load_session(str(model))
     with tempfile.TemporaryDirectory(dir=directory) as workspace:
         bank = Path(workspace) / 'voices.npz'
         np.savez(bank, selected=styles)
@@ -104,7 +146,7 @@ def kokoro_reader(model, voice, directory):
                 reader = Kokoro.from_session(VoiceSession(), str(bank))
             except Exception:
                 calibrated = False
-                session = load(str(model))
+                session = _load_session(str(model))
                 reader = Kokoro.from_session(session, str(bank))
         else:
             reader = Kokoro.from_session(session, str(bank))

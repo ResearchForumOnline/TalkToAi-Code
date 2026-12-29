@@ -9,7 +9,7 @@ import sys
 from threading import Lock
 
 __all__ = ('calculate', 'map_pixel', 'call_overlap', 'call_fragment', 'call_reset',
-           'v14_command', 'VoiceEnvelope', 'control_coverage')
+           'v14_command', 'zchip_auto_guide', 'VoiceEnvelope', 'control_coverage')
 _LIMIT = 10**18  # Reserved by the ZMath program as the refusal sentinel.
 _LOAD_LOCK = Lock()
 # In general chat, "What is 2026-12-27?" can be a calendar question.
@@ -241,6 +241,29 @@ _V14_USAGE = (
     'Use **/v14 dot 3 -4 | -5 2** for two signed vectors of equal length (up to 16 values). '
     'Use **/v14 check** for an offline check of all 16,384 inputs. Both signed conventions are shown.'
 )
+
+
+def zchip_auto_guide():
+    """Explain the independent ZIP companion without installing or launching it."""
+    import os
+    count = os.cpu_count()
+    if count is None:
+        capacity = 'The logical processor count is unavailable here.'
+    else:
+        unit = 'processor' if count == 1 else 'processors'
+        capacity = f'This computer reports {count} logical {unit}.'
+    return (
+        '**ZChip Auto · verified ZIP files**\n\n'
+        'In ZChip Auto 0.3.7 or later on Windows x64, right-click its tray icon and choose '
+        '**Create verified ZIPs**. Add your files and leave **Automatic** selected. '
+        'Keep the originals until you have checked the ZIPs.\n\n'
+        f'{capacity} The number of workers describes concurrent ZIP tasks. '
+        'A small file may use one. On longer files Automatic can choose two or four. '
+        'With spare CPU capacity it can try six and keep six only if the measured trial '
+        'beats four within the resource limits. If other work needs more CPU, try two.\n\n'
+        'This guide does not start an archive or change any PC settings. '
+        '[ZChip Auto project and downloads](https://github.com/ResearchForumOnline/ZChip)'
+    )
 
 
 def v14_command(text: str) -> str | None:
