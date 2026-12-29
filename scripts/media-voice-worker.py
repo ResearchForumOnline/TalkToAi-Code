@@ -32,12 +32,41 @@ def timed_model(model):
     return b''.join((raw[:25], b'\xaa\xa2\x85,', memoryview(raw)[29:end], output, raw[end:]))
 
 
-@contextmanager
-def kokoro_reader(model, voice, directory):
+def _voice_modules():
     import numpy as np
     import onnxruntime as ort
     from kokoro_onnx import Kokoro
+    return np, ort, Kokoro
 
+
+def _voice_runtime(model):
+    """Overlap the optional timing export check with cold library imports."""
+    if os.getenv('TALKTOAI_CALL_ACTOR') != '1':
+        return _voice_modules(), None
+    pending = None
+    if (os.cpu_count() or 1) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            try:
+                pending = pool.submit(timed_model, model)
+            except (RuntimeError, OSError):
+                pass
+            modules = _voice_modules()
+    else:
+        modules = _voice_modules()
+    if not hasattr(modules[2], 'create_timed'):
+        return modules, None
+    try:
+        timed = pending.result() if pending is not None else timed_model(model)
+    except Exception:
+        # A damaged or incompatible timing export can never be loaded as calibrated.
+        timed = None
+    return modules, timed
+
+
+@contextmanager
+def kokoro_reader(model, voice, directory):
+    (np, ort, Kokoro), timed = _voice_runtime(model)
     voice = Path(voice)
     styles = np.fromfile(voice, dtype='<f4').reshape(-1, 1, 256)
     options = ort.SessionOptions()
@@ -51,16 +80,14 @@ def kokoro_reader(model, voice, directory):
         return ort.InferenceSession(source, sess_options=options, providers=['CPUExecutionProvider'])
     session = None
     calibrated = False
-    if os.getenv('TALKTOAI_CALL_ACTOR')=='1' and hasattr(Kokoro,'create_timed'):
+    if timed:
         try:
-            timed = timed_model(model)
-            if timed:
-                session = load(timed)
-                calibrated = True
-            del timed
+            session = load(timed)
+            calibrated = True
         except Exception:
             # Older runtimes and other exports must still be able to speak.
             session = None
+    del timed
     if session is None:
         session = load(str(model))
     with tempfile.TemporaryDirectory(dir=directory) as workspace:
@@ -153,9 +180,9 @@ class _CallAudio:
 
 def serve(model, voice, directory):
     from concurrent.futures import ThreadPoolExecutor
-    import onnxruntime as ort
 
     with kokoro_reader(model, voice, directory) as (reader, language):
+        import onnxruntime as ort
         # The pipe stays responsive while inference is busy. Only the worker
         # thread calls Kokoro, so styles, timing and session state stay ordered.
         session = None

@@ -16,6 +16,14 @@ from zero_character import ORIGINAL, ZERO
 
 
 class VoiceTiming(unittest.TestCase):
+    def test_verified_replay_suffix_must_be_terminal_and_bounded(self):
+        for labels, keep in (([0,2],1), ([0,0,2,1],2), ([0,2,1,1,1,3],1),
+                             ([2,1],0), ([0]*15+[2],15)):
+            self.assertEqual(zmath_call('replay_prefix',labels),keep)
+        for labels in ([], [2], [0,1,1], [0,2,0], [1,2,0,1], [0,2,3], [0,3,2],
+                       [0,2,1,3,1], [0,-1,2], [0,2,4], [0]*16+[2]):
+            self.assertEqual(zmath_call('replay_prefix',labels),-1)
+
     def test_stalled_hand_clock_and_presentation_window(self):
         beat, lift, hold = 2_050_000_000, 680_000_000, 4_150_000_000
         first_seen = beat + lift

@@ -181,3 +181,26 @@ fn hand_presented(elapsed: i64, beat: i64, lift: i64, count: i64) -> i64:
     if local < lift or local >= beat - 360000000:
         return -1
     return index
+
+# A local call can append an exact copy of earlier answers after a fresh
+# paragraph. Labels are fresh (0), verified previous answer (1), complete
+# earlier app introduction (2), or truncated copy of that introduction (3).
+# Return the number of paragraphs to keep, -1 to preserve everything.
+fn replay_prefix(parts: vec) -> i64:
+    let n = len(parts)
+    if n < 2 or n > 16:
+        return -1
+    let first = n
+    for i in range(n):
+        let part = parts[i]
+        if part < 0 or part > 3:
+            return -1
+        if part == 2 and first == n:
+            first = i
+        if part == 0 and first < n:
+            return -1
+        if part == 3 and (i != n - 1 or i < first + 2):
+            return -1
+    if first == n:
+        return -1
+    return first

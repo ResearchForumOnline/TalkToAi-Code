@@ -1,0 +1,132 @@
+# PCM WAV to mono 16 kHz. The host binds a little-endian byte view,
+# a signed sample view for the optional gain pass and a staged output.
+# The interpreter uses signed 16-bit values alternating 0 and -1.
+fn source(index: i64) -> i64:
+    if index % 4 < 2:
+        return 0
+    return 255
+
+fn original(index: i64) -> i64:
+    return index - 16
+
+fn emit(index: i64, sample: i64):
+    assert(index >= 0 and sample >= -32768 and sample <= 32767)
+
+# Bias the signed range by 32768 during mixing and resampling. Integer
+# division of positive values then reproduces floor even for negative PCM.
+# For 24/32-bit WAV use the upper 16 bits of each channel before mixing.
+fn channel(offset: i64, width: i64) -> i64:
+    if width == 1:
+        return source(offset) * 256
+    let high = (source(offset + width - 1) + 128) & 255
+    return high * 256 + source(offset + width - 2)
+
+fn mono(offset: i64, width: i64, lanes: i64) -> i64:
+    let left = channel(offset, width)
+    if lanes == 1:
+        return left
+    let right = channel(offset + width, width)
+    return (left + right) / 2
+
+fn sample(index: i64, frames: i64, width: i64, lanes: i64, rate: i64) -> i64:
+    let stride = width * lanes
+    if rate == 16000:
+        return mono(index * stride, width, lanes) - 32768
+    # Independent reads for the common exact 3:1 device ratio. A short
+    # one- or two-frame input still goes through the clipped window below.
+    if rate == 48000 and frames >= 3:
+        let offset = index * 3 * stride
+        let a = mono(offset, width, lanes)
+        let b = mono(offset + stride, width, lanes)
+        let c = mono(offset + stride * 2, width, lanes)
+        return (a + b + c) / 3 - 32768
+    # Positions are exact time numerators with denominator 16000.
+    let start = index * rate
+    let first = start / 16000
+    let phase = start % 16000
+    let x = mono(first * stride, width, lanes)
+    if rate < 16000:
+        let y = mono(min(first + 1, frames - 1) * stride, width, lanes)
+        return (x * (16000 - phase) + y * phase) / 16000 - 32768
+    let end = min(start + rate, frames * 16000)
+    let last = (end - 1) / 16000
+    if last == first:
+        return x - 32768
+    let total = x * (16000 - phase)
+    for part in range(first + 1, last):
+        total += mono(part * stride, width, lanes) * 16000
+    total += mono(last * stride, width, lanes) * (end - last * 16000)
+    return total / (end - start) - 32768
+
+# Bound each host invocation independently of the duration of a recording.
+fn convert(frames: i64, width: i64, lanes: i64, rate: i64, first: i64, count: i64) -> i64:
+    assert(rate >= 8000 and rate <= 96000 and frames > 0 and frames <= 90 * rate)
+    assert(lanes >= 1 and lanes <= 2 and width >= 1 and width <= 4)
+    assert(first >= 0 and count > 0 and count <= 256)
+    assert(first + count <= max(1, frames * 16000 / rate))
+    let peak = 0
+    for i in range(count):
+        let value = sample(first + i, frames, width, lanes, rate)
+        emit(i, value)
+        peak = max(peak, max(value, 0 - value))
+    return peak
+
+# A 16 kHz mono PCM16 recording needs only a peak test. Use four
+# independent maxima so consecutive samples have no shared accumulator.
+fn peak16(count: i64) -> i64:
+    assert(count > 0 and count <= 256)
+    let a = 0
+    let b = 0
+    let c = 0
+    let d = 0
+    for i in range(count / 4):
+        let base = i * 4
+        let x = original(base)
+        let y = original(base + 1)
+        let z = original(base + 2)
+        let w = original(base + 3)
+        a = max(a, max(x, 0 - x))
+        b = max(b, max(y, 0 - y))
+        c = max(c, max(z, 0 - z))
+        d = max(d, max(w, 0 - w))
+    let peak = max(max(a, b), max(c, d))
+    for j in range(count - count % 4, count):
+        let value = original(j)
+        peak = max(peak, max(value, 0 - value))
+    return peak
+
+# Match Python round(sample * gain), including binary64 and ties to even.
+fn rounded(value: i64, gain: f64) -> i64:
+    let magnitude = max(value, 0 - value)
+    let scaled = f64(magnitude) * gain
+    let n = i64(scaled)
+    let f = scaled - f64(n)
+    if f > 0.5 or (f == 0.5 and n % 2 == 1):
+        n += 1
+    if value < 0:
+        return 0 - n
+    return n
+
+fn boost(peak: i64, count: i64) -> i64:
+    assert(peak > 0 and peak < 4096 and count > 0 and count <= 256)
+    let gain = 8192.0 / f64(peak)
+    if gain > 12.0:
+        gain = 12.0
+    for i in range(count):
+        let value = original(i)
+        assert(value >= 0 - peak and value <= peak)
+        emit(i, rounded(value, gain))
+    return count
+
+fn main() -> i64:
+    assert(channel(0, 1) == 0 and channel(2, 1) == 65280)
+    assert(channel(0, 2) == 32768 and channel(2, 2) == 32767)
+    assert(sample(0, 2, 2, 2, 16000) == -1)
+    assert(sample(1, 2, 2, 1, 8000) == -1)
+    assert(sample(0, 2, 2, 1, 48000) == -1)
+    assert(sample(0, 8, 2, 1, 44100) == -1)
+    assert(convert(9, 2, 1, 48000, 0, 3) == 1)
+    assert(rounded(5, 0.5) == 2 and rounded(-3, 0.5) == -2)
+    assert(peak16(1) == 16 and peak16(32) == 16 and peak16(35) == 18)
+    assert(boost(32, 32) == 32)
+    return 1

@@ -1,6 +1,7 @@
 """Opening phrase, interruption, and worker lifetime without a microphone or model."""
 import io
 import json
+import os
 from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 import runpy
@@ -230,6 +231,55 @@ class WorkerTests(unittest.TestCase):
     def setUp(self):
         script = Path(__file__).resolve().parent/'scripts/media-voice-worker.py'
         self.worker = runpy.run_path(str(script))['serve'].__globals__
+
+    def test_multicore_call_imports_overlap_verification_and_wait_for_approval(self):
+        began, importing = threading.Event(), threading.Event()
+        exports = SimpleNamespace(create_timed=object())
+        modules = (object(), object(), exports)
+
+        def verify(model):
+            began.set()
+            if not importing.wait(2):
+                return None
+            return b'approved'
+
+        def load_modules():
+            self.assertTrue(began.wait(2))
+            importing.set()
+            return modules
+
+        with patch.dict(os.environ, TALKTOAI_CALL_ACTOR='1'), patch('os.cpu_count', return_value=4), \
+                patch.dict(self.worker, timed_model=verify, _voice_modules=load_modules):
+            self.assertEqual(self.worker['_voice_runtime']('voice.onnx'), (modules, b'approved'))
+
+    def test_missing_export_or_failed_verification_never_supplies_calibration(self):
+        for count in (1, 4):
+            for engine in (object(), SimpleNamespace(create_timed=object())):
+                modules = (object(), object(), engine)
+                for check in (Mock(return_value=None), Mock(side_effect=OSError('failed read'))):
+                    with patch.dict(os.environ, TALKTOAI_CALL_ACTOR='1'), \
+                            patch('os.cpu_count',return_value=count), \
+                            patch.dict(self.worker, timed_model=check, _voice_modules=lambda:modules):
+                        self.assertEqual(self.worker['_voice_runtime']('unknown.onnx'), (modules, None))
+
+    def test_single_core_stays_serial_and_non_call_skips_optional_export(self):
+        for call in ('0','1'):
+            order = []
+            modules = (object(), object(), SimpleNamespace(create_timed=object()))
+
+            def imports():
+                order.append('import')
+                return modules
+
+            def verify(path):
+                order.append('verify')
+                return b'approved'
+
+            with patch.dict(os.environ, TALKTOAI_CALL_ACTOR=call), patch('os.cpu_count', return_value=1), \
+                    patch.dict(self.worker, timed_model=verify, _voice_modules=imports):
+                runtime = self.worker['_voice_runtime']('voice.onnx')
+            self.assertEqual(order, ['import','verify'] if call=='1' else ['import'])
+            self.assertEqual(runtime, (modules,b'approved' if call=='1' else None))
 
     def test_replay_cache_scope_and_eviction(self):
         rendered = []

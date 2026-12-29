@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from array import array
+from functools import lru_cache
 import os
 from pathlib import Path
 import re
@@ -149,14 +150,66 @@ def _resample(samples, rate, stop_event):
     return result
 
 
+@lru_cache(maxsize=1)
+def _wav_kernels():
+    """Use the existing bundled call library. Older builds retain the portable path."""
+    if sys.byteorder != 'little' or array('h').itemsize != 2:
+        return None
+    try:
+        import ctypes as ct
+        # Match person_audio.signal_library without importing the speech stack
+        # for a standalone transcription. ctypes retains the library on each function.
+        suffix = '.dll' if sys.platform == 'win32' else '.dylib' if sys.platform == 'darwin' else '.so'
+        path = Path(__file__).resolve().parent / 'native' / ('person_signal' + suffix)
+        lib = ct.CDLL(str(path))
+        convert, boost = lib.zero_wav_resample, lib.zero_wav_boost
+    except (ImportError, AttributeError, OSError):
+        return None
+    convert.argtypes = [ct.c_char_p, ct.c_size_t, ct.c_int, ct.c_int, ct.c_int,
+                        ct.c_size_t, ct.c_size_t, ct.c_void_p]
+    boost.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_int]
+    convert.restype = boost.restype = ct.c_int
+    return convert, boost
+
+
+def _native_wav(data, channels, width, rate, stop_event, boost_quiet):
+    """Fuse channel conversion, time weighting and peak measurement without a mono copy."""
+    kernels = _wav_kernels()
+    if not kernels:
+        return None
+    convert, boost = kernels
+    frames = len(data) // (channels * width)
+    size = max(1, frames * SAMPLE_RATE // rate)
+    result = array('h', [0]) * size
+    address, _ = result.buffer_info()  # The array stays alive and is never resized.
+    peak = 0
+    for start in range(0, size, 4096):
+        _check_stop(stop_event)
+        level = convert(data, len(data), channels, width, rate, start, min(4096, size-start),
+                        address + 2*start)
+        if not 0 <= level <= 32768:
+            return None
+        peak = max(peak, level)
+    if boost_quiet and 0 < peak < 4096:
+        for start in range(0, size, 4096):
+            _check_stop(stop_event)
+            if boost(address + 2*start, min(4096, size-start), peak) != 1:
+                return None
+    return result.tobytes()
+
+
 def normalize_wav(wav_path, output_path, stop_event, *, boost_quiet=False):
     """Write a verified 16 kHz mono PCM16 WAV from an ordinary integer PCM WAV."""
     _check_stop(stop_event)
     data, channels, width, rate = _wave_data(Path(wav_path))
-    if (channels, width, rate) != (1, 2, SAMPLE_RATE):
+    conversion = (channels, width, rate) != (1, 2, SAMPLE_RATE)
+    native = _native_wav(data, channels, width, rate, stop_event, boost_quiet) if conversion or boost_quiet else None
+    if native is not None:
+        data = native
+    elif conversion:
         samples = _resample(_mono_samples(data, channels, width), rate, stop_event)
         data = samples.tobytes()
-    if boost_quiet and data:
+    if native is None and boost_quiet and data:
         samples = array('h')
         samples.frombytes(data)
         if sys.byteorder == 'big':

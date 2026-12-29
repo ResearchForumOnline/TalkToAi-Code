@@ -6,7 +6,7 @@ import threading
 from types import ModuleType
 import unittest
 from unittest.mock import MagicMock, patch
-from computer_tools import ComputerTools, _observed_action, compact_observation
+from computer_tools import ComputerSession, ComputerTools, _observed_action, compact_observation
 
 
 class ComputerTests(unittest.TestCase):
@@ -199,6 +199,138 @@ class ComputerTests(unittest.TestCase):
         self.assertTrue(result['observed'])
         self.assertEqual(result['controls'][0]['name'], 'Ready')
         self.control.invoke.assert_not_called()
+
+    def test_slow_result_precheck_never_sends_the_click(self):
+        self.control.element_info.control_type = 'Button'
+        self.control.element_info.name = 'Submit'
+        for delay in ('enumerate', 'read_last', 'finish'):
+            with self.subTest(delay=delay):
+                now = [100.]
+                def enumerate_controls():
+                    def controls():
+                        yield self.control
+                        if delay == 'finish':
+                            now[0] += 3.25
+                    if delay == 'enumerate':
+                        now[0] += 3.25
+                    return controls()
+                def visible():
+                    if delay == 'read_last':
+                        now[0] += 3.25
+                    return True
+                with patch('computer_tools.time.monotonic', side_effect=lambda: now[0]):
+                    self.inspect()
+                    with patch.object(self.window, 'descendants', side_effect=enumerate_controls), \
+                            patch.object(self.control, 'is_visible', side_effect=visible), \
+                            patch.object(self.control, 'invoke', side_effect=AssertionError('Late click')) as click, \
+                            self.assertRaisesRegex(ValueError, 'No input sent'):
+                        _observed_action(self.engine, 'click_and_wait', self.control_id, 'Saved')
+                    click.assert_not_called()
+
+    def test_wait_for_filters_exact_labels_before_the_snapshot_limit(self):
+        self.control.element_info.control_type = 'Text'
+        self.control.element_info.name = 'Ready'
+        similar = MagicMock()
+        similar.element_info.control_type = 'Text'
+        similar.element_info.name = 'Already synchronized'
+        similar.element_info.element.CurrentIsPassword = False
+        similar.rectangle.return_value = self.control.rectangle.return_value
+        self.window.descendants.return_value = [similar, similar, self.control]
+        with patch('computer_tools._MAX_CONTROLS', 2):
+            filtered = json.loads(self.engine.execute('inspect', '123', 'Ready'))
+            self.assertTrue(filtered['scan_truncated'])
+            with patch.object(self.cancel, 'wait', side_effect=AssertionError('Result already visible')):
+                receipt = json.loads(self.engine.execute('wait_for', '', 'rEaDy'))
+        self.assertTrue(receipt['observed'])
+        self.assertEqual([r['name'] for r in receipt['controls']], ['Ready'])
+        key = receipt['controls'][0]['id']
+        self.assertTrue(json.loads(self.engine.execute('verify_text', key, 'Ready'))['observed'])
+
+    def test_wait_for_treats_scroll_filter_as_literal_text(self):
+        self.control.element_info.control_type = 'Text'
+        self.control.element_info.name = '@scroll'
+        with patch.object(self.control, 'iface_scroll', None):
+            self.assertEqual(json.loads(self.engine.execute('inspect', '123', '@scroll'))['controls'], [])
+            with patch.object(self.cancel, 'wait', side_effect=AssertionError('Result already visible')):
+                receipt = json.loads(self.engine.execute('wait_for', '', '@scroll'))
+        self.assertTrue(receipt['observed'])
+        self.assertEqual(receipt['controls'][0]['name'], '@scroll')
+        self.control.scroll.assert_not_called()
+
+    def test_late_result_cannot_confirm_a_click_or_rearm_input(self):
+        self.control.element_info.control_type = 'Button'
+        self.control.element_info.name = 'Submit'
+        now = [100.]
+        def submit():
+            self.control.element_info.name = 'Saved'
+        def delayed_poll(seconds):
+            now[0] += 7
+            return False
+        self.control.invoke.side_effect = submit
+        with patch('computer_tools.time.monotonic', side_effect=lambda: now[0]), \
+                patch.object(self.cancel, 'wait', side_effect=delayed_poll):
+            self.inspect()
+            result = json.loads(_observed_action(self.engine, 'click_and_wait', self.control_id, 'Saved'))
+        self.assertTrue(result['input_delivered'])
+        self.assertFalse(result['observed'])
+        self.assertFalse(self.engine.controls or self.engine.observed)
+        self.assertIn('Do not repeat', result['next'])
+        self.control.invoke.assert_called_once_with()
+
+    def test_slow_provider_cannot_publish_stale_controls_after_the_wait_deadline(self):
+        self.inspect()
+        self.control.element_info.name = 'Finished'
+        now = [100.]
+        def stalled():
+            now[0] += 7
+            return True
+        self.control.is_visible.side_effect = stalled
+        with patch('computer_tools.time.monotonic', side_effect=lambda: now[0]):
+            result = json.loads(self.engine.execute('wait_for', '', 'Finished'))
+        self.assertFalse(result['observed'])
+        self.assertFalse(self.engine.controls or self.engine.observed)
+        self.assertNotIn('controls', result)
+        self.control.invoke.assert_not_called()
+
+    def test_wait_uses_only_the_remaining_poll_budget(self):
+        self.inspect()
+        now = [100.]
+        def slow_list():
+            now[0] += 5.96
+            return [self.control]
+        def sleep(seconds):
+            now[0] += seconds
+            return False
+        self.window.descendants.reset_mock()
+        self.window.descendants.side_effect = slow_list
+        with patch('computer_tools.time.monotonic', side_effect=lambda: now[0]), \
+                patch.object(self.cancel, 'wait', side_effect=sleep):
+            result = json.loads(self.engine.execute('wait_for', '', 'Missing'))
+        self.assertFalse(result['observed'])
+        self.assertAlmostEqual(now[0], 106.)
+        self.window.descendants.assert_called_once_with()
+
+    def test_scroll_cancellation_in_the_last_provider_call_takes_precedence(self):
+        self.control.element_info.control_type = 'Pane'
+        for known in (False, True):
+            with self.subTest(position_available=known):
+                self.cancel.clear()
+                self.inspect()
+                self.control.scroll.reset_mock()
+                positions = iter([10, 20, 20, 20] if known else [None])
+                def sample(control):
+                    value = next(positions)
+                    if known and sample.calls == 3:
+                        self.cancel.set()
+                    sample.calls += 1
+                    return {'vertical': value}
+                sample.calls = 0
+                self.control.scroll.side_effect = None if known else lambda *a, **kw: self.cancel.set()
+                with patch('computer_tools._scroll_info', side_effect=sample), \
+                        patch.object(self.cancel, 'wait', return_value=False), \
+                        self.assertRaises(InterruptedError):
+                    self.engine.execute('scroll', self.control_id, 'down,line,1')
+                self.control.scroll.assert_called_once_with('down', 'line', count=1, retry_interval=0)
 
     def test_click_prefers_accessibility_invoke(self):
         self.inspect();self.engine.execute('click',self.control_id)
@@ -762,3 +894,78 @@ class ComputerTests(unittest.TestCase):
             self.inspect()
             with self.assertRaisesRegex(ValueError,'Supported keys'):self.engine.execute('key','',value)
         self.assertEqual(self.window.type_keys.call_count,before)
+
+
+class WorkerReceiptTests(unittest.TestCase):
+    """Drive the session boundary without spawning a process or sending OS input."""
+
+    def setUp(self):
+        self.now = 100.
+        self.enterContext(patch('computer_tools.time.monotonic', side_effect=lambda: self.now))
+        self.stop = threading.Event()
+        self.session = ComputerSession('.', self.stop)
+        self.worker = self.session.process = MagicMock(pid=17)
+        self.worker.is_alive.return_value = True
+        self.pipe = self.session.pipe = MagicMock()
+        self.pipe.poll.return_value = True
+        self.pipe.recv.return_value = (True, 'fixture result')
+
+    def check_closed(self):
+        self.pipe.close.assert_called_once_with()
+        self.worker.terminate.assert_called_once_with()
+        self.worker.join.assert_called_once_with(timeout=2)
+        self.assertIsNone(self.session.pipe)
+        self.assertIsNone(self.session.process)
+
+    def test_stop_during_worker_check_prevents_dispatch(self):
+        def worker_ready():
+            self.stop.set()
+            return True
+        self.worker.is_alive.side_effect = worker_ready
+        with self.assertRaises(InterruptedError):
+            self.session.execute('scroll', 'fixture', 'down,page,1')
+        self.pipe.send.assert_not_called()
+        self.check_closed()
+
+    def test_reply_becoming_ready_after_deadline_is_not_accepted(self):
+        def delayed(timeout):
+            self.now += 21
+            return True
+        self.pipe.poll.side_effect = delayed
+        with self.assertRaisesRegex(RuntimeError, 'exceeded 20 seconds'):
+            self.session.execute('inspect', '123')
+        self.pipe.send.assert_called_once_with(('inspect', '123', ''))
+        self.pipe.recv.assert_not_called()
+        self.check_closed()
+
+    def test_stop_while_reading_reply_discards_it_without_replay(self):
+        def read():
+            self.stop.set()
+            return True, 'late reply'
+        self.pipe.recv.side_effect = read
+        with self.assertRaises(InterruptedError):
+            self.session.execute('click', 'fixture')
+        self.pipe.send.assert_called_once_with(('click', 'fixture', ''))
+        self.check_closed()
+
+    def test_wait_budget_includes_receiving_the_reply(self):
+        def read():
+            self.now += 21
+            return True, 'late reply'
+        self.pipe.recv.side_effect = read
+        with self.assertRaisesRegex(RuntimeError, 'exceeded 20 seconds'):
+            self.session.execute('wait_for', '123', 'Saved')
+        self.check_closed()
+
+    def test_last_poll_respects_remainder_and_keeps_a_timely_worker(self):
+        def poll(timeout):
+            if self.pipe.poll.call_count == 1:
+                self.now += 19.98
+                return False
+            self.assertAlmostEqual(timeout, .02)
+            return True
+        self.pipe.poll.side_effect = poll
+        self.assertEqual(self.session.execute('inspect', '123'), 'fixture result')
+        self.pipe.send.assert_called_once_with(('inspect', '123', ''))
+        self.pipe.close.assert_not_called()
+        self.worker.terminate.assert_not_called()

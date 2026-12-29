@@ -368,18 +368,40 @@ def _missed_question(history):
     return missed
 
 
-def _call_context(history):
-    """Keep the caller's words. A repeated or interrupted answer isn't an example for the next turn."""
+def _call_context(history, *, omit_intros=False):
+    """Build model examples without modifying the conversation or its saved transcript."""
     recent_answers = _RecentReplies()
+    scripted_pairs = set()
     context = []
-    for turn in history:
+    for i, turn in enumerate(history):
         if turn.get('failed') or turn.get('superseded'):
             continue
         if turn.get('role') == 'assistant':
+            # The local call engines can copy an entire scripted exchange into
+            # an unrelated answer. Remove only verified, adjacent identity pairs.
+            pair = None
+            if (omit_intros and i and context and context[-1] is history[i - 1]
+                    and context[-1].get('role') == 'user' and not turn.get('interrupted')):
+                from model_identity import about_question
+                question = context[-1].get('content', '')
+                topic = about_question(_ZERO_ADDRESS.sub('', question))
+                if topic == 'intro' and turn.get('content') in (INTRO, _PERSON_INTRO):
+                    context.pop()
+                    continue
+                # Deleting just a repeated answer leaves dangling questions
+                # that the model adapter merges into the current user prompt.
+                # Keep one verbatim pair for greetings and standalone app FAQs.
+                if topic or neutral_greeting(question):
+                    pair = (question, turn.get('content', ''))
+                    if pair in scripted_pairs:
+                        context.pop()
+                        continue
             answer = _words(turn.get('content', ''))
             if turn.get('interrupted') or recent_answers.matches(answer):
                 continue
             recent_answers.add(answer)
+            if pair:
+                scripted_pairs.add(pair)
         context.append(turn)
     return context
 
@@ -396,6 +418,65 @@ _REQUESTS_QUESTION = re.compile(
 _KEEP_INTRO = re.compile(
     r"\b(?:repeat\w*|again|recite|quote\w*|verbatim|copy|exactly|introduc\w*|code|script|dialogue|"
     r"who (?:and what )?are you|tell me about yourself|your (?:name|avatar))\b", re.I)
+
+
+# A caller can request identical text without using the word "repeat".
+# Keep whole turns, including a prior answer, when the wording or layout
+# is part of the task. Limit the span of paired instructions.
+_LITERAL_REQUEST = re.compile(
+    r"\b(?:quot(?:e\w*|ation\w*)|verbatim|exact words|word[ -]for[ -]word|"
+    r"read\b.{0,96}\b(?:aloud|out loud|back)|once\b.{0,96}\bonce|twice|thrice|"
+    r"(?:same|identical|matching|separate) (?:lines?|paragraphs?|sentences?|wording|text)|"
+    r"(?:[2-9]|two|three|four|five|multiple|both) (?:times|lines|paragraphs|copies))\b", re.I | re.S)
+_RECALL_OR_PRIVACY = re.compile(
+    r"\b(?:earlier|previous\w*|remember\w*|before|recap|history|summary|summari[sz]\w*|replay|"
+    r"first answer|last (?:answer|time)|did (?:you|I) say|quote\w*|verbatim|"
+    r"said|transcript|camera|microphone|privacy|hear|see|watch|listen|yourself|avatar|"
+    r"(?:who|what) are you|you (?:can|cannot|can['’]t)|poem|lyrics|story|translate\w*)\b", re.I)
+_PROTECT_DETAIL = re.compile(
+    r"\b(?:but|except|unless|however|although|if|warning\w*|caution\w*|risk\w*|danger\w*|"
+    r"must|should|never|not|avoid|unsafe|correct\w*|urgent|emergency|dose\w*)\b|n['’]t\b", re.I)
+
+
+def _without_replay_tail(answer, history):
+    """Remove only a verified suffix of whole past turns, before both audio and captions."""
+    if (len(answer) > 1600 or '\n' not in answer
+            or any(mark in answer for mark in ('"', '“', '”', chr(96), '>', '*'))):
+        return answer
+    text = answer.strip()
+    # Preserve original separators and punctuation within the fresh part.
+    blocks = re.split(r'(\r?\n(?:[ \t]*\r?\n)+)', text)
+    parts = [block.strip() for block in blocks[::2]]
+    if not 2 <= len(parts) <= 16:
+        return answer
+    if any(not part or not part[0].isalnum() or '\n' in part or '\r' in part for part in parts):
+        return answer
+    # A separate failure mode repeats the entire fresh paragraph in the
+    # model's final answer. Never infer this from overlapping stream chunks.
+    if (parts[0].endswith(('.', '!', '?')) and len(parts[0].split()) >= 6
+            and all(part == parts[0] for part in parts[1:])):
+        return parts[0]
+    if not history:
+        return answer
+    labels = []
+    intro = None
+    for part in parts:
+        if part in (INTRO, _PERSON_INTRO) and part in history:
+            if intro and part != intro:
+                return answer
+            intro = part
+            labels.append(2)
+        elif intro and len(part) >= 48 and intro.startswith(part):
+            # The token limit can interrupt a second copy of the same intro.
+            labels.append(3)
+        elif part in history and not _PROTECT_DETAIL.search(part):
+            labels.append(1)
+        else:
+            labels.append(0)
+    keep = speech_decision('replay_prefix', labels)
+    if keep < 0 or (keep and not parts[keep - 1].endswith(('.', '!', '?'))):
+        return answer
+    return ''.join(blocks[:2 * keep - 1]).rstrip() if keep else ''
 
 
 def _phrase_key(text):
@@ -452,7 +533,8 @@ _ONE_WORD_REPLY = re.compile(
     r"(?:^|[.!?]\s*|\b(?:in|with|using|say|give me)\s+)(?:(?:just|exactly|only)\s+)?"
     r"(?:one|1|a single)[ -]word(?:\s+(?:only|answer|reply))?(?:,?\s+please)?[.?!\s]*$", re.I)
 _KEEP_WORDS = re.compile(
-    r"\b(?:repeat\w*|echo|again|twice|thrice|times|quote\w*|copy|verbatim|poem|lyrics|chant|script|dialogue)\b", re.I)
+    r"\b(?:repeat\w*|echo|again|twice|thrice|times|quote\w*|cop(?:y|ies)|verbatim|poem|lyrics|chant|"
+    r"script|dialogue|song|chorus|refrain|loop|double|duplicat\w*|repetition\w*)\b", re.I)
 _WORD_LOOP = re.compile(r"([^\W\d_]+(?:[-’'][^\W\d_]+)*[.!?]?)(?:\s+\1)+")
 _CREATIVE_OFFER = re.compile(
     r"^(?:shall i|want me to|would you like me to|do you want me to) "
@@ -507,14 +589,14 @@ def _clean_call_answer(answer, previous, *, trim_offer=False, requested_question
     return ' '.join(spoken)
 
 
-def _zero_context(history):
+def _zero_context(history, *, retain_identity=False):
     """Keep scripted introductions and legacy sign-offs out of the model's examples."""
     reset = _stale_examples(history[:-1])
     clean = []
     for i, turn in enumerate(history):
         if turn.get('role') == 'assistant':
             answer = _words(turn.get('content', ''))
-            if (i and history[i - 1].get('role') == 'user' and
+            if (not retain_identity and i and history[i - 1].get('role') == 'user' and
                     introduction(_ZERO_ADDRESS.sub('', history[i - 1].get('content', '')))):
                 if clean and clean[-1] is history[i - 1]:
                     clean.pop()
@@ -535,7 +617,8 @@ class _EchoGuard:
         self.short_call = short_call and not repeat
         self.preview = preview and self.short_call
         self.brief = bool(compact and _BRIEF_REPLY.search(question))
-        self.one_word = self.short_call and _one_word_reply(question)
+        self.literal = bool(_LITERAL_REQUEST.search(question))
+        self.one_word = self.short_call and not self.literal and _one_word_reply(question)
         self.requested_question = bool(_REQUESTS_QUESTION.search(
             re.sub(r"\bno (?:follow[ -]?up(?: questions?)?|questions?)\b", "", question, flags=re.I)))
         self.trim_offer = bool(self.short_call and compact and previous and not self.requested_question
@@ -547,8 +630,13 @@ class _EchoGuard:
         self.previous = _RecentReplies()
         self.question = ''
         self.intros = tuple(block + ' ' for block in (INTRO, _PERSON_INTRO) if block in previous)
-        self.keep_intro = repeat or self.requested_question or bool(_KEEP_INTRO.search(question))
-        if not repeat:
+        self.retain_identity = repeat or self.literal or bool(_RECALL_OR_PRIVACY.search(question))
+        self.keep_intro = self.retain_identity or self.requested_question or bool(_KEEP_INTRO.search(question))
+        self.omit_intros = self.short_call and compact and not self.keep_intro and not _KEEP_WORDS.search(question)
+        self.replay_history = frozenset(
+            answer.strip() for answer in previous[-10:] if len(answer) <= 1600
+        ) if self.omit_intros and self.intros else ()
+        if not repeat and not self.literal:
             for old in previous:
                 self.previous.add(_words(old))
             words = _words(question)
@@ -587,11 +675,16 @@ class _EchoGuard:
             self.emit('delta', self._fresh_text(self.buffer))
             self.buffer = ''
             return
+        if self.short_call and kind == 'message' and self.omit_intros and 'spoken' not in value:
+            content = value.get('content', '')
+            fresh = _without_replay_tail(content, self.replay_history)
+            if fresh != content:
+                value = dict(value, content=fresh)
         if kind == 'message' and self.intros and value.get('content', '').startswith(self.intros):
             fresh = self._fresh_text(value['content'])
             if fresh != value['content']:
                 value = dict(value, content=fresh)
-            elif self.short_call:
+            elif self.short_call and not self.literal:
                 # Keep quoted, structured or requested introductions intact.
                 self.short_call = False
         if self.short_call and kind == 'message':
@@ -601,8 +694,9 @@ class _EchoGuard:
             # asked for one word. Keep all corrections, quotes and numbers.
             if self.one_word and len(content) <= 1600 and (loop := _WORD_LOOP.fullmatch(content.strip())):
                 content = loop[1]
-            cleaned = _clean_call_answer(content, self.fragments,
-                                         trim_offer=self.trim_offer, requested_question=self.requested_question, brief=self.brief)
+            cleaned = content if self.literal else _clean_call_answer(
+                content, self.fragments, trim_offer=self.trim_offer,
+                requested_question=self.requested_question, brief=self.brief)
             if not cleaned:
                 self.echo = True
                 return
@@ -621,8 +715,15 @@ class _EchoGuard:
                 return
             self.buffer = self._fresh_text(self.buffer)
         else:
-            answer = _words(value.get('content', ''))
-            if (self.question and answer == self.question) or self.previous.matches(answer):
+            text = value.get('content', '')
+            answer = _words(text)
+            # An attributed quote or a necessary caveat can share almost its
+            # entire ending with an intro. After the paragraph check, compare
+            # those structured replies exactly instead of dropping the prefix.
+            attributed = (self.short_call and '\n' in text.strip()
+                          and any(block.rstrip() in text for block in self.intros))
+            repeated = answer in self.previous.exact if attributed else self.previous.matches(answer)
+            if (self.question and answer == self.question) or repeated:
                 self.echo = True
                 return
         self.checking = False
@@ -883,7 +984,9 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
                   'Only describe yourself if directly asked. You cannot see the caller. '
                   'Only report actions confirmed in this turn. Never invent a search, action or statistic. '
                   'Prefer a direct statement. Leave out generic follow-up questions and offers. '
-                  + CALL_STYLES[style][1])
+                  # A style cue such as "riff on a detail" conflicts with a
+                  # one-word request and can cause a lengthy spoken aside.
+                  + ('' if one_word else CALL_STYLES[style][1]))
         if model in CALL_MODELS:
             if not one_word:
                 prompt += ' Aim for under thirty words.'
@@ -905,9 +1008,9 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
     short_call = model in CALL_MODELS and not (detailed or check or query)
     guard = _EchoGuard(question, emit, previous_answers, short_call=short_call,
                        compact=compact, preview=preview)
-    context = _call_context(history)
+    context = _call_context(history, omit_intros=guard.omit_intros)
     if faceless:
-        context = _zero_context(context)
+        context = _zero_context(context, retain_identity=guard.retain_identity)
     conversational_reply(url, model, context, stop, guard, performance, stream,
                          focus=focus, system_prompt=prompt)
     if guard.echo and not stop.is_set():

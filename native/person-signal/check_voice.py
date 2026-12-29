@@ -70,7 +70,7 @@ def compare(got, expected):
 
 def check(compiler, library):
     with tempfile.TemporaryDirectory() as work:
-        bindings = {'voice': 'pcm8:u8,pcm16:i16,pcm32:i32,pcmf:f32,save_pcm', 'joints': 'submit', 'fingers': 'place,coverage:u16:2d,band:u16:2d',
+        bindings = {'wav16': 'source:u8,original:i16,emit:i16', 'voice': 'pcm8:u8,pcm16:i16,pcm32:i32,pcmf:f32,save_pcm', 'joints': 'submit', 'fingers': 'place,coverage:u16:2d,band:u16:2d',
                     'mouth': 'slot:u8,weight:f32,normalize:f32,sample:f32:2d,project:f32:2d,run:i16:2d'}
         for name, ports in bindings.items():
             source = HERE / (name+'.zm')

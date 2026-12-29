@@ -297,14 +297,18 @@ class ComputerTools:
 
     def _visible_matches(self, expected):
         """A filtered or stale snapshot cannot establish uniqueness or a new result."""
-        self._validate_window()
-        items = self.window.iter_descendants() if self.native else self.window.descendants()
         deadline = time.monotonic() + 3
-        for index, control in enumerate(islice(items, _MAX_SCANNED_CONTROLS + 1)):
+
+        def check_budget(index=0):
             if self.cancel.is_set():
                 raise InterruptedError('Computer control stopped.')
             if index >= _MAX_SCANNED_CONTROLS or time.monotonic() >= deadline:
                 raise ValueError('Could not inspect the whole window. No input sent. Inspect again and use a control id.')
+
+        self._validate_window()
+        items = self.window.iter_descendants() if self.native else self.window.descendants()
+        for index, control in enumerate(islice(items, _MAX_SCANNED_CONTROLS + 1)):
+            check_budget(index)
             try:
                 if control.element_info.element.CurrentIsPassword or not control.is_visible():
                     continue
@@ -312,7 +316,11 @@ class ComputerTools:
             except Exception as exc:
                 raise ValueError('Controls changed during the label check. No input sent. Inspect again.') from exc
             if present:
+                check_budget()
                 yield control
+        # A slow final label or iterator exhaustion has no following row to
+        # check. In particular, it cannot prove a result is still absent.
+        check_budget()
 
     def _verify_choice(self, observed, action, value):
         """Read the selected state on the same control without returning its contents."""
@@ -457,6 +465,10 @@ class ComputerTools:
                 current = None
                 issue = 'The target changed after a scroll step. Inspect the intended pane before continuing.'
                 break
+        # A provider can complete the final request or readback after Stop.
+        # There may be no next step to observe cancellation.
+        if self.cancel.is_set():
+            raise InterruptedError('Computer control stopped. Input may already have occurred.')
         moved = current != start if current is not None and start is not None else None
         receipt = {'input_delivered': bool(sent), 'direction': direction, 'steps_sent': sent,
                    'scrolled': moved, 'before_percent': start, 'after_percent': current,
@@ -557,32 +569,148 @@ class ComputerTools:
         deadline = time.monotonic() + 6
         previous = None
         identity = self.window_identity
-        confirmed = False
+        confirmed = truncated = False
         try:
-            while True:
-                snapshot = json.loads(self.execute('inspect', handle, expected))
+            while time.monotonic() < deadline:
+                if self.cancel.is_set():
+                    raise InterruptedError('Computer control stopped.')
+                snapshot = self._inspect(handle, expected, wait_until=deadline)
+                if self.cancel.is_set():
+                    raise InterruptedError('Computer control stopped.')
                 if identity is not None and self.window_identity != identity:
                     self.window = None
                     raise ValueError('The inspected window was replaced during the wait. List windows again.')
-                matches = [row for row in snapshot['controls']
-                           if self.controls[row['id']].name.casefold() == expected.casefold()]
+                truncated = snapshot['scan_truncated']
+                # A UIA call can block beyond the budget. Its late result
+                # must never confirm a submission or leave an actionable ID.
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                matches = snapshot['controls']
                 if matches and (not stable or previous == (handle, self.window_identity)):
                     result = json.dumps({'observed':True,'handle':handle,'expected':expected,'controls':matches,
-                                         **({'stable':True} if stable else {})})
+                                         **({'stable':True} if stable else {}),
+                                         **({'scan_truncated':True} if truncated else {})})
                     confirmed = True
                     return result
-                if time.monotonic() >= deadline:
-                    return json.dumps({'observed':False,'handle':handle,'expected':expected,
-                                       'scan_truncated':snapshot['scan_truncated'],
-                                       'next':'Wait again or inspect the window before sending any input.'})
                 previous = (handle, self.window_identity) if matches else None
-                if self.cancel.wait(.2):
+                if self.cancel.wait(min(.2, remaining)):
                     raise InterruptedError('Computer control stopped.')
+            return json.dumps({'observed':False,'handle':handle,'expected':expected,
+                               'scan_truncated':truncated,
+                               'next':'Wait again or inspect the window before sending any input.'})
         finally:
             if not confirmed:
                 # Polling refreshes a filtered snapshot internally. Never let a
                 # failed poll make an unconfirmed submission actionable again.
                 self._forget_snapshot()
+
+    def _inspect(self, target, value, *, wait_until=None):
+        """Refresh the selected window, using exact labels for bounded result waits."""
+        self._forget_snapshot()
+        selector=str(target).strip()
+        title_match=False
+        if not selector and self.window is not None:
+            selector=str(self.window_handle)
+        if selector not in self.handles:
+            ids=[key for key,title in self.window_titles.items() if selector and title.casefold()==selector.casefold()]
+            if len(ids)>1:
+                raise ValueError('This window title is ambiguous. Inspect its returned handle.')
+            if not ids:
+                raise ValueError('List windows first, then inspect a returned handle or exact title.')
+            selector=ids[0];title_match=True
+        handle=int(selector)
+        if self.native and self._process(handle)!=self.window_processes.get(handle):
+            raise ValueError('The listed window changed ownership. List windows again.')
+        self.window=self.desktop.window(handle=handle).wrapper_object()
+        if self.window.handle != handle or not self.window.is_visible() or not self.window.is_enabled():
+            self.window=None
+            raise ValueError('The listed window is now hidden, disabled or replaced. List windows again.')
+        self.window_handle=handle
+        self.window_title=self._title()
+        if title_match and self.window_title[:200]!=self.window_titles[selector]:
+            self.window=None
+            raise ValueError('The listed window title changed. List windows again.')
+        self.window_identity=_runtime_id(self.window.element_info)
+        self.window_bounds=_bounds(self.window.rectangle())
+        self.focused_identity=None
+        entries=[];snapshot=uuid.uuid4().hex[:12]
+        controls={}
+        query=str(value).strip().casefold()
+        self.filtered=bool(query)
+        exact = wait_until is not None
+        scroll_only = not exact and query == '@scroll'
+        window_scroll=_scroll_info(self.window)
+        items=self.window.iter_descendants() if self.native else self.window.descendants()
+        deadline = wait_until if exact else time.monotonic() + 8
+        truncated=False
+        for index,control in enumerate(islice(items,_MAX_SCANNED_CONTROLS+1)):
+            if index>=_MAX_SCANNED_CONTROLS or time.monotonic()>=deadline or len(entries)>=_MAX_CONTROLS:
+                truncated=True
+                break
+            if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
+            try:
+                info=control.element_info
+                if info.element.CurrentIsPassword:continue
+                role=info.control_type
+                name=_label(control)
+                # Filter before the row limit. A page of "Already..." rows
+                # must not hide a later exact "Ready" result. A wait treats
+                # even the @scroll query as literal visible text.
+                if exact:
+                    if name.casefold() != query:
+                        continue
+                elif query and not scroll_only and query not in name.casefold() and query not in role.casefold():
+                    continue
+                if not control.is_visible():continue
+                scroll=_scroll_info(control) if role in _SCROLL_ROLES or scroll_only else {}
+                if scroll_only and not scroll:continue
+                key=f'{snapshot}:{len(entries)}'
+                bounds=_bounds(control.rectangle())
+                aid=getattr(info,'automation_id',None)
+                observed=ObservedControl(control,name,role,_runtime_id(info),bounds,aid if isinstance(aid,str) else '')
+                entry = {'id': key, 'name': name[:300], 'type': observed.role,
+                         'enabled': bool(control.is_enabled()), 'bounds': list(bounds)}
+                if scroll:
+                    entry['scroll_percent']=scroll
+                try:
+                    if info.element.CurrentHasKeyboardFocus == 1:
+                        entry['focused'] = True
+                        self.focused_identity = observed.runtime_id
+                except Exception:
+                    pass
+                if observed.role == 'CheckBox':
+                    try:
+                        state = control.get_toggle_state()
+                        if type(state) is int and state in (0, 1, 2):
+                            entry['checked'] = ('off', 'on', 'mixed')[state]
+                    except Exception:
+                        pass  # A visible checkbox can lack the Toggle pattern.
+                if observed.role in _ITEM_ROLES:
+                    try:
+                        state=control.is_selected()
+                        if state in (0,1):
+                            entry['selected']=bool(state)
+                    except Exception:
+                        pass
+                entries.append(entry)
+                controls[key] = observed
+            except Exception:
+                truncated=True
+                continue
+        self._validate_window()
+        self.controls=controls
+        self.scan_truncated=truncated
+        self.observed=time.monotonic()
+        targeting = ('Scan incomplete. Use a control id or inspect with a narrower filter.' if truncated else
+                     'Use a control id or unique exact name from this snapshot.')
+        return {
+            'title': self.window_title[:300], 'handle': str(self.window_handle),
+            'window_bounds': list(self.window_bounds), 'controls': entries,
+            'scan_truncated': truncated, **({'scroll_percent': window_scroll} if window_scroll else {}),
+            'instruction': targeting + ' Input spends it. Inspect again with no target to refresh this window. '
+                                       'Point clicks require a fresh screenshot.',
+        }
 
     def execute(self, action, target='', value=''):
         if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
@@ -613,97 +741,7 @@ class ComputerTools:
                 raise ValueError('The window changed during the search. Find it again.')
             return json.dumps({'observed':True,**result})
         if action=='inspect':
-            self._forget_snapshot()
-            selector=str(target).strip()
-            title_match=False
-            if not selector and self.window is not None:
-                selector=str(self.window_handle)
-            if selector not in self.handles:
-                ids=[key for key,title in self.window_titles.items() if selector and title.casefold()==selector.casefold()]
-                if len(ids)>1:
-                    raise ValueError('This window title is ambiguous. Inspect its returned handle.')
-                if not ids:
-                    raise ValueError('List windows first, then inspect a returned handle or exact title.')
-                selector=ids[0];title_match=True
-            handle=int(selector)
-            if self.native and self._process(handle)!=self.window_processes.get(handle):
-                raise ValueError('The listed window changed ownership. List windows again.')
-            self.window=self.desktop.window(handle=handle).wrapper_object()
-            if self.window.handle != handle or not self.window.is_visible() or not self.window.is_enabled():
-                self.window=None
-                raise ValueError('The listed window is now hidden, disabled or replaced. List windows again.')
-            self.window_handle=handle
-            self.window_title=self._title()
-            if title_match and self.window_title[:200]!=self.window_titles[selector]:
-                self.window=None
-                raise ValueError('The listed window title changed. List windows again.')
-            self.window_identity=_runtime_id(self.window.element_info)
-            self.window_bounds=_bounds(self.window.rectangle())
-            self.focused_identity=None
-            entries=[];snapshot=uuid.uuid4().hex[:12]
-            controls={}
-            query=str(value).strip().casefold()
-            self.filtered=bool(query)
-            window_scroll=_scroll_info(self.window)
-            items=self.window.iter_descendants() if self.native else self.window.descendants()
-            deadline=time.monotonic()+8
-            truncated=False
-            for index,control in enumerate(islice(items,_MAX_SCANNED_CONTROLS+1)):
-                if index>=_MAX_SCANNED_CONTROLS or time.monotonic()>deadline or len(entries)>=_MAX_CONTROLS:
-                    truncated=True
-                    break
-                if self.cancel.is_set():raise InterruptedError('Computer control stopped.')
-                try:
-                    info=control.element_info
-                    if info.element.CurrentIsPassword:continue
-                    role=info.control_type
-                    name=_label(control)
-                    if query and query!='@scroll' and query not in name.casefold() and query not in role.casefold():continue
-                    if not control.is_visible():continue
-                    scroll=_scroll_info(control) if role in _SCROLL_ROLES or query=='@scroll' else {}
-                    if query=='@scroll' and not scroll:continue
-                    key=f'{snapshot}:{len(entries)}'
-                    bounds=_bounds(control.rectangle())
-                    aid=getattr(info,'automation_id',None)
-                    observed=ObservedControl(control,name,role,_runtime_id(info),bounds,aid if isinstance(aid,str) else '')
-                    entry = {'id': key, 'name': name[:300], 'type': observed.role,
-                             'enabled': bool(control.is_enabled()), 'bounds': list(bounds)}
-                    if scroll:
-                        entry['scroll_percent']=scroll
-                    try:
-                        if info.element.CurrentHasKeyboardFocus == 1:
-                            entry['focused'] = True
-                            self.focused_identity = observed.runtime_id
-                    except Exception:
-                        pass
-                    if observed.role == 'CheckBox':
-                        try:
-                            state = control.get_toggle_state()
-                            if type(state) is int and state in (0, 1, 2):
-                                entry['checked'] = ('off', 'on', 'mixed')[state]
-                        except Exception:
-                            pass  # A visible checkbox can lack the Toggle pattern.
-                    if observed.role in _ITEM_ROLES:
-                        try:
-                            state=control.is_selected()
-                            if state in (0,1):
-                                entry['selected']=bool(state)
-                        except Exception:
-                            pass
-                    entries.append(entry)
-                    controls[key] = observed
-                except Exception:
-                    truncated=True
-                    continue
-            self._validate_window()
-            self.controls=controls
-            self.scan_truncated=truncated
-            self.observed=time.monotonic()
-            targeting = ('Scan incomplete. Use a control id or inspect with a narrower filter.' if truncated else
-                         'Use a control id or unique exact name from this snapshot.')
-            return json.dumps({'title':self.window_title[:300],'handle':str(self.window_handle),'window_bounds':list(self.window_bounds),'controls':entries,'scan_truncated':truncated,
-                               **({'scroll_percent':window_scroll} if window_scroll else {}),
-                               'instruction':targeting+' Input spends it. Inspect again with no target to refresh this window. Point clicks require a fresh screenshot.'})
+            return json.dumps(self._inspect(target, value))
         if action == 'wait_for':
             return self._wait_for(target, value)
         if action=='wait':
@@ -1003,26 +1041,40 @@ class ComputerSession:
         finally:
             child.close()
 
+    def _reply_budget(self, deadline):
+        # A ready pipe can still contain an expired response. Reject it and
+        # retire the worker so its old observation cannot authorize more input.
+        if self.cancel.is_set():
+            self.close()
+            raise InterruptedError('Computer control stopped. Input may already have occurred.')
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            self.close()
+            raise RuntimeError(f'Windows accessibility exceeded {_CALL_TIMEOUT:g} seconds. '
+                               'List windows and inspect the target again before retrying. '
+                               'Input may already have occurred.')
+        return remaining
+
     def execute(self, action, target='', value=''):
         if self.cancel.is_set():self.close();raise InterruptedError('Computer control stopped.')
         if not self.process or not self.process.is_alive():
             self.close()
             if action not in ('windows','find_window'):raise RuntimeError('The computer worker ended. List windows again before taking any action.')
             self._start()
-        deadline=time.monotonic()+_CALL_TIMEOUT
+        if self.cancel.is_set():  # May have changed during startup or is_alive().
+            self.close()
+            raise InterruptedError('Computer control stopped before dispatch.')
+        deadline = time.monotonic() + _CALL_TIMEOUT
         try:
-            self.pipe.send((action,target,value))
-            while not self.pipe.poll(.1):
-                if self.cancel.is_set():
-                    self.close()
-                    raise InterruptedError('Computer control stopped. Input may already have occurred.')
-                if time.monotonic()>deadline:
-                    self.close()
-                    raise RuntimeError('Windows accessibility exceeded 20 seconds. List windows and inspect the target again before retrying; input may already have occurred.')
-            if self.cancel.is_set():
-                self.close()
-                raise InterruptedError('Computer control stopped. Input may already have occurred.')
-            ok,result=self.pipe.recv()
+            self.pipe.send((action, target, value))
+            remaining = self._reply_budget(deadline)
+            while True:
+                ready = self.pipe.poll(min(.1, remaining))
+                remaining = self._reply_budget(deadline)
+                if ready:
+                    ok, result = self.pipe.recv()
+                    self._reply_budget(deadline)
+                    break
         except (EOFError, OSError) as exc:
             if isinstance(exc,InterruptedError):raise
             self.close()
