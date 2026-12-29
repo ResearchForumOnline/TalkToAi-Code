@@ -84,6 +84,7 @@ def pyinstaller(target, work, icon=None):
     data.append(f'{ROOT / "native/zmath/local_inference.zm"}{separator}native/zmath')
     data.append(f'{ROOT / "native/zmath/quantum_pairs.zm"}{separator}native/zmath')
     data.append(f'{ROOT / "native/person-signal/voice.zm"}{separator}native/person-signal')
+    data.append(f'{ROOT / "native/person-signal/wav16.zm"}{separator}native/person-signal')
     data.append(f'{ROOT / "native/person-signal/joints.zm"}{separator}native/person-signal')
     data.append(f'{ROOT / "native/person-signal/fingers.zm"}{separator}native/person-signal')
     data.append(f'{ROOT / "native/person-signal/mouth.zm"}{separator}native/person-signal')

@@ -37,6 +37,7 @@ $samples += '--add-data', ((Join-Path $root 'native/zmath/call_speech.zm') + ';n
 $samples += '--add-data', ((Join-Path $root 'native/zmath/local_inference.zm') + ';native/zmath')
 $samples += '--add-data', ((Join-Path $root 'native/zmath/quantum_pairs.zm') + ';native/zmath')
 $samples += '--add-data', ((Join-Path $root 'native/person-signal/voice.zm') + ';native/person-signal')
+$samples += '--add-data', ((Join-Path $root 'native/person-signal/wav16.zm') + ';native/person-signal')
 $samples += '--add-data', ((Join-Path $root 'native/person-signal/joints.zm') + ';native/person-signal')
 $samples += '--add-data', ((Join-Path $root 'native/person-signal/fingers.zm') + ';native/person-signal')
 $samples += '--add-data', ((Join-Path $root 'native/person-signal/mouth.zm') + ';native/person-signal')

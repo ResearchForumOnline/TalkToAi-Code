@@ -1797,7 +1797,7 @@
   },
   {
     "path": "scripts/build-desktop-app.py",
-    "sha256": "7241a04209fa470b2f13ee259c7574c4a89a6d445722222c450e24526b326908"
+    "sha256": "ed1bc1882a9ab21a3426bede70469806dbed3dd7e639aeffabcf22080e0dc53f"
   },
   {
     "path": "scripts/build-person-signal.py",
@@ -2137,7 +2137,7 @@
   },
   {
     "path": "store/build-payload.ps1",
-    "sha256": "444930ada50ef9650b41c12c3b7358995e98aba8e0d2fc9a0680bba06d95a7ba"
+    "sha256": "b6b99c4393e45fa89261ce0fc1b8a247c46640d65ba7076ceac77248d31d7941"
   },
   {
     "path": "store_update.py",
