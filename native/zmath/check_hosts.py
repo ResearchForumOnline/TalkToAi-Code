@@ -21,6 +21,14 @@ def check(compiler):
             if out.read_bytes() != (root / host).read_bytes():
                 raise SystemExit(f'{host} differs from a fresh {source.name} export')
             print(f'Verified {host}')
+    # The simulator shares one precomputed set of basis orbits. Generate
+    # the data offline so a circuit never needs to start a compiler.
+    pairs = here / 'quantum_pairs.zm'
+    subprocess.run([compiler, 'check', pairs], check=True, timeout=15)
+    plan = subprocess.check_output([compiler, 'run', pairs], timeout=15)
+    if plan != (root / 'quantum_pairs.py').read_bytes():
+        raise SystemExit('quantum_pairs.py differs from a fresh quantum_pairs.zm export')
+    print('Verified quantum_pairs.py')
 
 
 if __name__ == '__main__':

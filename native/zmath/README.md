@@ -103,18 +103,28 @@ The desktop app runs three more ZMath Code programs in process. Windows, macOS a
 - The call program also steers the mouth clock and controls the hold after a delayed hand gesture. Times are integer nanoseconds. Only a painted, visible frame can confirm a finger count. A delayed count gets its own readable interval without rewinding speech or body motion. Qt owns the frame timer, input, drawing and visibility checks.
 - [pc_policy.zm](pc_policy.zm) uses read-only vectors of up to five comparisons to decide when field observations agree, whether a checkbox should change and whether scrolling settled. The host validates the target and owns every action.
 
-Verify all three checked-in modules using a trusted 0.1.14 compiler. The script emits into a fresh directory and compares the exact bytes. Run from the project root with the desktop dependencies installed.
+## Local quantum circuits
+
+[quantum_pairs.zm](quantum_pairs.zm) generates the 92 patterns for one target bit and up to two controls in an eight-qubit basis. For smaller widths the simulator uses only a prefix. It fills in the fixed bits to find each affected pair once, then caches the index pairs for subsequent gates and measurements. Only indices are cached. Each request starts in the all-zero state.
+
+For example, in `/quantum 3 | h 0 | cx 0 2`, the CX gate visits pairs (1, 5) and (3, 7). Its control is qubit 0 and its target is qubit 2. The app performs complex arithmetic locally on the CPU. It keeps tiny amplitudes and the signs of computed zeros. The dense reference in [test_quantum_pairs.py](../../test_quantum_pairs.py) compares both components of every amplitude, including full 64-gate circuits.
+
+## Reproduce the generated Python modules
+
+Verify the three decision modules and the circuit table using a trusted 0.1.14 compiler. The script compares each output byte for byte. Run from the project root with the desktop dependencies installed.
 
 ~~~sh
 python -I -B native/zmath/check_hosts.py PATH/TO/zmath
+python -m unittest test_quantum_pairs test_agent_focus
 python -m unittest test_local_inference test_auto_tune test_conversation
 python -m unittest test_pc_policy test_call_speech test_call_fingers test_windows_pcm
 ~~~
 
-To regenerate, choose an empty output directory and run the corresponding command. Review the differences before replacing the project files. The compiler refuses to overwrite an existing file.
+To regenerate, choose an empty output directory and run the corresponding command. Review the differences before replacing the project files. The three emit-host commands refuse to overwrite an existing file. The final command writes the table using shell redirection.
 
 ~~~sh
 zmath emit-host native/zmath/local_inference.zm -o OUT/local_inference_zm.py
 zmath emit-host native/zmath/call_speech.zm -o OUT/call_speech.py
 zmath emit-host native/zmath/pc_policy.zm -o OUT/pc_policy_zm.py
+zmath run native/zmath/quantum_pairs.zm > OUT/quantum_pairs.py
 ~~~

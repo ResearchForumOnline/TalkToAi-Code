@@ -4,12 +4,18 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [9.9 release notes](store/RELEASE_NOTES_1.18.6.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [9.9 release notes](store/RELEASE_NOTES_1.18.7.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
 
-## New in 9.9.6
+## New in 9.9.7
+
+* **Spend less time waiting for speech.** AI Person and Agent Zero can prepare one likely opening while the local model finishes. TalkToAi plays it only when it matches the accepted answer. Interrupting a reply cancels outdated speech while keeping the Kokoro voice ready.
+* **Give a one-word answer once.** The call can catch a model that repeats the same word across blank lines when you asked for just one word. A different answer or a request for repetition stays intact.
+* **Simulate small circuits locally.** The built-in `/quantum` command uses a ZMath Code plan to find the active pairs of amplitudes. Try `/quantum ghz 8`. [See how the code is checked](native/zmath/README.md).
+
+### Also included since 9.9.5
 
 * **Hear the first phrase sooner.** Agent Zero and AI Person can split long replies at a natural pause. Interrupting a Kokoro reply cancels stale synthesis while keeping the local voice ready. In the call menu, choose **Warm up model and voice before calling** to prepare both without opening the microphone.
-* **Check local ZChip models faster.** TalkToAi can verify two groups of protected weight ranges at the same time. On one PC the median verification time for SpectraMind Q ZChip Fit 3 dropped from 2.12 s to 1.11 s over eight paired runs. [See the benchmark and its limits](native/zmath/FIT3-BENCHMARK.md).
+* **Check local ZChip models faster.** TalkToAi can verify two groups of protected weight ranges at the same time. On one PC the median verification time for SpectraMind Q ZChip Fit 3 dropped from 2.00 s to 0.97 s over eight paired runs. [See the benchmark and its limits](native/zmath/FIT3-BENCHMARK.md).
 * **Spend less CPU time animating calls.** New ZMath routines process blocks of audio samples and narrow the area the renderer checks for hand and mouth movement. [How the renderer works](native/person-signal/README.md).
 
 ## New in 9.9.5
@@ -86,7 +92,7 @@ The desktop call renderer computes the current pose from timing, audio levels an
 
 **Video options → Ultra motion** targets 30 frames per second. Low power targets 15. Turn off **Motion** for a still picture. To build from source, run `python scripts/build-person-signal.py native` with a C++ compiler before launching the app. Without that library the portraits and hand controls use simplified fallbacks.
 
-Run `python studio.py --agent-zero` to launch the separate Agent Zero edition. For a Windows build, run `./store/build-payload.ps1 -BuildName 9.9.6-zero -AgentZero` in the normal Windows build environment. Its settings and call histories live under `TalkToAiCode-AgentZero` in the local application data directory. It reads installed voice engine locations on first use. The standard edition keeps its own profile.
+Run `python studio.py --agent-zero` to launch the separate Agent Zero edition. For a Windows build, run `./store/build-payload.ps1 -BuildName 9.9.7-zero -AgentZero` in the normal Windows build environment. Its settings and call histories live under `TalkToAiCode-AgentZero` in the local application data directory. It reads installed voice engine locations on first use. The standard edition keeps its own profile.
 
 The separate edition starts with [Agent Zero](https://huggingface.co/shafire/Agent-Zero-GGUF) for the hooded character and Studio, and [AI Person Agent Zero](https://huggingface.co/shafire/AI-Person-Agent-Zero-GGUF) for the original character. The local Ollama tags are `agent-zero:iq4-xs` and `ai-person-agent-zero:iq4-xs`. Weights are separate. If a tag is unavailable, open **Models** or pick **Auto**. Studio starts at **Max** effort in this profile. In calls, **Deep dive** requests more detail and **Quick chat** skips extra review.
 

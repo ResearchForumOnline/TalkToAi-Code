@@ -1,0 +1,52 @@
+# Compile active basis pairs for TalkToAi's 1 to 8 qubit CPU simulator.
+# Regenerate in a fresh directory with ZMath Code 0.1.14, then compare:
+# zmath run native/zmath/quantum_pairs.zm > quantum_pairs.py
+#
+# Fixing the target and zero, one or two controls leaves 7, 6 or 5 free
+# bits at width 8. Each orbit under a target flip has one low endpoint.
+# The same row handles swaps by using distinct fixed bits on each end.
+# The first 2^(n-fixed) entries cover exactly the n-qubit circuit.
+
+fn nibble(x: i64):
+    assert(x >= 0 and x < 16)
+    if x < 10:
+        print!(x)
+    elif x == 10:
+        print!("a")
+    elif x == 11:
+        print!("b")
+    elif x == 12:
+        print!("c")
+    elif x == 13:
+        print!("d")
+    elif x == 14:
+        print!("e")
+    else:
+        print!("f")
+
+fn main():
+    print("# Generated from native/zmath/quantum_pairs.zm with ZMath Code 0.1.14.")
+    print("# Keys fix the operand bits. Each byte is a basis with those bits zero.")
+    print("BASES = {")
+    let rows = 0
+    for mask in range(1,256):
+        let fixed = 0
+        for bit in range(8):
+            fixed += (mask >> bit) & 1
+        if fixed <= 3:
+            print!("    ",mask,": bytes.fromhex(")
+            let count = 0
+            for basis in range(256):
+                if (basis & mask) == 0:
+                    if count % 32 == 0:
+                        print!("\n        '")
+                    nibble(basis >> 4)
+                    nibble(basis & 15)
+                    if count % 32 == 31:
+                        print!("'")
+                    count += 1
+            assert(count == (256 >> fixed))
+            print("),")
+            rows += 1
+    assert(rows == 92)
+    print("}")

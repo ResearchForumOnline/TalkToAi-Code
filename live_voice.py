@@ -20,6 +20,16 @@ from call_speech import zmath_call as speech_rule
 _IGNORE, _CHECK_STOP, _SUBMIT, _INTERRUPT, _TRY_GESTURE = range(5)
 
 
+# Count standalone initials commonly pronounced letter by letter. Leave
+# ordinary capitals and pieces of a model tag or filename unchanged.
+_INITIALS = re.compile(r'(?<![\w./:+-])(?:AI|API|CPU|GPU|LLM|PC|SSD|UI|USB)(?![\w./:+-])')
+
+
+def _spoken_cost(text):
+    return (len(text) + 4 * sum(ch.isdigit() for ch in text)
+            + 2 * sum(map(len, _INITIALS.findall(text))))
+
+
 def _opening_pause(phrase):
     """Score possible first breath groups before queuing the two clips."""
     if not 20 <= len(phrase) <= 192:
@@ -28,7 +38,7 @@ def _opening_pause(phrase):
     body = re.sub(r'\s+\([^()]*\)[.!?]?\s*$', '', phrase)
     if any(char in body for char in '()[]{}"/'):
         return None
-    if len(phrase) + 4 * sum(ch.isdigit() for ch in phrase) < 60:
+    if _spoken_cost(phrase) < 60:
         return None
     words = list(re.finditer(r'\S+', phrase))
     # Whole answers with an introductory clause can arrive in a single
@@ -58,8 +68,8 @@ def _opening_pause(phrase):
             continue
         pos = words[i-1].end()
         left, right = phrase[:pos], phrase[words[i].start():]
-        rank = speech_rule('opening_pause', len(left) + 4 * sum(c.isdigit() for c in left),
-                           len(right) + 4 * sum(c.isdigit() for c in right), i, len(words)-i, kind)
+        rank = speech_rule('opening_pause', _spoken_cost(left), _spoken_cost(right),
+                           i, len(words)-i, kind)
         if rank > score:
             best, score = pos, rank
     return best
@@ -349,6 +359,7 @@ class SpeechOutput(QObject):
         self.warm_preference = None
         self.pending = deque()
         self.waiting, self.ready = {}, {}
+        self.opening = None
         self.serial = 0
         self.current = None
         self.input_done = False
@@ -372,10 +383,45 @@ class SpeechOutput(QObject):
             self.runner = Renderer(self, self.state, self.backend, args)
             self.runner.start()
 
+    def prepare_opening(self, text):
+        """Render at most one possible first clip. Only add() can authorize playback."""
+        if (self.backend != 'kokoro' or not self.persona or not self.runner or self.pending
+                or self.current or self.waiting or self.input_done):
+            return
+        text = spoken_text(text)
+        if not text or len(text) > 112 or not any(c.isalnum() for c in text):
+            return
+        if self.opening and text == self.opening[1]:
+            return
+        self._forget_opening()
+        self.serial += 1
+        self.opening = self.serial, text
+        self.runner.jobs.put(self.opening)
+
+    def _forget_opening(self):
+        if self.opening:
+            identifier, _ = self.opening
+            self.opening = None
+            if self.runner:
+                self.runner.retire(identifier)
+            clip = self.ready.pop(identifier, None)
+            if clip:
+                _discard_wav(clip[0])
+
     def add(self, text):
         if not (text := spoken_text(text)):
             return
         self.warm()
+        if self.opening:
+            identifier, expected = self.opening
+            if text == expected:
+                self.opening = None
+                self.waiting[identifier] = text
+                if identifier in self.ready:
+                    self.prepared.emit(*self.ready[identifier])
+                self._pump()
+                return
+            self._forget_opening()
         self.serial += 1
         self.pending.append((self.serial, text))
         self._pump()
@@ -434,11 +480,13 @@ class SpeechOutput(QObject):
             self.drained.emit()
 
     def finish(self):
+        self._forget_opening()
         self.input_done = True
         self._pump()
 
     def _ready(self, runner, job, result):
-        if runner is not self.runner or job not in self.waiting or job in self.ready:
+        held = self.opening and job == self.opening[0]
+        if runner is not self.runner or (job not in self.waiting and not held) or job in self.ready:
             # A repeated delivery can reference the very same WAV. Its current
             # owner must finish using it before it is removed.
             file = result[0]
@@ -447,6 +495,8 @@ class SpeechOutput(QObject):
                 _discard_wav(file)
             return
         self.ready[job] = result
+        if held:
+            return
         self.prepared.emit(*result)
         self._pump()
 
@@ -481,7 +531,7 @@ class SpeechOutput(QObject):
     def _fallback(self, runner, message):
         if runner is not self.runner:
             return
-        self.runner = None
+        self.runner = self.opening = None
         self.pending.extendleft(reversed(list(self.waiting.items())))
         self.waiting.clear()
         for file, _track in self.ready.values():
@@ -507,7 +557,7 @@ class SpeechOutput(QObject):
         self.sync_timer.stop()
         self.deadline.stop()
         self.input_done = False
-        self.current = None
+        self.current = self.opening = None
         self.pending.clear()
         self.waiting.clear()
         for file, _track in self.ready.values():

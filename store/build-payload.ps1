@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$BuildName = '9.9.6', [string]$OutputDirectory = '', [string]$AssetCollection = '', [switch]$AgentZero)
+param([string]$BuildName = '9.9.7', [string]$OutputDirectory = '', [string]$AssetCollection = '', [switch]$AgentZero)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($BuildName -notmatch '^\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+)?$') { throw 'BuildName must identify the source release.' }
@@ -35,6 +35,7 @@ $samples += '--add-data', ((Join-Path $root 'native/zmath/arithmetic.zm') + ';na
 $samples += '--add-data', ((Join-Path $root 'native/zmath/pc_policy.zm') + ';native/zmath')
 $samples += '--add-data', ((Join-Path $root 'native/zmath/call_speech.zm') + ';native/zmath')
 $samples += '--add-data', ((Join-Path $root 'native/zmath/local_inference.zm') + ';native/zmath')
+$samples += '--add-data', ((Join-Path $root 'native/zmath/quantum_pairs.zm') + ';native/zmath')
 $samples += '--add-data', ((Join-Path $root 'native/person-signal/voice.zm') + ';native/person-signal')
 $samples += '--add-data', ((Join-Path $root 'native/person-signal/joints.zm') + ';native/person-signal')
 $samples += '--add-data', ((Join-Path $root 'native/person-signal/fingers.zm') + ';native/person-signal')

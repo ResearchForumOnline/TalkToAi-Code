@@ -76,6 +76,60 @@ class RepetitionTests(unittest.TestCase):
             self.assertIn('especially friendly',custom)
             self.assertNotIn('Avoid guessed percentages',custom)
 
+    def test_one_word_call_repairs_the_model_answer_before_any_audio_or_caption(self):
+        question = 'Name one planet famous for its rings. Answer in one word.'
+        observed = 'Saturn.\n\n\nSaturn.'
+        for output, expected in ((observed, 'Saturn.'), ('Sí.\r\nSí.\nSí.', 'Sí.'),
+                                 ('Hello hello', 'Hello hello'), ('Yes! Yes!', 'Yes!'),
+                                 ('Saturn Saturn', 'Saturn'), ('No. Yes.', 'No. Yes.'),
+                                 ('Saturn.\nJupiter.', 'Saturn.\nJupiter.'),
+                                 ('“Saturn.”\n“Saturn.”', '“Saturn.”\n“Saturn.”'),
+                                 ('42\n42', '42\n42'), ('Very good.\nVery good.', 'Very good.\nVery good.')):
+            for size in (0, 1, 3, len(output)):
+                events = []
+                guard = _EchoGuard(question, lambda *e:events.append(e),
+                                   ['Saturn.'], short_call=True, compact=True)
+                if size:
+                    for i in range(0, len(output), size):
+                        guard('delta', output[i:i+size])
+                self.assertEqual(events, [])
+                guard('message', {'role':'assistant', 'content':output})
+                self.assertFalse(guard.echo)
+                self.assertEqual(events, [('delta',expected),
+                                          ('message',{'role':'assistant','content':expected})])
+
+    def test_one_word_rule_preserves_intentional_repetition(self):
+        answer = 'Go!\nGo!'
+        for question in ('What should the crowd chant?', 'Repeat one word.',
+                         'Quote the lines exactly in one word.', 'Say it twice using one word.',
+                         'Write one word per line.', 'Write a poem with one word.'):
+            events = []
+            guard = _EchoGuard(question, lambda *e:events.append(e), short_call=True, compact=True)
+            guard('delta',answer)
+            guard('message',{'content':answer})
+            self.assertEqual(''.join(text for kind,text in events if kind=='delta'),answer,question)
+            self.assertEqual(events[-1],('message',{'content':answer}))
+
+    def test_one_word_model_turn_for_both_call_characters(self):
+        from zero_character import ORIGINAL, PERSON_MODEL
+        history = [dict(role='user', content='What is its largest moon? One word please.')]
+        chunks = ['Titan', '.', '\n\n', '\n', 'Ti', 'tan.']
+        stream = [dict(message={'content':part}, done=i==len(chunks)-1)
+                  for i,part in enumerate(chunks)]
+        for character, model in ((ZERO, ZERO_MODEL), (ORIGINAL, PERSON_MODEL)):
+            events = []
+            with patch('ai_person.installed_choice',return_value=(model,True,{})), \
+                    patch('agent_core.stream_chat',return_value=stream) as generate:
+                ai_person.reply('.',history,model,Event(),lambda *e:events.append(e),
+                                character=character)
+            self.assertEqual(generate.call_count,1)
+            prompt = generate.call_args.args[1]['messages'][0]['content']
+            self.assertIn('Answer with just one word.',prompt)
+            self.assertIn('Avoid guessed percentages.',prompt)
+            self.assertNotIn('one or two natural spoken sentences',prompt)
+            self.assertEqual([s for k,s in events if k=='delta'],['Titan.'])
+            self.assertEqual([v['content'] for k,v in events if k=='message'],['Titan.'])
+
     def test_consecutive_offers_preserve_real_questions_replay_and_facts(self):
         previous='Willow is a sailboat. Want me to explain how the keel works?'
         answer='The hull is blue.'

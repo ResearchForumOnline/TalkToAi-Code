@@ -11,9 +11,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from ai_person import PersonPage
+from PySide6.QtWidgets import QApplication
+from ai_person import PersonPage, _EchoGuard
 from call_speech import zmath_call
-from live_voice import Phrases, Renderer
+from live_voice import Phrases, Renderer, SpeechOutput
 
 
 class SpeechLatencyTests(unittest.TestCase):
@@ -28,6 +29,7 @@ class SpeechLatencyTests(unittest.TestCase):
         for opening, rest in (
             ('V14 uses 14 bits', 'to encode one of 32 possible values.'),
             ('The selected model for Agent Zero', 'is agent-zero:iq4-xs (local Ollama).'),
+            ('The selected model for AI Person', 'is ai-person-agent-zero:iq4-xs (local Ollama).'),
             ('The first time you open the editor,', 'choose a local project and press Run.'),
             ('I can help you debug code, explain ZMath', 'or practise an interview with you.'),
         ):
@@ -39,6 +41,13 @@ class SpeechLatencyTests(unittest.TestCase):
                 clips.extend(phrases.feed('', final=True))
                 self.assertEqual(clips, [opening, rest], (step, text))
             self.assertEqual(Phrases().feed(text, final=True), [text])
+
+    def test_spoken_initials_keep_identifiers_intact(self):
+        from live_voice import _spoken_cost
+        self.assertGreater(_spoken_cost('AI Person'), len('AI Person'))
+        self.assertGreater(_spoken_cost('USB and GPU'), len('USB and GPU'))
+        for word in ('AI-voice', 'myAI', 'AI.bin', 'LLM:tiny', 'GUI', 'STOP', 'ai'):
+            self.assertEqual(_spoken_cost(word), len(word))
 
     def test_long_model_subject(self):
         opening = 'The optional SpectraMind Q ZChip Fit 3 model'
@@ -68,12 +77,153 @@ class SpeechLatencyTests(unittest.TestCase):
     def test_explicit_warmup_without_starting_call(self):
         page = Mock(stop_event=None)
         page.voice.active = False
+        page.stage.call_agent = 'friendly'
         PersonPage._prepare_call(page)
         page.voice.active = True
         PersonPage._prepare_call(page)
         page.voice.output.warm.assert_called_once_with()
+        page.voice.output.prepare_opening.assert_called_once_with('Hey, good to see you!')
         page.warm_model.assert_called_once_with()
         page.voice.start.assert_not_called()
+
+
+class OpeningTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        voice = self.voice = SpeechOutput(self.folder, None, persona=True)
+        voice.backend, voice.warm_preference = 'kokoro', voice.preference
+        self.runner = voice.runner = Mock()
+        self.play = self.enterContext(patch.object(voice.player, 'play_file'))
+        self.prepared = Mock()
+        voice.prepared.connect(self.prepared)
+        self.addCleanup(voice.stop, close=True)
+
+    def _clip(self, filename='opening.wav'):
+        path = self.folder/filename
+        path.write_bytes(b'test')
+        return path, object()
+
+    def test_silent_until_approved_even_if_audio_is_complete(self):
+        voice, runner = self.voice, self.runner
+        voice.prepare_opening('Saturn.')
+        voice.prepare_opening('Saturn.')
+        runner.jobs.put.assert_called_once_with((1, 'Saturn.'))
+        clip = self._clip()
+        voice._ready(runner, 1, clip)
+        voice._ready(runner, 1, clip)
+        self.play.assert_not_called()
+        self.prepared.assert_not_called()
+        self.assertTrue(clip[0].is_file())
+        voice.add('Saturn.')
+        self.play.assert_called_once_with(*clip)
+        self.prepared.assert_called_once_with(*clip)
+        self.assertIsNone(voice.opening)
+        self.assertEqual(voice.current, (1,'Saturn.'))
+        runner.jobs.put.assert_called_once()
+
+    def test_accept_before_ready_preserves_queue_order(self):
+        voice, runner = self.voice, self.runner
+        voice.prepare_opening('First.')
+        voice.add('First.')
+        voice.add('Second.')
+        voice.prepare_opening('Cannot run during real speech.')
+        voice.finish()
+        self.assertEqual(runner.jobs.put.call_count, 2)
+        second = self._clip('second.wav')
+        voice._ready(runner, 2, second)
+        self.play.assert_not_called()
+        first = self._clip()
+        voice._ready(runner, 1, first)
+        self.play.assert_called_once_with(*first)
+        voice._end(SimpleNamespace(name='Ready'))
+        self.play.assert_called_with(*second)
+
+    def test_mismatch_interruption_and_late_results_stay_silent(self):
+        voice, runner = self.voice, self.runner
+        voice.prepare_opening('Obsolete.')
+        old = self._clip()
+        voice._ready(runner, 1, old)
+        voice.add('Corrected.')
+        runner.retire.assert_called_once_with(1)
+        self.assertFalse(old[0].exists())
+        self.assertEqual(voice.waiting, {2:'Corrected.'})
+        voice.stop()
+        voice.prepare_opening('Obsolete again.')
+        voice.finish()
+        late = self._clip()
+        voice._ready(runner, 3, late)
+        self.assertFalse(late[0].exists())
+        self.play.assert_not_called()
+        self.prepared.assert_not_called()
+        self.assertFalse(voice.waiting or voice.ready or voice.opening)
+
+    def test_replaced_or_retired_worker_never_releases_a_preview(self):
+        voice, runner = self.voice, self.runner
+        voice.prepare_opening('First.')
+        voice.prepare_opening('Second.')
+        runner.retire.assert_called_once_with(1)
+        first, second = self._clip('first.wav'), self._clip('second.wav')
+        voice._ready(runner, 1, first)
+        voice._ready(runner, 2, second)
+        voice.stop(close=True)
+        voice._ready(runner, 2, second)
+        self.assertFalse(first[0].exists() or second[0].exists())
+        self.play.assert_not_called()
+        self.prepared.assert_not_called()
+        self.assertIsNone(voice.opening)
+
+    def test_none_for_other_voices_and_oversize_text(self):
+        voice = self.voice
+        for backend in ('sapi', 'piper', 'system', 'silent'):
+            voice.backend = backend
+            voice.prepare_opening('No preview.')
+        voice.backend = 'kokoro'
+        voice.prepare_opening('x'*113)
+        voice.prepare_opening('https://example.org')
+        voice.persona = False
+        voice.prepare_opening('Reader.')
+        self.runner.jobs.put.assert_not_called()
+
+    def test_short_call_prepares_only_one_phrase_without_releasing_a_delta(self):
+        events = []
+        guard = _EchoGuard('Name one. One word please.', lambda *e:events.append(e),
+                           short_call=True, preview=True)
+        text = 'Saturn.\n\n\nSaturn.'
+        for token in text:
+            guard('delta',token)
+        self.assertEqual(events,[('voice_preview','Saturn.')])
+        guard('message',{'content':text})
+        self.assertEqual(events[1:],[('delta','Saturn.'), ('message',{'content':'Saturn.'})])
+
+    def test_requested_repeat_and_non_voice_chat_never_prepare_an_opening(self):
+        for prompt, enabled in [('Repeat this.',True), ('Where?',False)]:
+            events = []
+            guard = _EchoGuard(prompt,lambda *e:events.append(e),short_call=True,preview=enabled)
+            guard('delta','North. North.')
+            guard('message',{'content':'North. North.'})
+            self.assertNotIn('voice_preview',[kind for kind,_ in events])
+
+    def test_discarded_answer_is_not_committed(self):
+        events = []
+        text = 'We should head straight to the station.'
+        guard = _EchoGuard('Where?', lambda *e:events.append(e), [text],
+                           short_call=True, preview=True)
+        guard('delta',text)
+        guard('message',{'content':text})
+        self.assertTrue(guard.echo)
+        self.assertEqual(events,[('voice_preview',text)])
+
+    def test_preview_can_never_override_a_final_correction(self):
+        events = []
+        guard = _EchoGuard('Where?',lambda *e:events.append(e),short_call=True,preview=True)
+        guard('delta','Turn left.')
+        guard('message',{'content':'Turn right.'})
+        self.assertEqual(events, [('voice_preview','Turn left.'),('delta','Turn right.'),
+                                  ('message',{'content':'Turn right.'})])
 
 
 class WorkerTests(unittest.TestCase):

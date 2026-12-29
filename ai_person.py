@@ -13,7 +13,7 @@ from PySide6.QtGui import QTextCursor, QIcon, QPixmap
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QSplitter, QTextBrowser, QVBoxLayout, QWidget, QFileDialog, QInputDialog, QMenu, QToolButton)
 from PySide6.QtWidgets import QListWidget, QListWidgetItem
-from live_voice import LiveVoice
+from live_voice import LiveVoice, Phrases
 import live_gestures
 import task_checklist
 import connection_requests
@@ -448,9 +448,19 @@ def _stale_examples(history):
 
 
 _BRIEF_REPLY = re.compile(r"\b(?:(?:in|just|only|max(?:imum)?|exactly)\s+)?(?:one|1|a single)[ -](?:(?:short|simple|brief|quick|concise)[ -])?sentence\b|\b(?:briefly|no follow[ -]?up|no questions?)\b", re.I)
+_ONE_WORD_REPLY = re.compile(
+    r"(?:^|[.!?]\s*|\b(?:in|with|using|say|give me)\s+)(?:(?:just|exactly|only)\s+)?"
+    r"(?:one|1|a single)[ -]word(?:\s+(?:only|answer|reply))?(?:,?\s+please)?[.?!\s]*$", re.I)
+_KEEP_WORDS = re.compile(
+    r"\b(?:repeat\w*|echo|again|twice|thrice|times|quote\w*|copy|verbatim|poem|lyrics|chant|script|dialogue)\b", re.I)
+_WORD_LOOP = re.compile(r"([^\W\d_]+(?:[-’'][^\W\d_]+)*[.!?]?)(?:\s+\1)+")
 _CREATIVE_OFFER = re.compile(
     r"^(?:shall i|want me to|would you like me to|do you want me to) "
     r"(?:write|build|draft|suggest|name|create|make up|come up with|brainstorm|sketch|pick|invent|choose|try another|give you)\b")
+
+
+def _one_word_reply(question):
+    return bool(_ONE_WORD_REPLY.search(question) and not _KEEP_WORDS.search(question))
 
 
 def _detail_offer(sentence):
@@ -520,10 +530,12 @@ def _zero_context(history):
 
 class _EchoGuard:
     """Keep potential exact and near-repeats out of both audio and captions."""
-    def __init__(self, question, emit, previous=(), *, short_call=False, compact=False):
+    def __init__(self, question, emit, previous=(), *, short_call=False, compact=False, preview=False):
         repeat = bool(_ASK_TO_REPEAT.match(question))
         self.short_call = short_call and not repeat
+        self.preview = preview and self.short_call
         self.brief = bool(compact and _BRIEF_REPLY.search(question))
+        self.one_word = self.short_call and _one_word_reply(question)
         self.requested_question = bool(_REQUESTS_QUESTION.search(
             re.sub(r"\bno (?:follow[ -]?up(?: questions?)?|questions?)\b", "", question, flags=re.I)))
         self.trim_offer = bool(self.short_call and compact and previous and not self.requested_question
@@ -561,6 +573,15 @@ class _EchoGuard:
         if self.short_call and kind == 'delta':
             self.buffer += value
             if len(self.buffer) <= 1600:
+                # Begin local synthesis while tokens are arriving. At most one
+                # bounded phrase, never displayed or played until validated.
+                if (self.preview and len(self.buffer) <= 192
+                        and re.search(r'[.!?,;:—](?:\s|$)', self.buffer)):
+                    _, text = Direction().feed(self.buffer)
+                    first = Phrases(quick_start=True).feed(text+' ')
+                    if first:
+                        self.preview = False
+                        self.emit('voice_preview', first[0])
                 return
             self.short_call = self.checking = False
             self.emit('delta', self._fresh_text(self.buffer))
@@ -574,7 +595,13 @@ class _EchoGuard:
                 # Keep quoted, structured or requested introductions intact.
                 self.short_call = False
         if self.short_call and kind == 'message':
-            cleaned = _clean_call_answer(value.get('content', ''), self.fragments,
+            content = value.get('content', '')
+            # The local call models can emit the same answer on separate
+            # lines. Only collapse a complete, verbatim loop when explicitly
+            # asked for one word. Keep all corrections, quotes and numbers.
+            if self.one_word and len(content) <= 1600 and (loop := _WORD_LOOP.fullmatch(content.strip())):
+                content = loop[1]
+            cleaned = _clean_call_answer(content, self.fragments,
                                          trim_offer=self.trim_offer, requested_question=self.requested_question, brief=self.brief)
             if not cleaned:
                 self.echo = True
@@ -632,7 +659,7 @@ def _typed_math_reply(body):
 
 
 def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None, native_ready=False, performance_note='', call_style='natural', call_agent='zero', character=ORIGINAL,
-          browser_name='auto', search_engine='auto', native_default=DEFAULT_LOCAL_LARGE_MODEL, warm_done=None, github_context=('', '')):
+          browser_name='auto', search_engine='auto', native_default=DEFAULT_LOCAL_LARGE_MODEL, warm_done=None, github_context=('', ''), preview=False):
     question=history[-1]['content']
     if stop.is_set():
         return
@@ -845,17 +872,22 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
     if any(t['role']=='assistant' for t in history[:-1]):
         prompt += '\nVary the opening and move the conversation on. Never repeat your previous opener.'
     compact = (model=='qwen3.5:9b' or model in CALL_MODELS) and not (check or detailed or query or agent.prompt)
+    one_word = compact and _one_word_reply(body)
     if compact:
         # The short call route does not need the whole list of gestures on
         # every turn. It can steer small models back to the avatar mid-topic.
+        length = ('Answer with just one word. Stop after that word. ' if one_word
+                  else 'Reply in one or two natural spoken sentences. ')
         prompt = (f'You are {NAMES[character]} in TalkToAi Code, on a voice or text call. '
-                  'Reply in one or two natural spoken sentences. Focus on what the caller just asked. '
+                  + length + 'Focus on what the caller just asked. '
                   'Only describe yourself if directly asked. You cannot see the caller. '
                   'Only report actions confirmed in this turn. Never invent a search, action or statistic. '
                   'Prefer a direct statement. Leave out generic follow-up questions and offers. '
                   + CALL_STYLES[style][1])
         if model in CALL_MODELS:
-            prompt += ' Aim for under thirty words. Avoid guessed percentages. Finish on the answer.'
+            if not one_word:
+                prompt += ' Aim for under thirty words.'
+            prompt += ' Avoid guessed percentages. Finish on the answer.'
         if re.fullmatch(r"(?:just )?(?:speak freely|say something|tell me something(?: interesting)?)[.!? ]*", body, re.I):
             prompt += ' Pick a subject and share one specific observation about the world right now. No introduction.'
         if re.match(r"(?:tell me more|go on|continue|what else)\b", body, re.I):
@@ -865,13 +897,14 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
             prompt += '\n' + performance_note
         if recovering:
             prompt += ' Answer the missed question directly. No fresh lookup ran.'
-    if compact and _BRIEF_REPLY.search(body):
+    if compact and not one_word and _BRIEF_REPLY.search(body):
         prompt += ' Give one concise sentence. Stop after the answer.'
     focus = 'quantum' if resolve_focus('auto', question) == 'quantum' else None
     previous_answers = [m['content'] for m in history[-21:-1] if m.get('role') == 'assistant'
                         and not m.get('interrupted') and m.get('source') != 'app']
     short_call = model in CALL_MODELS and not (detailed or check or query)
-    guard = _EchoGuard(question, emit, previous_answers, short_call=short_call, compact=compact)
+    guard = _EchoGuard(question, emit, previous_answers, short_call=short_call,
+                       compact=compact, preview=preview)
     context = _call_context(history)
     if faceless:
         context = _zero_context(context)
@@ -1626,12 +1659,17 @@ class PersonPage(QWidget):
         self.stage.expression(self.mood.currentData() if self.mood.currentData()!='auto' else self.explicit or 'neutral')
 
     def _prepare_call(self):
-        # Explicit preparation loads speech and the model together. It does
-        # not start a call, produce a sample or open a microphone.
+        # Explicit warm-up prepares the selected greeting in silence. An
+        # unrelated opening discards it without waking the audio player.
         if self.voice.active or self.stop_event:
             return
         self.voice.output.warm()
         self.warm_model()
+        agent = AGENTS[agent_key(self.stage.call_agent)]
+        greeting = agent.greeting if agent.prompt else neutral_greeting('hello')
+        phrases = Phrases(quick_start=True).feed(greeting, final=True)
+        if phrases:
+            self.voice.output.prepare_opening(phrases[0])
 
     def warm_model(self):
         if self.preload_done and not self.preload_done.is_set():
@@ -2083,8 +2121,9 @@ class PersonPage(QWidget):
         else:
             self.stage.status('thinking','Thinking')
         events = self.events
+        preview = self.voice.active and self.voice.output.backend == 'kokoro'
         def publish(kind, data):
-            if not stop.is_set() and kind in ('status','model','model_wait','delta','message','sources','github_url','metrics'):
+            if not stop.is_set() and kind in ('status','model','model_wait','delta','message','sources','github_url','metrics','voice_preview'):
                 events.event.emit(serial, kind, data)
         history, selection = [item for item in self.history if item.get('source')!='app'], self.choice.currentData()
         call_style = self.style_choice.currentData()
@@ -2096,7 +2135,7 @@ class PersonPage(QWidget):
                 ready = self._native_available(self.native_default if selection == 'auto' else selection)
                 reply(self.state,history,selection,stop,publish,typed=typed,native_profile=self._acquire_native if self.native_profile else None,
                       native_ready=ready,native_default=self.native_default,warm_done=warm_done,performance_note=performance_note,
-                      github_context=github_context,call_style=call_style,call_agent=call_agent,character=character,**web_settings)
+                      github_context=github_context,call_style=call_style,call_agent=call_agent,character=character,preview=preview,**web_settings)
             except Exception as exc:
                 if not stop.is_set():
                     events.event.emit(serial,'error',str(exc) or type(exc).__name__)
@@ -2140,7 +2179,10 @@ class PersonPage(QWidget):
     def _event(self, serial, kind, data):
         if serial!=self.serial:
             return
-        if kind=='delta':
+        if kind=='voice_preview':
+            if self.voice.active and self.voice.responding and not self.part:
+                self.voice.output.prepare_opening(data)
+        elif kind=='delta':
             self.take(*self.direction.feed(data))
         elif kind=='message':
             if not self.part and not self.direction.buffer:
