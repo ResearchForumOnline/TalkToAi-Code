@@ -5,6 +5,7 @@ header, the output scales and all 40 trained attention matrices. On reuse,
 inspect the output scales. This does not inspect the GPU or replace a
 full-file verification.
 """
+import os
 from hashlib import sha256
 
 
@@ -59,20 +60,60 @@ class Fit3Mismatch(ValueError):
     """A short read or a digest mismatch in a pinned range."""
 
 
+def _verify_regions(stream, regions, check):
+    # Reuse one block per reader. Never buffer a whole tensor or map the
+    # file, which may be moved or truncated during a check.
+    scratch = memoryview(bytearray(min(1024 * 1024, max(item[1] for item in regions))))
+    for offset, remaining, expected, name in regions:
+        stream.seek(offset)
+        digest = sha256()
+        while remaining:
+            check()
+            count = stream.readinto(scratch[:remaining])
+            if not count:
+                raise Fit3Mismatch('Incomplete Fit 3 file. Reinstall it under Models.')
+            digest.update(scratch[:count])
+            remaining -= count
+        if digest.hexdigest() != expected:
+            raise Fit3Mismatch(f'Fit 3 verification failed for {name}. Reinstall it under Models.')
+
+
+def _parallel(weights, first, regions, split, check):
+    from concurrent.futures import ThreadPoolExecutor, wait
+    from threading import Event
+    stop = Event()
+
+    def poll():
+        if stop.is_set():
+            raise InterruptedError('Fit 3 check cancelled.')
+
+    # Use independent file positions. Both handles must refer to the
+    # same installed file. A path replacement cannot combine two files.
+    with weights.open('rb') as second:
+        if not os.path.samestat(os.fstat(first.fileno()), os.fstat(second.fileno())):
+            raise Fit3Mismatch('Fit 3 changed during verification. Retry the check.')
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix='Fit3-check') as pool:
+            other = pool.submit(_verify_regions, second, regions[split:], poll)
+            try:
+                _verify_regions(first, regions[:split], check)
+                while not other.done():
+                    check()
+                    wait((other,), timeout=0.05)
+                other.result()
+            finally:
+                stop.set()
+
+
 def verify_fit3(weights, check, *, warm=False):
     regions = _RANGES[1:2] if warm else _RANGES
     check()
+    split = 0
+    if not warm:
+        from local_inference_zm import zmath_call
+        split = zmath_call('verification_split', [item[1] for item in regions], os.cpu_count() or 1)
     with weights.open('rb') as gguf:
-        for offset, remaining, expected, name in regions:
-            gguf.seek(offset)
-            digest = sha256()
-            while remaining:
-                check()
-                block = gguf.read(min(remaining, 4 * 1024 * 1024))
-                if not block:
-                    raise Fit3Mismatch('Incomplete Fit 3 file. Reinstall it under Models.')
-                digest.update(block)
-                remaining -= len(block)
-            if digest.hexdigest() != expected:
-                raise Fit3Mismatch(f'Fit 3 verification failed for {name}. Reinstall it under Models.')
+        if split:
+            _parallel(weights, gguf, regions, split, check)
+        else:
+            _verify_regions(gguf, regions, check)
     check()

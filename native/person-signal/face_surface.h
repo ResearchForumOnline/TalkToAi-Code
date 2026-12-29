@@ -58,15 +58,22 @@ struct Surface {
 
     // Rotate the lower face about the hinge behind the cheeks. Fade at the
     // ears and below the chin, retaining the photographed jawline and neck.
-    void mandible(float travel){
+    bool mandible(float travel){
         const float* r=cam.m;
-        if(std::fabs(travel)<.1f)return;
+        if(std::fabs(travel)<.1f)return true;
         Point centre=cam.project(0,88,14);
         float x0=cam.offset+cam.scale*r[0],y0=cam.scale*r[1];
         float inv=1.f/(cam.scale*(r[2]*r[6]-r[3]*r[5]));
         int radius=(int)(195*cam.scale);
-        for(int y=std::max(0,(int)centre.y-radius);y<std::min(h,(int)centre.y+radius);y++){
-            for(int x=std::max(0,(int)centre.x-radius);x<std::min(w,(int)centre.x+radius);x++){
+        int16_t runs[390*3];
+        zmi_mouth_ports ports={};
+        ports.buf_run={runs,390*3,390,3,3};
+        const zmh_result spans=zmh_mouth_jaw_rows(&ports,w,h,radius,centre.x,centre.y,x0,y0,
+                                                  r[2],r[3],r[5],r[6],inv);
+        if(spans.error || spans.value<0 || spans.value>390)return false;
+        for(int i=0;i<spans.value;i++){
+            int y=runs[3*i];
+            for(int x=runs[3*i+1];x<runs[3*i+2];x++){
                 float u=((x-x0)*r[6]-(y-y0)*r[3])*inv;
                 float v=((y-y0)*r[2]-(x-x0)*r[5])*inv;
                 if(v<32||v>=204||std::fabs(u)>150)continue;
@@ -82,6 +89,7 @@ struct Surface {
                 for(int c=0;c<3;c++)target[c]=channel(px.v[c]);
             }
         }
+        return true;
     }
     void light(Layer& layer) {
         // Match the colour of the cheeks on each side of the mouth. Skin
@@ -157,12 +165,12 @@ struct Surface {
         // texture mixing. Slots preserve the original IDs of sparse layers.
         const zmi_mouth_ports ports={
             nullptr, {slots,active}, {mix,active}, {mix,active},
-            {rig,N*STRIDE,N,STRIDE,STRIDE}, {projected,COUNT*3,COUNT,3,3}
+            {rig,N*STRIDE,N,STRIDE,STRIDE}, {projected,COUNT*3,COUNT,3,3}, {}
         };
         const zmh_result mesh=zmh_mouth_compose(&ports,n,sum,target,cam.scale,cam.offset,
                                                  m[0],m[1],m[2],m[3],m[4],m[5],m[6],m[7],m[8]);
         if(mesh.error)return false;
-        mandible(float(mesh.real));
+        if(!mandible(float(mesh.real)))return false;
         for(int l=0;l<n;l++)light(layers[l]);
         for(int x=0;x<NX-1;x++)for(int y=0;y<NY-1;y++){
             int i=x*NY+y;

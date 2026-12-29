@@ -187,3 +187,28 @@ fn chat_context(capacity: i64, output: i64, total: i64, resident: i64) -> i64:
     if requested <= resident and resident <= capacity:
         return resident
     return requested
+
+# Two sequential readers for a large local model. Only split between
+# complete, independently verified regions. Zero means one reader.
+fn verification_split(sizes: vec, cpus: i64) -> i64:
+    if cpus < 2 or len(sizes) < 2 or len(sizes) > 1024:
+        return 0
+    let total = 0
+    for i in range(len(sizes)):
+        if sizes[i] < 1 or sizes[i] > 1099511627776:
+            return 0
+        total += sizes[i]
+    if total < 67108864:
+        return 0
+    let left = 0
+    let score = total
+    let best = 0
+    for i in range(len(sizes) - 1):
+        left += sizes[i]
+        let cost = max(left, total - left)
+        if cost < score:
+            score = cost
+            best = i + 1
+    if score * 4 > total * 3:
+        return 0
+    return best

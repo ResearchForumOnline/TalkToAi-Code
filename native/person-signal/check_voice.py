@@ -20,9 +20,15 @@ def load(path):
     function.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_int, ct.c_int, ct.c_int, ptr, ptr]
     function.restype = ct.c_int
 
-    def stats(data, fmt, channels, rate):
+    def stats(data, fmt, channels, rate, *, unaligned=False):
         a, b = ct.c_double(-1), ct.c_double(-1)
-        ok = function(data, len(data), fmt, channels, rate, ct.byref(a), ct.byref(b))
+        if unaligned:
+            backing = ct.create_string_buffer(b'!' + data)
+            address = ct.addressof(backing) + 1
+            assert address % 2 == 1
+        else:
+            address = data
+        ok = function(address, len(data), fmt, channels, rate, ct.byref(a), ct.byref(b))
         if not ok:
             assert a.value == b.value == -1
             return None
@@ -64,8 +70,8 @@ def compare(got, expected):
 
 def check(compiler, library):
     with tempfile.TemporaryDirectory() as work:
-        bindings = {'voice': 'read_pcm,save_pcm', 'joints': 'submit', 'fingers': 'place',
-                    'mouth': 'slot:u8,weight:f32,normalize:f32,sample:f32:2d,project:f32:2d'}
+        bindings = {'voice': 'pcm8:u8,pcm16:i16,pcm32:i32,pcmf:f32,save_pcm', 'joints': 'submit', 'fingers': 'place,coverage:u16:2d,band:u16:2d',
+                    'mouth': 'slot:u8,weight:f32,normalize:f32,sample:f32:2d,project:f32:2d,run:i16:2d'}
         for name, ports in bindings.items():
             source = HERE / (name+'.zm')
             out = Path(work) / (name+'.h')
@@ -78,7 +84,7 @@ def check(compiler, library):
     cases = []
     for channels in range(1, 9):
         for fmt, width in enumerate((1,2,4,4)):
-            for n in (0, 1, channels, 1919, 4095, 4096, 4097, 8201):
+            for n in (0, 1, channels, 1023, 1024, 1025, 1919, 2049, 4095, 4096, 4097, 8201):
                 buf = rng.randbytes(n * width + width - 1)
                 cases.append((buf, fmt, channels, 48000))
     cases.append((struct.pack('=8f', float('nan'), float('inf'), -float('inf'),
@@ -89,6 +95,14 @@ def check(compiler, library):
         results = pool.map(lambda a: stats(*a), cases)
         for inp, result in zip(cases, results):
             compare(result, reference(*inp))
+    # Typed ports must preserve native-endian, unaligned Qt input, even
+    # across a block split in the middle of a 3-, 5-, 6- or 7-channel frame.
+    unaligned = 0
+    for channels in range(1, 9):
+        for fmt, size in enumerate((1, 2, 4, 4)):
+            inp = (rng.randbytes(2051 * size + size - 1), fmt, channels, 16000)
+            compare(stats(*inp, unaligned=True), reference(*inp))
+            unaligned += 1
     for bad in [(-1,1,44100), (4,1,44100), (0,0,48000), (0,9,48000), (0,1,0)]:
         assert stats(bytes(16),*bad) is None
     # Time a typical 20 ms stereo callback after warming the native library.
@@ -99,7 +113,7 @@ def check(compiler, library):
     for _ in range(1000):
         compare(stats(*live),ref)
     elapsed = perf_counter()-start
-    print(f'{len(cases)} waveform cases and 5 invalid inputs passed. '
+    print(f'{len(cases)} waveform cases, {unaligned} unaligned and 5 invalid inputs passed. '
           f'Mean for 20 ms stereo {elapsed*1000:.1f} microseconds including Python checks.')
 
 

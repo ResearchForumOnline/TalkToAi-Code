@@ -114,20 +114,90 @@ def speak(model, voice, output, text):
         render(reader, language, output, text)
 
 
+class _CallSession:
+    """Attach a fresh cancellation handle to each phrase, including its sub-batches."""
+    def __init__(self, session):
+        self.session = session
+        self.options = None
+
+    def __getattr__(self, name):
+        return getattr(self.session, name)
+
+    def run(self, outputs, inputs):
+        return self.session.run(outputs, inputs, self.options)
+
+
+class _CallAudio:
+    """Keep a few exact replays in memory for this renderer and voice only."""
+    def __init__(self):
+        from collections import OrderedDict
+        self.clips = OrderedDict()
+
+    def synthesize(self, reader, language, output, text):
+        key = hashlib.sha256(text.encode('utf-8')).digest()
+        if key in self.clips:
+            self.clips.move_to_end(key)
+            samples, cues = self.clips[key]
+            output.write_bytes(samples)
+            return cues
+        cues = render(reader, language, output, text)
+        # Every cache hit still gets a new file and fresh animation state.
+        # Bound both waveform bytes and metadata. Never persist a text index.
+        if (len(text) <= 192 and output.stat().st_size <= 480*1024
+                and len(cues) <= 512 and len(json.dumps(cues)) <= 32*1024):
+            self.clips[key] = output.read_bytes(), cues
+            if len(self.clips) > 6:
+                self.clips.popitem(last=False)
+        return cues
+
+
 def serve(model, voice, directory):
+    from concurrent.futures import ThreadPoolExecutor
+    import onnxruntime as ort
+
     with kokoro_reader(model, voice, directory) as (reader, language):
-        print(json.dumps({'ready': True}), flush=True)
-        for line in sys.stdin.buffer:
-            request = json.loads(line)
-            job = request['id']
-            if type(job) is not int or job < 0:
-                raise ValueError('Invalid speech request identifier')
+        # The pipe stays responsive while inference is busy. Only the worker
+        # thread calls Kokoro, so styles, timing and session state stay ordered.
+        session = None
+        if hasattr(reader, 'sess') and hasattr(ort, 'RunOptions'):
+            session = _CallSession(reader.sess)
+            reader.sess = session
+        audio = _CallAudio()
+
+        def speak_one(job, text, options):
+            if session is not None:
+                session.options = options
             try:
-                cues = render(reader, language, directory / f'{job}.wav', request['text'])
+                cues = audio.synthesize(reader, language, directory / f'{job}.wav', text)
             except Exception as exc:
-                print(json.dumps({'id': job, 'error': str(exc)}), flush=True)
+                result = {'id': job, 'error': str(exc)}
             else:
-                print(json.dumps({'id': job, 'ready': True, 'phones': cues}), flush=True)
+                result = {'id': job, 'ready': True, 'phones': cues}
+            if options is not None and options.terminate:
+                result = {'id': job, 'ready': False, 'cancelled': True}
+            print(json.dumps(result), flush=True)
+
+        active = options = None
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            print(json.dumps({'ready': True}), flush=True)
+            for line in sys.stdin.buffer:
+                request = json.loads(line)
+                if 'cancel' in request:
+                    if type(request['cancel']) is int and request['cancel'] == active and options is not None:
+                        options.terminate = True
+                    continue
+                job = request['id']
+                if type(job) is not int or job < 0:
+                    raise ValueError('Invalid speech request identifier')
+                if active is not None:
+                    # The parent waits for an acknowledgement before sending
+                    # more work. Bound queued input even for a different caller.
+                    task.result()
+                active = job
+                options = ort.RunOptions() if session is not None else None
+                task = worker.submit(speak_one, job, request['text'], options)
+            if active is not None:
+                task.result()
 
 
 def listen(model):

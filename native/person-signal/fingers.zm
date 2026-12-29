@@ -105,7 +105,54 @@ fn thumb(turn: f64, fan: f64, opened: f64, up: f64, middle: f64, ring: f64, poin
         assert(place(segment+1, x, y, z, radius) == 1)
     return t
 
+# The hand renderer supplies pairs of pixel coordinates per 8-row tile.
+# A zero exclusive end means that no triangle reached this tile.
+fn coverage(tile: i64, component: i64) -> i64:
+    if tile == 5:
+        if component == 0:
+            return 222
+        return 237
+    return 0
+
+fn band(tile: i64, component: i64, pixel: i64):
+    # A single active tile affects its own row, the row below through
+    # shadow interpolation, and one adjacent row on each side for blur.
+    if tile >= 4 and tile <= 7:
+        if component == 0:
+            assert(pixel == 200)
+        else:
+            assert(pixel == 264)
+    else:
+        assert(pixel == 0)
+
+fn filter_bands() -> i64:
+    let used = 0
+    for row in range(100):
+        let low = 1088
+        let high = 0
+        # The shadow mask shifts one tile right and down. A centred
+        # vertical blur additionally touches the preceding and next line.
+        for source in range(max(0,row-2),min(100,row+2)):
+            let end = coverage(source,1)
+            if end > 0:
+                let begin = coverage(source,0)
+                assert(begin >= 0 and begin < end and end <= 1088)
+                low = min(low,begin)
+                high = max(high,end)
+        if high == 0:
+            band(row,0,0)
+            band(row,1,0)
+        else:
+            # Retain the original margins, aligned to complete mask tiles.
+            let left = max(0,(low-18) & ~7)
+            let right = min(1088,(high+31) & ~7)
+            band(row,0,left)
+            band(row,1,right)
+            used += right-left
+    return used
+
 fn main() -> i64:
+    assert(filter_bands() == 256)
     for k in range(4):
         assert(finger(k, 0, 1.0, 0.25, 0.0) == 0.75)
         assert(finger(k, 1, 0.8, 1.0, 1.0) == 0.0)

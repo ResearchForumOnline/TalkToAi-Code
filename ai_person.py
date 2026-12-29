@@ -1426,7 +1426,7 @@ class PersonPage(QWidget):
         self.tools_menu.addSeparator()
         if self.connections:
             self.tools_menu.addAction('Connections…',lambda:self.submit('Open connections'))
-        prepare=self.tools_menu.addAction('Warm up model before calling',self.warm_model)
+        prepare=self.tools_menu.addAction('Warm up model and voice before calling',self._prepare_call)
         prepare.setEnabled(not self.voice.active and not self.stop_event and
                            (not self.preload_done or self.preload_done.is_set()))
         self.tools_menu.addSeparator()
@@ -1624,6 +1624,14 @@ class PersonPage(QWidget):
 
     def select_expression(self):
         self.stage.expression(self.mood.currentData() if self.mood.currentData()!='auto' else self.explicit or 'neutral')
+
+    def _prepare_call(self):
+        # Explicit preparation loads speech and the model together. It does
+        # not start a call, produce a sample or open a microphone.
+        if self.voice.active or self.stop_event:
+            return
+        self.voice.output.warm()
+        self.warm_model()
 
     def warm_model(self):
         if self.preload_done and not self.preload_done.is_set():
@@ -2251,7 +2259,7 @@ class PersonPage(QWidget):
         self._release_call_model()
 
     def hideEvent(self, event):
-        if self.voice.active or self.stop_event:
+        if self.voice.active or self.stop_event or self.voice.output.runner or self.preload_done:
             self.leave()
         else:
             self._release_call_model()

@@ -130,6 +130,25 @@ fn voice_turn(observed: vec) -> i64:
         return 3
     return 2
 
+# A complete answer can arrive as one message. Score natural openings
+# before the first synthesis. A short first clip should still have time
+# to cover synthesis of the next one. Units are letters or punctuation
+# plus four extra per digit, which often expands to a spoken number.
+# kind: 0 preposition, 1 clause, 2 punctuation. Zero means keep looking.
+fn opening_pause(left: i64, right: i64, words: i64, rest: i64, kind: i64) -> i64:
+    if left < 24 or right < 13 or left > 960 or right > 960:
+        return 0
+    if words < 4 or rest < 3 or words > 96 or rest > 96:
+        return 0
+    if kind < 0 or kind > 2 or left + right < 60:
+        return 0
+    if left * 3 < right * 2 or right * 2 < left:
+        return 0
+    if kind == 0 and left + right < 69:
+        return 0
+    let imbalance = max(left, right) - min(left, right)
+    return max(1, 300 + kind * 16 - imbalance)
+
 # The renderer supplies the gesture's beat and lift in nanoseconds.
 # Limit the product of a sequence length and a beat before doing arithmetic.
 fn hand_timing(beat: i64, lift: i64, count: i64) -> i64:

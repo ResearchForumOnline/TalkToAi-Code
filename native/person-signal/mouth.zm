@@ -101,7 +101,67 @@ fn compose(active: i64, total: f64, target: f64, scale: f64, offset: f64, cx: f6
         target = jaw/total
     return bounded(target-rest, -18.0, 20.0)
 
+# CPU jaw warp. Emit compact [screen y, first x, exclusive end x] rows.
+# Only visit pixels that can fall inside the face-local active rectangle.
+fn run(row: i64, column: i64, value: i64):
+    assert(row >= 0 and row < 390 and column >= 0 and column < 3)
+    assert(value >= 0 and value <= 1056)
+
+fn jaw_rows(width: i64, height: i64, radius: i64, cx: f64, cy: f64, x0: f64, y0: f64, a: f64, b: f64, c: f64, d: f64, inv: f64) -> i64:
+    assert(width >= 1 and width <= 1056 and height >= 1 and height <= 792)
+    assert(radius > 0 and radius <= 195)
+    assert(fabs(cx) < 200000.0 and fabs(cy) < 200000.0)
+    let xlo = max(0,i64(cx)-radius)
+    let xhi = min(width,i64(cx)+radius)
+    let ylo = max(0,i64(cy)-radius)
+    let yhi = min(height,i64(cy)+radius)
+    if xlo >= xhi or ylo >= yhi:
+        return 0
+    # Leave one local unit around the true [-150,150] by [32,204]
+    # rectangle for the original float pixel test. Oversized transforms
+    # keep the full span, preserving that test as the final authority.
+    let clip = fabs(a) <= 4.0 and fabs(b) <= 4.0 and fabs(c) <= 4.0 and fabs(d) <= 4.0
+    clip = clip and fabs(x0) <= 1400.0 and fabs(y0) <= 1400.0 and inv > 0.0 and inv < 5.0
+    let du = d*inv
+    let dv = -c*inv
+    let rows = 0
+    for y in range(ylo,yhi):
+        let left = f64(xlo)
+        let right = f64(xhi)
+        if clip:
+            let dy = f64(y)-y0
+            let u = -dy*b*inv
+            let v = dy*a*inv
+            if fabs(du) > 0.000001:
+                let mid = x0-u/du
+                let reach = 151.0/fabs(du)
+                if left < mid-reach:
+                    left = mid-reach
+                if right > mid+reach:
+                    right = mid+reach
+            else:
+                if fabs(u) > 152.0:
+                    right = -1.0
+            if fabs(dv) > 0.000001:
+                let mid = x0+(118.0-v)/dv
+                let reach = 87.0/fabs(dv)
+                if left < mid-reach:
+                    left = mid-reach
+                if right > mid+reach:
+                    right = mid+reach
+            else:
+                if v < 30.0 or v > 206.0:
+                    right = -1.0
+        if left <= right:
+            run(rows,0,y)
+            run(rows,1,i64(left))
+            run(rows,2,min(xhi,i64(right)+1))
+            rows += 1
+    return rows
+
 fn main() -> i64:
+    assert(jaw_rows(1056,792,195,528.0,430.0,528.0,342.0,1.0,0.0,0.0,1.0,1.0) == 177)
+    assert(jaw_rows(960,540,120,-300.0,100.0,0.0,0.0,1.0,0.0,0.0,1.0,1.0) == 0)
     assert(compose(2,1.0,-1.0,1.0,0.0,500.0,300.0,1.0,0.0,0.25,0.0,1.0,0.0,2.0) == 4.0)
     assert(compose(2,1.0,25.0,1.0,0.0,500.0,300.0,1.0,0.0,0.25,0.0,1.0,0.0,1.0) == 20.0)
     assert(mask(76,80.0,48.0) < 0.1)

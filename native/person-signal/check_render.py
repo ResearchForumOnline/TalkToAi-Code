@@ -46,6 +46,24 @@ def check_mouth(lib):
         assert dst[y*w+x+90] == src[y*w+x+90]
         return dst[y*w+x] & 255
 
+    # A row gradient lets us test the actual jaw warp independently of
+    # the lip texture. At +132 mm the central hinge moves exactly 20 pixels.
+    # With both axes reversed, the displacement must reverse as well.
+    width, height = 1056, 792
+    gradient = (PIXEL*(width*height))()
+    for y in range(height):
+        ct.memset(ct.addressof(gradient) + y*width*4, y & 255, width*4)
+    for sign in (-1, 1):
+        moved = type(gradient).from_buffer_copy(gradient)
+        view = (FLOAT*9)(528, 350, sign, 0, 0, 0, sign, 0, 0)
+        assert draw(moved, gradient, width, height, atlas, ct.sizeof(atlas), rig, len(rig),
+                    view, (FLOAT*16)(1), 20) == 1
+        index = (350 + sign*132)*width + 528
+        assert moved[index] & 0xffffff == gradient[index - sign*20*width] & 0xffffff
+        assert moved[index] >> 24 == gradient[index] >> 24
+        for delta in (-151, 151):
+            assert moved[index + delta] == gradient[index + delta]
+
     for small in (False, True):
         assert render([1], -1, small) == 178
         assert render([0, 1], -1, small) == 94
@@ -110,6 +128,18 @@ def check_hands(lib):
             y = round((1-0.31-0.093)*h)
             assert output[y*w+x] >> 24 > 128
         digest = hashlib.sha256(output).digest()
+        # Disjoint hands must produce exactly the union of the independently
+        # filtered sides, with no stale data when a band shrinks or grows.
+        if n in (0, 5):
+            sides = []
+            for side in (0, 15):
+                single = (FLOAT*30)(*(pose*2))
+                single[side] = 0
+                layer = type(output)()
+                assert draw(layer, *args[1:], single, len(single)) == 1
+                sides.append(int.from_bytes(layer, 'little'))
+            assert sides[0] & sides[1] == 0
+            assert int.from_bytes(output, 'little') == sides[0] | sides[1]
         # A failed packet cannot alter the last composited layer.
         packet[8] = float('nan')
         assert draw(*args, packet, len(packet)) == 0

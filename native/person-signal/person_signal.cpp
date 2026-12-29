@@ -14,37 +14,15 @@
 #include "live_portrait.h"
 #include "live_hands.h"
 
-template <typename T> static T read_sample(const unsigned char* data) {
-    T value;
-    std::memcpy(&value, data, sizeof(value));
-    return value;
-}
-
-// Generated from voice.zm. Only this adapter reads native-endian Qt buffers.
+// Use typed ports without aliasing Qt's byte buffers. The hardware format
+// is native-endian and an incomplete final frame is never exposed.
 #include "voice.h"
 
 namespace {
 struct AudioBlock {
-    const unsigned char* bytes;
-    size_t samples, width;
-    int format;
     double energy;
     int64_t rises, mask;
 };
-int read_pcm(void* context, int64_t i, double* value) {
-    const AudioBlock* in = static_cast<AudioBlock*>(context);
-    if (static_cast<uint64_t>(i) >= in->samples) return 0;
-    const unsigned char* p = in->bytes + static_cast<size_t>(i) * in->width;
-    switch (in->format) {
-        case 0: *value = *p; break;
-        case 1: *value = read_sample<int16_t>(p); break;
-        case 2: *value = read_sample<int32_t>(p); break;
-        default:
-            *value = read_sample<float>(p);
-            if (!std::isfinite(*value)) *value = 0;
-    }
-    return 1;
-}
 int save_pcm(void* context, double energy, int64_t rises, int64_t mask, int64_t* ok) {
     AudioBlock* out = static_cast<AudioBlock*>(context);
     out->energy = energy;
@@ -63,12 +41,37 @@ EXPORT int zero_pcm_stats(const unsigned char* bytes, size_t length, int format,
     const size_t width = widths[format];
     const size_t samples = length / (width * channels) * channels;
     if (!samples || samples > INT64_MAX) return 0;
-    AudioBlock block = {bytes, samples, width, format, 0.0, 0, 0};
-    const zmi_voice_ports ports = {&block, read_pcm, save_pcm};
+    AudioBlock block = {};
+    zmi_voice_ports ports = {};
+    ports.user = &block;
+    ports.on_save_pcm = save_pcm;
     const int64_t count = static_cast<int64_t>(samples);
+    // Keep typed storage alive for the full duration of this call. Byte
+    // buffers need no staging. Wider samples can have arbitrary alignment.
+    constexpr int64_t capacity = 1024;
+    int16_t pcm16[capacity];
+    int32_t pcm32[capacity];
+    float pcmf[capacity];
     for (int64_t first = 0; first < count;) {
-        const int64_t n = count-first > 4096 ? 4096 : count-first;
-        const zmh_result part = zmh_voice_block(&ports, first, n, format, channels,
+        const int64_t n = count-first > capacity ? capacity : count-first;
+        const size_t size = static_cast<size_t>(n);
+        const unsigned char* input = bytes + static_cast<size_t>(first)*width;
+        switch (format) {
+            case 0: ports.buf_pcm8 = {input, size}; break;
+            case 1:
+                std::memcpy(pcm16, input, size*sizeof(*pcm16));
+                ports.buf_pcm16 = {pcm16, size};
+                break;
+            case 2:
+                std::memcpy(pcm32, input, size*sizeof(*pcm32));
+                ports.buf_pcm32 = {pcm32, size};
+                break;
+            default:
+                std::memcpy(pcmf, input, size*sizeof(*pcmf));
+                for (size_t i=0; i<size; i++) if (!std::isfinite(pcmf[i])) pcmf[i] = 0;
+                ports.buf_pcmf = {pcmf, size};
+        }
+        const zmh_result part = zmh_voice_block(&ports, n, format, channels,
                                                 block.energy, block.rises, block.mask);
         if (part.error) return 0;
         first += n;

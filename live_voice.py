@@ -20,6 +20,51 @@ from call_speech import zmath_call as speech_rule
 _IGNORE, _CHECK_STOP, _SUBMIT, _INTERRUPT, _TRY_GESTURE = range(5)
 
 
+def _opening_pause(phrase):
+    """Score possible first breath groups before queuing the two clips."""
+    if not 20 <= len(phrase) <= 192:
+        return None
+    # A trailing label such as "(local Ollama)" stays with its identifier.
+    body = re.sub(r'\s+\([^()]*\)[.!?]?\s*$', '', phrase)
+    if any(char in body for char in '()[]{}"/'):
+        return None
+    if len(phrase) + 4 * sum(ch.isdigit() for ch in phrase) < 60:
+        return None
+    words = list(re.finditer(r'\S+', phrase))
+    # Whole answers with an introductory clause can arrive in a single
+    # event. Do not change ordinary short replies or break at an arbitrary
+    # word just because the tokenizer happened to end a chunk there.
+    best, score = None, 0
+    for i in range(4, len(words)-2):
+        prev, following = words[i-1][0], words[i][0].casefold()
+        if words[i].start() >= len(body):
+            break
+        if prev.endswith((',', ';', ':', '—')):
+            kind = 2
+        elif following in ('but','so','because','which','while','when','although','unless','where','before','after'):
+            kind = 1
+        elif following in ('and', 'or') and ',' in phrase[:words[i-1].end()]:
+            kind = 1
+        elif i >= 6 and following in ('is', 'uses', 'runs', 'supports'):
+            # A long named subject can span a full breath by itself.
+            if not any(word[0][0].isupper() for word in words[1:i]):
+                continue
+            kind = 0
+        elif following in ('to', 'with', 'from', 'for', 'by', 'into', 'in'):
+            if i < 6 and not any(c.isdigit() for c in phrase[:words[i-1].end()]):
+                continue
+            kind = 0
+        else:
+            continue
+        pos = words[i-1].end()
+        left, right = phrase[:pos], phrase[words[i].start():]
+        rank = speech_rule('opening_pause', len(left) + 4 * sum(c.isdigit() for c in left),
+                           len(right) + 4 * sum(c.isdigit() for c in right), i, len(words)-i, kind)
+        if rank > score:
+            best, score = pos, rank
+    return best
+
+
 class Phrases:
     """Wait for sentence/clause boundaries across arbitrary token splits."""
     def __init__(self, *, quick_start=False):
@@ -46,6 +91,8 @@ class Phrases:
             # Every chunk restarts the voice's intonation. Give punctuation a
             # chance to arrive before guessing a break in a long spoken turn.
             limit = 72 if self.quick_start and not final else 112 if self.call else 190
+            if split is None and self.quick_start and limit < len(self.text) <= 96:
+                split = _opening_pause(self.text)
             if split is None and self.call and len(self.text) > limit:
                 offset = 32 if self.quick_start else 48
                 clause = re.search(r'\s+(?=(?:but|so|because|which|while|when|although|unless|where)\s)',
@@ -61,6 +108,8 @@ class Phrases:
                 if not final:
                     break
                 split = len(self.text)
+            if self.quick_start:
+                split = _opening_pause(self.text[:split]) or split
             phrase, self.text = self.text[:split].strip(), self.text[split:].lstrip()
             if phrase:
                 self.quick_start = False
@@ -148,6 +197,30 @@ class Renderer(threading.Thread):
         self.lock = threading.Lock()
         self.process = None
         self.discard_through = 0
+        self.pipe_lock = threading.Lock()
+        self.inflight = None
+
+    def retire(self, through):
+        """Stop stale neural synthesis without paying to load the voice again."""
+        if through <= self.discard_through:
+            return
+        self.discard_through = through
+        if self.backend != 'kokoro':
+            return
+        with self.pipe_lock:
+            current = self.inflight
+            if current is None or current > through:
+                return
+            try:
+                self.send(self.process, {'cancel': current})
+            except (OSError, ValueError):
+                # Process exit is already handled by the reader.
+                pass
+
+    @staticmethod
+    def send(process, message):
+        process.stdin.write((json.dumps(message)+'\n').encode())
+        process.stdin.flush()
 
     def close(self):
         self.cancel.set()
@@ -204,9 +277,19 @@ class Renderer(threading.Thread):
                         file = Path(scratch) / f'{identifier}.wav'
                         phones = None
                         if process is not None:
-                            process.stdin.write((json.dumps({'id':identifier,'text':text})+'\n').encode())
-                            process.stdin.flush()
-                            reply = self.read(process)
+                            self.send(process, {'id':identifier, 'text':text})
+                            with self.pipe_lock:
+                                self.inflight = identifier
+                                if self.backend == 'kokoro' and identifier <= self.discard_through:
+                                    self.send(process, {'cancel': identifier})
+                            try:
+                                reply = self.read(process)
+                            finally:
+                                with self.pipe_lock:
+                                    self.inflight = None
+                            if identifier <= self.discard_through and reply.get('id') == identifier:
+                                _discard_wav(file)
+                                continue
                             if reply.get('id') != identifier or not reply.get('ready'):
                                 raise OSError(reply.get('error', 'The local voice returned an invalid response.'))
                             if self.owner.persona and self.backend in ('kokoro','sapi'):
@@ -279,6 +362,8 @@ class SpeechOutput(QObject):
         self.deadline.timeout.connect(self._timeout)
 
     def warm(self):
+        if self.backend and self.preference != self.warm_preference:
+            self.stop(close=True)
         if self.backend:
             return
         self.warm_preference = self.preference
@@ -417,9 +502,8 @@ class SpeechOutput(QObject):
     def stop(self, *, close=False):
         discard_runner = close or self.preference != self.warm_preference
         if self.runner and not discard_runner:
-            # Retire old phrase IDs without tearing down a warm neural voice.
-            # A currently rendering phrase can finish but can never be played.
-            self.runner.discard_through = self.serial
+            # Retire queued IDs and interrupt the in-flight neural phrase.
+            self.runner.retire(self.serial)
         self.sync_timer.stop()
         self.deadline.stop()
         self.input_done = False

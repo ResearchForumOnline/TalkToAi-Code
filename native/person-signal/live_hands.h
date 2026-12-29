@@ -37,6 +37,13 @@ struct Scene {
     const uint32_t *coat;
     bool hood;
     int x0,x1,y0;
+    uint16_t limits[(H/8)*2];
+
+    void cover(int row,int first,int end){
+        uint16_t* range=limits+row*2;
+        if(!range[1] || first<range[0])range[0]=uint16_t(first);
+        if(end>range[1])range[1]=uint16_t(end);
+    }
     Vertex shade(V a,V n,float u,float v,float ao,Material mat,float seam=0)const{
         // A large neutral softbox, warm bounce and two grazing lights.
         float l=n.dot({hood?-.46f:.56f,.503f,.658f});
@@ -85,6 +92,7 @@ struct Scene {
         int last=std::min(H-1,int(std::max({a.y,b.y,c.y})));
         if(top>last||left>right)return;
         x0=std::min(left,x0);x1=std::max(right,x1);y0=std::min(top,y0);
+        for(int tile=top/8;tile<=last/8;tile++)cover(tile,left,right+1);
         for(int y=top;y<=last;y++){
             float Y=y+.5f-a.y;
             float i=((left+.5f-a.x)*e.y-Y*e.x)*inv;
@@ -179,13 +187,19 @@ struct Scene {
         uint32_t ga=((a>>8)&m)+2*((b>>8)&m)+((c>>8)&m)+0x00020002u;
         return ((rb>>2)&m)|(((ga>>2)&m)<<8);
     }
-    void finish(){
-        if(x1<x0)return;
+    bool finish(){
+        if(x1<x0)return true;
+        static_assert(W==1088 && H==800,"Check filter_bands in fingers.zm");
+        uint16_t ranges[(H/8)*2];
+        zmi_fingers_ports ports={};
+        ports.buf_coverage={limits,H/4,H/8,2,2};
+        ports.buf_band={ranges,H/4,H/8,2,2};
+        if(zmh_fingers_filter_bands(&ports).error)return false;
         int first=std::max(0,(y0-18)&~7);
-        int left=std::max(0,(x0-18)&~7),right=std::min(W,(x1+32)&~7);
         const int stride=W/8;
         float mask[(H/8+2)*(stride+2)]={};
         for(int y=first;y<H;y+=8){
+            int left=ranges[2*(y/8)],right=ranges[2*(y/8)+1];
             for(int x=left;x<right;x+=8){
                 int area=0;
                 for(int b=0;b<8;b+=2)for(int a=0;a<8;a+=2)
@@ -194,6 +208,7 @@ struct Scene {
             }
         }
         for(int y=first;y<H;y++){
+            int left=ranges[2*(y/8)],right=ranges[2*(y/8)+1];
             float fy=(y%8)*.125f;
             for(int x=left;x<right;x++){
                 int i=y*W+x;
@@ -219,6 +234,8 @@ struct Scene {
         // output samples along both axes.
         uint32_t prev[W];
         for(int y=first;y<H;y++){
+            int left=ranges[2*(y/8)],right=ranges[2*(y/8)+1];
+            if(left==right)continue;
             auto *row=pixels+y*W;
             std::memcpy(prev+left,row+left,(right-left)*sizeof(uint32_t));
             row[left]=blur(prev[left],prev[left],prev[left+1]);
@@ -227,7 +244,14 @@ struct Scene {
             }
         }
         std::memcpy(prev,pixels+first*W,W*sizeof(uint32_t));
+        int previousLeft=0,previousRight=W;
         for(int y=first;y<H-1;y++){
+            int left=ranges[2*(y/8)],right=ranges[2*(y/8)+1];
+            // Re-entering a column after a narrower band must read the
+            // transparent row directly above it, never an older hand.
+            if(left<previousLeft)std::fill(prev+left,prev+std::min(right,previousLeft),0u);
+            if(right>previousRight)std::fill(prev+std::max(left,previousRight),prev+right,0u);
+            previousLeft=left;previousRight=right;
             auto *row=pixels+y*W;
             for(int x=left;x<right;x++){
                 auto centre=row[x];
@@ -235,6 +259,7 @@ struct Scene {
                 prev[x]=centre;
             }
         }
+        return true;
     }
 };
 
@@ -319,7 +344,7 @@ struct Hand {
             return 1;
         }
         bool solve(const float* pose,int slot,bool hood){
-            const zmi_fingers_ports ports={this,place};
+            const zmi_fingers_ports ports={this,place,{},{}};
             count=0;
             const zmh_result solved=slot==4 ?
                 zmh_fingers_thumb(&ports,pose[6],pose[7],pose[12],pose[13],pose[9],pose[10],pose[14]) :
@@ -489,22 +514,25 @@ EXPORT int zero_live_arms(uint32_t* dst,float* depth,int width,int height,
     }
     std::memset(dst,0,sizeof(uint32_t)*W*H);
     std::fill(depth,depth+W*H,-2.f);
-    Scene renderer{dst,depth,tex,coat,hood!=0,W,0,H};
+    Scene renderer{dst,depth,tex,coat,hood!=0,W,0,H,{}};
     if(pose[0]>.001f && !Hand(renderer,pose,1.f).render())return 0;
     if(pose[15]>.001f){
         // The arms share depth even when they cross. Filter disjoint
         // regions independently only if the 8-pixel shadow tiles and the
         // blur margins cannot overlap.
-        Scene other{dst,depth,tex,coat,hood!=0,W,0,H};
+        Scene other{dst,depth,tex,coat,hood!=0,W,0,H,{}};
         if(!Hand(other,pose+15,-1.f).render())return 0;
         if(other.x0>renderer.x1+64){
-            other.finish();
+            if(!other.finish())return 0;
         }else{
             renderer.x0=std::min(renderer.x0,other.x0);
             renderer.x1=std::max(renderer.x1,other.x1);
             renderer.y0=std::min(renderer.y0,other.y0);
+            for(int i=0;i<H/8;i++){
+                const auto* range=other.limits+2*i;
+                if(range[1])renderer.cover(i,range[0],range[1]);
+            }
         }
     }
-    renderer.finish();
-    return 1;
+    return renderer.finish()?1:0;
 }
