@@ -49,7 +49,7 @@
   },
   {
     "path": "README.md",
-    "sha256": "9561b2f6403e386827e4f38f77d8974effeaeced0c5ebf4fcb22c8413afbefe9"
+    "sha256": "32ba94ffb25b1f98e6baed6d2c9c5c31af32c2e7a7934f124bdfe881922fcdb5"
   },
   {
     "path": "RELEASE-NOTES.md",
@@ -65,7 +65,7 @@
   },
   {
     "path": "TalkToAi-Code.iss",
-    "sha256": "a0a0e4acb19d1ebfa1590307948a65a1003d2b928efd4e365c0e0d0b1018df2d"
+    "sha256": "0dba99ff2ac1281bb6fcf0c523be1fa624fca80f37f9a5bee85e419814c1ef63"
   },
   {
     "path": "activity_bar.py",
@@ -1317,7 +1317,7 @@
   },
   {
     "path": "install_source.py",
-    "sha256": "857f804f52a078956f99990d71ea933946378f2f9c749243c6974caec2b10dd0"
+    "sha256": "efda003794675989d8a3651f1df521d7f9433e73c4752a6c75076bb2b8ad85ba"
   },
   {
     "path": "installer.py",
@@ -2128,16 +2128,20 @@
     "sha256": "1d18496261102be2a02b7fd6568003e095af2ed76795cda03b4139a924622f14"
   },
   {
+    "path": "store/RELEASE_NOTES_1.18.9.0.md",
+    "sha256": "f371087bb2d999f070ae9617a92887bbc6f6cb60d97943cad3b99132ea7a8b7c"
+  },
+  {
     "path": "store/TalkToAiCode.manifest",
     "sha256": "c9f3692376e279cf2fe7e4634a7a91bf24dcb9bc24e3451885955f6a7ac6c836"
   },
   {
     "path": "store/build-msix.ps1",
-    "sha256": "27231aeed1c354d40b1cf6310d97eae2723be2946874879a66a654ae170ebf88"
+    "sha256": "22c96b2b36bbb50d36f7713d42ec8bf1904e29d89eac66c8e018cbb0af75fa67"
   },
   {
     "path": "store/build-payload.ps1",
-    "sha256": "b6b99c4393e45fa89261ce0fc1b8a247c46640d65ba7076ceac77248d31d7941"
+    "sha256": "8f8a5aae2446df5126b2b1eefbf6bd1bf039d7de168053432a764551a452a53c"
   },
   {
     "path": "store_update.py",
@@ -2705,7 +2709,7 @@
   },
   {
     "path": "updates.py",
-    "sha256": "ec5b60dece2a12634ae3fa53a05253517ee414146eee151df6c285344451de35"
+    "sha256": "52e73b748e2df88bd91cbe8e2e7f58f9a70b686d06de5f86017bae72f0c473ad"
   },
   {
     "path": "voice_call_bar.py",
