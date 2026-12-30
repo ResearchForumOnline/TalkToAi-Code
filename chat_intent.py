@@ -252,7 +252,7 @@ def requests_project_creation(text):
 def requests_new_blender_scene(text):
     """Use the scene builder for direct local authoring with Blender or no named format."""
     body = request_body(text)
-    return bool(requests_project_creation(body) and (_SCENE.search(body) or _scene_target(body))
+    return bool(not _PROMPT_ONLY.search(body) and requests_project_creation(body) and (_SCENE.search(body) or _scene_target(body))
                 and not media_clarification(text)
                 and not re.search(r"\b(?:using|with) (?:three\.js|unity|godot|maya|unreal)\b|"
                                   r"\b(?:export|import|from|upload|script|game|website|animation|video)\b|(?<!^)\brender\b|"
@@ -384,7 +384,8 @@ def video_aspect(text):
     return None
 
 
-MEDIA_SECONDS = re.compile(r'(?<![\w.])(\d{1,4}(?:\.\d{1,3})?)\s*[- ]?\s*(?:seconds?|secs?|s)\b', re.I)
+MEDIA_SECONDS = re.compile(
+    r'(?<![\w.])(\d{1,4}(?:\.\d{1,3})?)\s*[- ]?\s*(?:(?P<minutes>minutes?|mins?)|seconds?|secs?|s)\b', re.I)
 
 
 _NO_COMFY = re.compile(
@@ -400,6 +401,13 @@ _NO_DRAW = re.compile(
     r"\b(?:(?:don['’]t|(?:do )?not|never) (?:actually )?(?:draw|paint|illustrate|render|"
     r"(?:create|make|generate) (?:(?:any|an?|the) )?(?:images?|pictures?|portraits?|videos?|artwork))"
     r"|(?:stop|without|no) (?:drawing|painting|rendering))\b", re.I)
+_HOLD_RENDER = re.compile(
+    r"\b(?:don['’]t|do not|never)\s+(?:actually\s+)?(?:generate|make|create|produce|render)"
+    r"(?:\s+(?:it|that|anything|one|this|the (?:clip|animation|video|image|picture)))?"
+    r"(?=\s*(?:[,.!?;]|$|yet\b|for now\b|until\b|before\b))", re.I)
+_PROMPT_ONLY = re.compile(
+    r"\b(?:(?:(?:only|just) (?:want|need|give me|write|show me)|(?:want|need) (?:only|just)|"
+    r"just|only) (?:the |an? )?(?:(?:image|video|text) )?prompt|prompt only)\b", re.I)
 _PERSONAL_PORTRAIT = re.compile(
     r"\b(?:(?:of|depicting|showing|and|with) (?:me|myself|the user)|my (?:face|portrait|likeness))\b|"
     r"^(?:(?:paint|illustrate|draw) )?(?:me|myself)(?=$|[,?!.]| (?:and|with|as|in|wearing|standing|sitting|please)\b)", re.I)
@@ -460,7 +468,12 @@ def media_clarification(text, *, prompt_kind=None):
     # Never discard an unfamiliar renderer exclusion while extracting the
     # direct request. Ordinary descriptors such as "without windows" stay intact.
     unknown = _OTHER_EXCLUSION.search(_NO_COMFY.sub('', source))
-    if not (unknown or _NO_DRAW.search(source) or _PERSONAL_PORTRAIT.search(source) or _NO_COMFY.search(source)):
+    if not prompt_kind and _PROMPT_ONLY.search(source):
+        # Pass the original wording through to text-only chat. A direct
+        # generation or replay still has to pass the stricter check below.
+        return ''
+    hold = _HOLD_RENDER.search(source) or _PROMPT_ONLY.search(source)
+    if not (unknown or hold or _NO_DRAW.search(source) or _PERSONAL_PORTRAIT.search(source) or _NO_COMFY.search(source)):
         return ''
     if not prompt_kind and (_ADVICE.match(source) or _TEXT_FORMAT.search(source) or _VIDEO_GAME.match(source)):
         return ''
@@ -471,6 +484,8 @@ def media_clarification(text, *, prompt_kind=None):
     if negation := _NO_DRAW.match(source):
         if not prompt_kind and _WRITING_DRAW.search(source[negation.end():].strip()):
             return ''
+    if visual and hold:
+        return 'I left rendering off. You can ask me to write or refine the prompt in chat.'
     if negation or (visual and _NO_DRAW.search(source)):
         return 'I haven’t started a render. I can describe the scene in words instead.'
     if unknown and (visual or re.search(r'[.!?,;] (?:please )?(?:draw|illustrate|paint)\b', source, re.I)):
@@ -490,7 +505,7 @@ def media_clarification(text, *, prompt_kind=None):
 
 def media_request(text, *, previous=None):
     body = _media_body(text)
-    if media_clarification(text):
+    if _PROMPT_ONLY.search(' '.join(text.split())) or media_clarification(text):
         return None
     if _TEXT_FORMAT.search(body) or _VIDEO_GAME.match(body) or _scene_target(body):
         return None
@@ -520,7 +535,8 @@ def media_request(text, *, previous=None):
                      (match and not match[2].strip(' ,.!?'))):
         kind, earlier = previous
         if kind == 'video' and (seconds := MEDIA_SECONDS.search(body)):
-            earlier = MEDIA_SECONDS.sub('', earlier).strip(' ,.!?') + ' for ' + seconds[1] + ' seconds'
+            earlier = re.sub(r'\bfor\s*$', '', MEDIA_SECONDS.sub('', earlier).strip(' ,.!?'), flags=re.I).strip()
+            earlier += ' for ' + seconds[1] + (' minutes' if seconds['minutes'] else ' seconds')
         if (kind == 'video' and not re.search(r'\bimage\b', body, re.I)) or (
                 kind == 'image' and not re.search(r'\b(?:video|clip|seconds?)\b', body, re.I)):
             return kind, earlier
@@ -537,7 +553,8 @@ def recent_media_request(history):
                 return None
             return saved['kind'], saved['prompt']
         text = item.get('typed_content') or item.get('content') or ''
-        if media_clarification(text) or _BLENDER_SWITCH.fullmatch(request_body(text)) or requests_new_blender_scene(text):
+        if (_PROMPT_ONLY.search(' '.join(text.split())) or media_clarification(text)
+                or _BLENDER_SWITCH.fullmatch(request_body(text)) or requests_new_blender_scene(text)):
             return None
         if request := media_request(text):
             return request
@@ -547,7 +564,7 @@ def recent_media_request(history):
 def chat_requests_tools(text, *, attached=False, followup=False, focus=None):
     """Choose tools for clear actions while preserving advice and attachment chat."""
     body = request_body(text)
-    if _ADVICE.match(body):
+    if _ADVICE.match(body) or _PROMPT_ONLY.search(' '.join(text.split())):
         return False
     if _VISUAL_ACTION.match(body) and _scene_target(body) and _EXPLAIN_CREATION.search(body):
         return False

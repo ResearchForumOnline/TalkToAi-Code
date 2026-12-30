@@ -4,9 +4,19 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [9.9.10 release notes](store/RELEASE_NOTES_1.18.10.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [9.9.11 release notes](store/RELEASE_NOTES_1.18.11.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
 
-## New in 9.9.10
+## New in 9.9.11
+
+* **Calls can prepare your installed Kokoro voice silently.** Opening Calls starts the local voice worker after a short pause. The microphone stays off. Turn this off in **Call tools → Prepare local voice when Calls opens**. The separate warm-up command prepares the model too. Look for the individual model and voice status before joining.
+* **Optional local camera mirror.** In a call, choose **Video options → Preview my camera**. Only you see the preview. Frames stay out of the chat and model. Select **Stop my camera** or leave Calls to turn it off. The setting is never remembered. The avatar works without a webcam.
+* **Short answers stay short.** If you ask for one word, the call can withhold an exact repeated word or a trailing “That’s it.” before the caption and speech are released. Requests to repeat or quote words are preserved.
+* **Ask either character about time units.** Questions like “How many minutes are in two hours?” use a local calculation for seconds, minutes, hours and fixed 24-hour days. No earlier chat topic or model lookup is needed.
+* **Ask for a prompt without rendering.** “Make a video of the ocean. I only want the prompt” stays in text chat. Local video requests in minutes use the same duration check as seconds. Individual clips support 0.5 to 10 seconds.
+* **PC Pilot can flag a new Windows dialog after a click.** Inspect the dialog before continuing. Its appearance alone cannot confirm a successful action.
+* **Desktop packaging uses ZMath Code 0.1.16.** The build checks the compiler archive, bundled licence files, V14 and vector bridge, and regenerated decision modules.
+
+## Earlier in 9.9.10
 
 * **Start speaking sooner.** The Kokoro worker can prepare the verified voice graph while it loads other speech components. To prepare before joining, use **Call tools → Warm up model and voice before calling**.
 * **Use fresh screenshots.** PC Pilot includes capture and saving time in its 30-second point-click limit and checks for a changed window or stop request before accepting the image.
@@ -34,7 +44,7 @@ The source kit now includes the native WAV header so a clean build can compile t
 
 ## New in 9.9.5
 
-* **Start a ZMath project from the editor.** In Act mode, choose **Check or run .zm → Native starters…**. Pick a device, raster, inference or matrix example and choose **Create folder**. Review its source, then choose **Check** or **Run**. The desktop packages include ZMath Code 0.1.14. Compiling the C example separately requires a C compiler.
+* **Start a ZMath project from the editor.** In Act mode, choose **Check or run .zm → Native starters…**. Pick a device, raster, inference or matrix example and choose **Create folder**. Review its source, then choose **Check** or **Run**. The desktop packages include ZMath Code 0.1.16. Compiling the C example separately requires a C compiler.
 * **Check speech animation before drawing.** ZMath validates the face mesh and texture coordinates for each active speech shape. [How the renderer works](native/person-signal/README.md).
 * **Respect small model limits.** If a context limit below 8,192 tokens is supplied to the local planner, both the memory estimate and the selected context now use it.
 * **Stay on the stable release channel.** Update checks skip draft and prerelease builds. [Release details](store/RELEASE_NOTES_1.18.5.0.md).
@@ -106,7 +116,7 @@ The desktop call renderer computes the current pose from timing, audio levels an
 
 **Video options → Ultra motion** targets 30 frames per second. Low power targets 15. Turn off **Motion** for a still picture. To build from source, run `python scripts/build-person-signal.py native` with a C++ compiler before launching the app. Without that library the portraits and hand controls use simplified fallbacks.
 
-Run `python studio.py --agent-zero` to launch the separate Agent Zero edition. For a Windows build, run `./store/build-payload.ps1 -BuildName 9.9.10-zero -AgentZero` in the normal Windows build environment. Its settings and call histories live under `TalkToAiCode-AgentZero` in the local application data directory. It reads installed voice engine locations on first use. The standard edition keeps its own profile.
+Run `python studio.py --agent-zero` to launch the separate Agent Zero edition. For a Windows build, run `./store/build-payload.ps1 -BuildName 9.9.11-zero -AgentZero` in the normal Windows build environment. Its settings and call histories live under `TalkToAiCode-AgentZero` in the local application data directory. It reads installed voice engine locations on first use. The standard edition keeps its own profile.
 
 The separate edition starts with [Agent Zero](https://huggingface.co/shafire/Agent-Zero-GGUF) for the hooded character and Studio, and [AI Person Agent Zero](https://huggingface.co/shafire/AI-Person-Agent-Zero-GGUF) for the original character. The local Ollama tags are `agent-zero:iq4-xs` and `ai-person-agent-zero:iq4-xs`. Weights are separate. If a tag is unavailable, open **Models** or pick **Auto**. Studio starts at **Max** effort in this profile. In calls, **Deep dive** requests more detail and **Quick chat** skips extra review.
 

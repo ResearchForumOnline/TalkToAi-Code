@@ -83,7 +83,7 @@ class ZMathDialog(QDialog):
         self.file_label = line(row,'Project source file')
         self.browse = button(row,'Open .zm…',self.choose_file)
         self.starters = button(row,'Native starters…',self.choose_starter)
-        self.starters.setToolTip('Create a local example with a trusted ZMath Code 0.1.14 compiler.')
+        self.starters.setToolTip('Create a local example with a trusted ZMath Code 0.1.16 compiler.')
         layout.addLayout(row)
         tip = QLabel('Review the saved file below. Check compiles it locally. Run executes the function '
                      'in the ZMath VM. This view supports standalone files without package imports.')
@@ -204,7 +204,7 @@ class ZMathDialog(QDialog):
     def choose_starter(self):
         dialog = QDialog(self)
         dialog.finished.connect(dialog.deleteLater)
-        dialog.setWindowTitle('Native starters · ZMath Code 0.1.14')
+        dialog.setWindowTitle('Native starters · ZMath Code 0.1.16')
         dialog.setMinimumWidth(410)
         layout = QVBoxLayout(dialog)
         options = QComboBox()
@@ -357,7 +357,7 @@ class ZMathDialog(QDialog):
         self.update_buttons()
         if self.stopped or code or status!=QProcess.NormalExit:
             if self.action == 'starter':
-                self.output.setPlainText('Check the destination and choose a trusted ZMath Code 0.1.14 compiler. '
+                self.output.setPlainText('Check the destination and choose a trusted ZMath Code 0.1.16 compiler. '
                                          'A partial folder may remain.')
             self.state.setText(self.stopped or f'The compiler exited with code {code}.')
             return

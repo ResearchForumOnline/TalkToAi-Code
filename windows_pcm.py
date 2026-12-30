@@ -6,6 +6,8 @@ UI-thread wait, system volume changes or Python callbacks from a driver.
 """
 import ctypes as ct
 import io
+import threading
+import time
 import wave
 
 
@@ -38,6 +40,35 @@ def _require(result):
         raise OSError(f'Windows speech output error {result}')
 
 
+_DONE = 1  # WHDR_DONE
+_STILL_PLAYING = 33  # WAVERR_STILLPLAYING
+_deferred = []
+_deferred_lock = threading.Lock()
+
+
+def _unprepare(api, device, header, written):
+    if written and not header.flags & _DONE:
+        return False
+    result = api.waveOutUnprepareHeader(device, ct.byref(header), ct.sizeof(header))
+    if result == _STILL_PLAYING:
+        return False
+    _require(result)
+    return True
+
+
+def _reclaim():
+    # A driver can still own a buffer after a failed reset. Keep both
+    # WAVEHDR and PCM alive until it releases them, without spinning a
+    # background thread or opening more devices while one is stuck.
+    with _deferred_lock:
+        while _deferred:
+            api, device, header, data, written = _deferred[-1]
+            if not _unprepare(api, device, header, written):
+                raise OSError('Windows audio is still returning an earlier speech buffer.')
+            _deferred.pop()
+            _require(api.waveOutClose(device))
+
+
 def play(recording, cancelled, started):
     """Run on the speech worker. Return False when cancelled, raise on device errors."""
     if cancelled.is_set():
@@ -56,7 +87,11 @@ def play(recording, cancelled, started):
     header = _Header(ct.addressof(data), len(pcm))
     size = ct.sizeof(header)
     device = ct.c_void_p()
+    _reclaim()
+    if cancelled.is_set():
+        return False
     api = _driver()
+    written = deferred = False
     _require(api.waveOutOpen(ct.byref(device), 0xffffffff, ct.byref(fmt), 0, 0, 0))
     try:
         _require(api.waveOutPrepareHeader(device, ct.byref(header), size))
@@ -64,24 +99,28 @@ def play(recording, cancelled, started):
             if cancelled.is_set():
                 return False
             _require(api.waveOutWrite(device, ct.byref(header), size))
+            written = True
             try:
                 if not cancelled.is_set():
                     started()
-                while not header.flags & 1:  # WHDR_DONE
+                while not header.flags & _DONE:
                     if cancelled.wait(.01):
                         return False
                 return not cancelled.is_set()
             finally:
-                if not header.flags & 1:
-                    # Reset returns pending buffers. Never release storage
-                    # that is still queued if a device is being unplugged.
-                    result = api.waveOutReset(device)
-                    if result:
-                        import time
-                        while not header.flags & 1:
-                            time.sleep(.025)
-                        _require(result)
+                if not header.flags & _DONE:
+                    _require(api.waveOutReset(device))
         finally:
-            _require(api.waveOutUnprepareHeader(device, ct.byref(header), size))
+            for pause in (0, .005, .015, .03):
+                if pause:
+                    time.sleep(pause)
+                if _unprepare(api, device, header, written):
+                    break
+            else:
+                with _deferred_lock:
+                    _deferred.append((api, device, header, data, written))
+                    deferred = True
+                raise OSError('Windows audio has not returned the speech buffer.')
     finally:
-        _require(api.waveOutClose(device))
+        if not deferred:
+            _require(api.waveOutClose(device))

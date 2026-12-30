@@ -45,6 +45,50 @@ class Device:
 
 
 class WindowsPcmTests(unittest.TestCase):
+    def test_transient_busy_header_is_retried_before_close(self):
+        device = Device()
+        stop = threading.Event()
+        results = iter([33, 0])
+        def unprepare(*_):
+            device.log.append('UnprepareHeader')
+            return next(results)
+        device.waveOutUnprepareHeader = unprepare
+        with patch('windows_pcm._driver', return_value=device), patch('windows_pcm.time.sleep') as pause:
+            self.assertFalse(windows_pcm.play(silence(), stop, stop.set))
+            pause.assert_called_once()
+        self.assertEqual(device.log[-4:], ['Reset','UnprepareHeader','UnprepareHeader','Close'])
+
+    def test_stalled_driver_retains_pcm_and_blocks_more_devices_until_reclaimed(self):
+        for reset_failed in (False, True):
+            device = Device(error='Reset' if reset_failed else '')
+            fresh = Device(complete=True)
+            stop = threading.Event()
+            busy = [True]
+            def unprepare(*_):
+                device.log.append('UnprepareHeader')
+                return 33 if busy[0] else 0
+            device.waveOutUnprepareHeader = unprepare
+            with patch('windows_pcm._deferred', []), patch('windows_pcm.time.sleep') as pause, \
+                    patch('windows_pcm._driver', side_effect=[device, fresh]) as opened:
+                with self.assertRaisesRegex(OSError, 'not returned'):
+                    windows_pcm.play(silence(), stop, stop.set)
+                self.assertEqual(pause.call_count, 3)
+                self.assertEqual(len(windows_pcm._deferred), 1)
+                _, _, header, data, _ = windows_pcm._deferred[0]
+                self.assertEqual(header.data, ct.addressof(data))
+                self.assertNotIn('Close', device.log)
+                if reset_failed:
+                    self.assertNotIn('UnprepareHeader', device.log)
+                with self.assertRaisesRegex(OSError, 'earlier speech buffer'):
+                    windows_pcm.play(silence(), threading.Event(), lambda:None)
+                self.assertEqual(opened.call_count, 1)
+                header.flags |= 1
+                busy[0] = False
+                self.assertTrue(windows_pcm.play(silence(), threading.Event(), lambda:None))
+                self.assertEqual(device.log[-2:], ['UnprepareHeader','Close'])
+                self.assertEqual(fresh.log[-1], 'Close')
+                self.assertFalse(windows_pcm._deferred)
+
     def test_natural_finish_and_interrupt_release_only_their_own_device(self):
         for cancel in (False, True):
             device = Device(complete=not cancel)

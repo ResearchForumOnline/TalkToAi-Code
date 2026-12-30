@@ -10,7 +10,7 @@ import tempfile
 import threading
 import time
 
-from PySide6.QtCore import QObject, QTimer, Signal, Qt
+from PySide6.QtCore import QObject, QTimer, Signal, Slot, Qt
 from voice_dialog import VoiceController
 from voice_engines import settings, WavePlayer
 from person_audio import SpeechTrack
@@ -202,8 +202,13 @@ class Renderer(threading.Thread):
     def __init__(self, owner, state, backend, argv):
         super().__init__(daemon=True)
         self.owner, self.state, self.backend, self.argv = owner, state, backend, argv
+        # Snapshot GUI-owned settings before entering the worker. A voice
+        # selection change starts a new renderer and retires the previous one.
+        self.persona = bool(getattr(owner, 'persona', False))
+        self.device_voice = getattr(owner, 'preference', None) == 'fast'
         self.jobs = queue.Queue()
         self.cancel = threading.Event()
+        self.engine_ready = threading.Event()
         self.lock = threading.Lock()
         self.process = None
         self.discard_through = 0
@@ -236,16 +241,27 @@ class Renderer(threading.Thread):
         self.cancel.set()
         self.jobs.put(None)
         with self.lock:
-            if self.process is not None and self.process.poll() is None:
-                self.process.kill()
+            process = self.process
+        # Only the worker waits for process exit and closes pipes. The GUI
+        # must be able to hang up even if CreateProcess or wait is blocked.
+        if process is not None and process.poll() is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
 
     def spawn(self, args, env=None):
+        if self.cancel.is_set():
+            raise InterruptedError()
+        process = subprocess.Popen(args, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         with self.lock:
-            if self.cancel.is_set():
-                raise InterruptedError()
-            self.process = subprocess.Popen(args, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-            return self.process
+            self.process = process
+        # close() may have run before the process was published. The
+        # worker's finally block must still terminate and reap that child.
+        if self.cancel.is_set():
+            raise InterruptedError()
+        return process
 
     def read(self, process):
         while not self.cancel.is_set():
@@ -270,13 +286,15 @@ class Renderer(threading.Thread):
                     process = None
                     if self.backend == 'kokoro':
                         process = self.spawn([*self.argv, scratch],
-                            dict(os.environ,TALKTOAI_CALL_ACTOR=str(int(self.owner.persona))))
+                            dict(os.environ,TALKTOAI_CALL_ACTOR=str(int(self.persona))))
                     elif self.backend == 'sapi':
                         process = self.spawn(self.argv,dict(os.environ,TALKTOAI_CALL_AUDIO=scratch,
-                            TALKTOAI_CALL_ACTOR=str(int(self.owner.persona)),
-                            TALKTOAI_DEVICE_VOICE='1' if self.owner.preference=='fast' else '0'))
+                            TALKTOAI_CALL_ACTOR=str(int(self.persona)),
+                            TALKTOAI_DEVICE_VOICE='1' if self.device_voice else '0'))
                     if process and not self.read(process).get('ready'):
                         raise OSError('The local voice could not start.')
+                    if process and not self.cancel.is_set():
+                        self.engine_ready.set()
                     while not self.cancel.is_set():
                         job = self.jobs.get()
                         if job is None:
@@ -302,7 +320,7 @@ class Renderer(threading.Thread):
                                 continue
                             if reply.get('id') != identifier or not reply.get('ready'):
                                 raise OSError(reply.get('error', 'The local voice returned an invalid response.'))
-                            if self.owner.persona and self.backend in ('kokoro','sapi'):
+                            if self.persona and self.backend in ('kokoro','sapi'):
                                 phones = reply.get('phones')
                         else:
                             one = self.spawn([*self.argv, '--output-file', str(file)])
@@ -313,20 +331,24 @@ class Renderer(threading.Thread):
                             _discard_wav(file)
                             continue
                         track = SpeechTrack.from_wav(file, text, phones=phones) if phones else SpeechTrack.from_wav(file, text)
-                        if self.owner.persona and not self.cancel.is_set():
+                        if self.persona and not self.cancel.is_set():
                             from dataclasses import replace
                             from speech_motion import movement
                             track = replace(track,motion=track.motion or movement(track))
                         if not self.cancel.is_set():
                             self.owner.rendered.emit(self, identifier, (file, track))
                 finally:
-                    with self.lock:
-                        if self.process is not None:
-                            if self.process.poll() is None:
-                                self.process.kill()
-                            self.process.wait()
-                            self.process.stdin.close()
-                            self.process.stdout.close()
+                    child = self.process
+                    if child is not None:
+                        try:
+                            if child.poll() is None:
+                                child.kill()
+                        except ProcessLookupError:
+                            pass
+                        finally:
+                            child.wait()
+                            child.stdin.close()
+                            child.stdout.close()
         except Exception as exc:
             if not self.cancel.is_set():
                 try:
@@ -372,16 +394,32 @@ class SpeechOutput(QObject):
         self.deadline.setSingleShot(True)
         self.deadline.timeout.connect(self._timeout)
 
-    def warm(self):
+    def warm(self, *, local_voice_only=False):
+        """Optionally prepare only an already configured neural voice, silently."""
         if self.backend and self.preference != self.warm_preference:
             self.stop(close=True)
         if self.backend:
             return
+        backend, args = voice_backend(self.state, self.persona, self.preference)
+        if local_voice_only and backend != 'kokoro':
+            return
         self.warm_preference = self.preference
-        self.backend, args = voice_backend(self.state, self.persona, self.preference)
+        self.backend = backend
         if self.backend != 'system':
             self.runner = Renderer(self, self.state, self.backend, args)
             self.runner.start()
+
+    def preparation_status(self):
+        """Return a truthful readiness label and whether another poll is needed."""
+        if self.runner and self.preference == self.warm_preference:
+            if not self.runner.engine_ready.is_set():
+                return 'Voice loading', True
+            if self.opening and self.opening[0] not in self.ready:
+                return 'Voice ready · Preparing greeting', True
+            return ('Voice and greeting ready' if self.opening else 'Voice ready'), False
+        if self.backend == 'system':
+            return 'System voice on first reply', False
+        return 'Voice unavailable' if self.backend == 'silent' else 'Voice on demand', False
 
     def prepare_opening(self, text):
         """Render at most one possible first clip. Only add() can authorize playback."""
@@ -484,6 +522,7 @@ class SpeechOutput(QObject):
         self.input_done = True
         self._pump()
 
+    @Slot(object, int, object)
     def _ready(self, runner, job, result):
         held = self.opening and job == self.opening[0]
         if runner is not self.runner or (job not in self.waiting and not held) or job in self.ready:
@@ -528,6 +567,7 @@ class SpeechOutput(QObject):
         else:
             self._unavailable('The system voice timed out.')
 
+    @Slot(object, str)
     def _fallback(self, runner, message):
         if runner is not self.runner:
             return
@@ -672,6 +712,7 @@ class LiveVoice(QObject):
         self.capture.stream = StreamDictation.open(self.output.state, self.capture)
         if self.capture.stream:
             self.capture.stream.complete.connect(self.capture.stream_finished)
+            self.capture.stream.lateFinal.connect(self.capture.stream_late)
             self.capture.stream.partial.connect(self._partial)
             self.capture.stream.stopCue.connect(self._stop_cue)
 

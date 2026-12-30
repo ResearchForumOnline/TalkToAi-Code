@@ -6,7 +6,7 @@ import threading
 import wave
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, QSaveFile, QIODevice, QTemporaryDir, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QProcess, QSaveFile, QIODevice, QTemporaryDir, QTimer, QUrl, Signal, Slot, Qt
 
 
 def settings_path(state):
@@ -103,8 +103,10 @@ class WavePlayer(QObject):
         self.playback_id = 0
         self.player = None
         if os.name == 'nt':
-            self.nativeFinished.connect(self._native_finished)
-            self.nativeStarting.connect(self._announce)
+            # The Windows playback worker never owns the face or Qt timers.
+            # Queue both signals on this object's thread in the order emitted.
+            self.nativeFinished.connect(self._native_finished, Qt.QueuedConnection)
+            self.nativeStarting.connect(self._announce, Qt.QueuedConnection)
         else:
             from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
             self.player = QMediaPlayer(self)
@@ -141,6 +143,7 @@ class WavePlayer(QObject):
         if state.name == 'PlayingState':
             self._announce(self.playback_id)
 
+    @Slot(int)
     def _announce(self, playback_id):
         if self.active and playback_id == self.playback_id and self.track is not None:
             track, self.track = self.track, None
@@ -162,6 +165,7 @@ class WavePlayer(QObject):
                     pass  # The application closed during playback.
         threading.Thread(target=play, daemon=True).start()
 
+    @Slot(int, bool)
     def _native_finished(self, playback_id, success):
         if self.active and self.playback_id == playback_id:
             self.native_playback = None

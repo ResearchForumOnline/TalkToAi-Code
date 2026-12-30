@@ -9,8 +9,8 @@ def check(compiler):
     here = Path(__file__).resolve().parent
     root = here.parent.parent
     version = subprocess.check_output([compiler, 'version'], timeout=15)
-    if not version.startswith(b'ZMath Code 0.1.14 '):
-        raise SystemExit('Use ZMath Code 0.1.14 for these host files.')
+    if not version.startswith(b'ZMath Code 0.1.16 '):
+        raise SystemExit('Use ZMath Code 0.1.16 for these host files.')
     with tempfile.TemporaryDirectory(prefix='zmath-host-') as tmp:
         for name, host in [('call_speech', 'call_speech.py'), ('pc_policy', 'pc_policy_zm.py'),
                            ('local_inference', 'local_inference_zm.py')]:

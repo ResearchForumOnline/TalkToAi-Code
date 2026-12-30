@@ -409,9 +409,14 @@ def video_seconds(prompt):
     matches = list(MEDIA_SECONDS.finditer(prompt))
     if not matches:
         return None
-    seconds = float(matches[-1][1])
+    duration = matches[-1]
+    seconds = float(duration[1]) * (60 if duration['minutes'] else 1)
+    if (not duration['minutes'] and len(matches) > 1 and matches[-2]['minutes']
+            and re.fullmatch(r'\s*(?:and\s+)?', prompt[matches[-2].end():duration.start()], re.I)):
+        seconds += float(matches[-2][1]) * 60
     if not 0.5 <= seconds <= 10:
-        raise ValueError('The local video route supports requested durations from 0.5 to 10 seconds.')
+        raise ValueError('The local video route supports requested durations from 0.5 to 10 seconds. '
+                         'For a longer video, ask for a shot list with individual clips of up to 10 seconds.')
     return seconds
 
 

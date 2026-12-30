@@ -19,6 +19,149 @@ from live_voice import Phrases, Renderer, SpeechOutput
 
 
 class SpeechLatencyTests(unittest.TestCase):
+    def test_hangup_never_waits_for_voice_process_creation_or_reaping(self):
+        for phase in ('spawn', 'reap'):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as folder:
+                blocked, release, closed = threading.Event(), threading.Event(), threading.Event()
+                child = Mock(stdin=io.BytesIO(),stdout=io.BytesIO())
+                child.poll.return_value = None
+                def gate():
+                    blocked.set()
+                    release.wait(4)
+                def create(*args, **kwargs):
+                    if phase == 'spawn':
+                        gate()
+                    return child
+                if phase == 'reap':
+                    child.wait.side_effect = gate
+                owner = Mock(persona=True, preference='auto')
+                worker = Renderer(owner, Path(folder), 'kokoro', ['fixture'])
+                def hangup():
+                    worker.close()
+                    closed.set()
+                with patch('live_voice.subprocess.Popen', side_effect=create):
+                    worker.start()
+                    closer = threading.Thread(target=hangup, daemon=True)
+                    try:
+                        self.assertTrue(blocked.wait(3))
+                        closer.start()
+                        self.assertTrue(closed.wait(1), 'hangup waited for the worker')
+                    finally:
+                        release.set()
+                        worker.join(3)
+                        if closer.ident is not None:
+                            closer.join(3)
+                    self.assertFalse(worker.is_alive() or closer.is_alive())
+                    self.assertTrue(child.kill.called)
+                    child.wait.assert_called_once_with()
+                    self.assertTrue(child.stdin.closed and child.stdout.closed)
+                    owner.rendered.emit.assert_not_called()
+                    owner.failed.emit.assert_not_called()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows PCM worker signals')
+    def test_queued_playback_callbacks_ignore_retired_generation(self):
+        from voice_engines import WavePlayer
+        app = QApplication.instance() or QApplication([])
+        player = WavePlayer(None)
+        events = []
+        player.playbackStarted.connect(lambda track: events.append((track, threading.get_ident())))
+        player.stateChanged.connect(lambda state: events.append((state.name, threading.get_ident())))
+        def publish(sequence):
+            player.nativeStarting.emit(sequence)
+            player.nativeFinished.emit(sequence, True)
+        def queue(track):
+            player.active, player.track = True, track
+            worker = threading.Thread(target=publish, args=(player.playback_id,))
+            worker.start()
+            worker.join(2)
+            self.assertFalse(worker.is_alive())
+        queue('retired')
+        player.stop()
+        queue('current')
+        self.assertEqual(events, [])
+        app.processEvents()
+        main = threading.get_ident()
+        self.assertEqual(events, [('current',main), ('Ready',main)])
+        self.assertFalse(player.active)
+
+    def test_visible_calls_only_prepare_configured_local_voice_without_playback(self):
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as home, \
+                patch('live_voice.voice_backend', return_value=('kokoro',['fixture'])) as choose, \
+                patch('live_voice.Renderer') as renderer, patch('ai_person.preload') as model:
+            page = PersonPage(Path(home), motion=False)
+            voice = page.voice.output
+            runner = renderer.return_value
+            runner.engine_ready = threading.Event()
+            with patch.object(page.voice, 'start') as start, patch.object(voice.player,'play_file') as play:
+                try:
+                    page._prepare_local_voice()
+                    choose.assert_not_called()
+                    page.show()
+                    app.processEvents()
+                    self.assertTrue(page.voice_timer.isActive())
+                    page._prepare_local_voice()
+                    page._prepare_local_voice()
+                    choose.assert_called_once()
+                    runner.start.assert_called_once()
+                    runner.jobs.put.assert_called_once()
+                    self.assertIn('Voice loading', page.info.text())
+                    self.assertIn('Model on demand', page.info.text())
+                    runner.engine_ready.set()
+                    page._wait_status()
+                    self.assertIn('Preparing greeting', page.info.text())
+                    idx, phrase = voice.opening
+                    self.assertTrue(phrase)
+                    voice._ready(runner, idx, (Path(home)/'fixture.wav', object()))
+                    page._wait_status()
+                    self.assertIn('Voice and greeting ready',page.info.text())
+                    self.assertFalse(page.voice.active)
+                    play.assert_not_called()
+                    start.assert_not_called()
+                    model.assert_not_called()
+                    page._auto_voice_changed(False)
+                    self.assertFalse(page.voice_timer.isActive())
+                    runner.close.assert_called_once()
+                    page._prepare_local_voice()
+                    choose.assert_called_once()
+                finally:
+                    page.close()
+                    app.processEvents()
+
+    def test_model_ready_does_not_claim_voice_ready_or_load_twice(self):
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as home, patch('ai_person.threading.Thread') as load:
+            page = PersonPage(Path(home), motion=False)
+            try:
+                page.warm_model()
+                pending = page.preload_done
+                pending.set()
+                with patch.object(page.voice.output,'preparation_status', return_value=('Voice loading',True)):
+                    page._warmed(pending,'fixture')
+                    self.assertIn('Model ready',page.info.text())
+                    self.assertIn('Voice loading',page.info.text())
+                    self.assertNotIn('Ready to talk',page.info.text())
+                    page.warm_model()
+                    self.assertIs(page.preload_done,pending)
+                    page._prepared_at -= 61
+                    page.warm_model()
+                    self.assertIsNot(page.preload_done,pending)
+                    page._warmed(pending,'old')
+                    self.assertNotIn('old',page.info.text())
+                    self.assertEqual(load.call_count,2)
+            finally:
+                page.leave()
+                page.close()
+                app.processEvents()
+
+    def test_automatic_preparation_skips_device_speech(self):
+        self.app = QApplication.instance() or QApplication([])
+        output = SpeechOutput(Path('.'), None, persona=True)
+        with patch('live_voice.voice_backend',return_value=('sapi',['fixture'])), patch('live_voice.Renderer') as renderer:
+            output.warm(local_voice_only=True)
+            self.assertFalse(output.backend)
+            renderer.assert_not_called()
+
     def test_opening_balance(self):
         rank = lambda *args: zmath_call('opening_pause', *args)
         self.assertGreater(rank(35, 35, 8, 5, 2), rank(35, 35, 8, 5, 0))

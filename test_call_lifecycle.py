@@ -15,6 +15,158 @@ from hand_actions import Hands
 from zero_character import ORIGINAL, ZERO
 
 
+class StreamingDeadline(unittest.TestCase):
+    """Control the clock and QProcess input without recording anyone."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        from stream_dictation import StreamDictation
+        from PySide6.QtCore import QProcess
+        self.now = 30.
+        self.enterContext(patch('stream_dictation.time.monotonic', side_effect=lambda: self.now))
+        s = self.s = StreamDictation(None)
+        self.addCleanup(s.reset)
+        s.process = Mock()
+        s.process.state.return_value = QProcess.Running
+        s.process.bytesAvailable.return_value = s.process.bytesToWrite.return_value = 0
+        s.process.write.return_value = 1
+        self.results = []
+        s.complete.connect(lambda *a: self.results.append(a))
+        s.sequence = 7
+
+    def packet(self, body, *, queued=False):
+        self.s.process.readAllStandardOutput.return_value = body + b'\n'
+        if queued:
+            self.s.process.bytesAvailable.return_value = len(body)+1
+        else:
+            self.s._read()
+
+    def test_late_partial_allows_one_genuine_final(self):
+        self.assertTrue(self.s.finish(7))
+        self.now += 2.1
+        self.packet(b'{"id":7,"partial":"hello"}')
+        self.now += .3
+        self.s._deadline_elapsed()
+        self.assertEqual([], self.results)
+        self.assertTrue(1400 <= self.s.deadline.interval() <= 1600)
+        self.packet(b'{"id":7,"final":"hello there","confidence":0.96}')
+        self.s._deadline_elapsed()
+        self.assertEqual([(7, 'hello there', .96)], self.results)
+        self.assertFalse(self.s.deadline.isActive())
+
+    def test_only_matching_recent_speech_qualifies(self):
+        for msg in (b'{"id":1,"partial":"stale"}', b'{"id":7,"partial":" "}',
+                    b'{"id":7,"partial":33}', b'{}'):
+            self.s.sequence = 7
+            self.assertTrue(self.s.finish(7))
+            self.packet(b'{"id":7,"partial":"old"}')
+            self.now += 2.4
+            self.packet(msg)
+            self.s._deadline_elapsed()
+            self.assertEqual([(7, '', 0.)], self.results)
+            self.results.clear()
+
+    def test_no_indefinite_extension_and_no_late_fallback_duplicate(self):
+        self.s.finish(7)
+        self.now += 2.4
+        self.packet(b'{"id":7,"partial":"test"}')
+        self.s._deadline_elapsed()
+        self.assertTrue(self.s._extended)
+        self.now += 1.5
+        self.packet(b'{"id":7,"partial":"test again"}')
+        self.s._deadline_elapsed()
+        self.packet(b'{"id":7,"final":"discard me","confidence":1}')
+        self.s._failed()
+        self.assertEqual([(7, '', 0.)], self.results)
+
+    def test_buffered_result_beats_deadline_and_respects_confidence(self):
+        self.s.finish(7)
+        self.packet(b'{"id":7,"final":"guess","confidence":0.3}', queued=True)
+        self.s._deadline_elapsed()
+        self.assertEqual([(7, '', .3)], self.results)
+
+    def test_interrupt_cancels_deadline_and_stale_packets(self):
+        self.s.finish(7)
+        self.s.audio(8, b'\0\0', 16000, 1, 'Int16')
+        self.assertFalse(self.s.deadline.isActive())
+        self.packet(b'{"id":7,"final":"stale","confidence":1}')
+        self.s._deadline_elapsed()
+        self.assertEqual([], self.results)
+        self.assertEqual(8, self.s.sequence)
+
+    def test_duplicate_finish_and_worker_failure(self):
+        self.assertTrue(self.s.finish(7))
+        self.assertTrue(self.s.finish(7))
+        self.assertEqual(1, self.s.process.write.call_count)
+        self.s._failed()
+        self.s._deadline_elapsed()
+        self.assertEqual([(7, '', 0.)], self.results)
+
+    def test_write_failure_leaves_fallback_to_caller(self):
+        self.s.process.write.return_value = -1
+        self.assertFalse(self.s.finish(7))
+        self.assertFalse(self.s.deadline.isActive())
+        self.s._failed()
+        self.assertEqual([], self.results)
+
+    def fallback(self):
+        from voice_dialog import VoiceController
+        c = VoiceController(Path('.'))
+        self.addCleanup(c.stop)
+        c.hands_free = c.refine_calls = True
+        c.sequence, c.stream, c.pending_stream = 7, self.s, (b'pcm', 16000, 1, 'Int16')
+        self.s.complete.connect(c.stream_finished)
+        self.s.lateFinal.connect(c.stream_late)
+        self.words = []
+        c.dictated.connect(self.words.append)
+        with patch('voice_dialog.threading.Thread.start'):
+            self.s.finish(7)
+            self.now += 2.4
+            self.s._deadline_elapsed()
+        self.assertEqual(c.phase, 'transcribing')
+        self.assertEqual(c.sequence, 8)
+        self.assertIsNotNone(c.cancelled)
+        return c
+
+    def test_same_turn_can_win_after_timeout_once(self):
+        c = self.fallback()
+        stop = c.cancelled
+        self.packet(b'{"id":7,"final":"hello","confidence":1}')
+        self.assertTrue(stop.is_set())
+        self.assertEqual(c.phase, 'idle')
+        self.packet(b'{"id":7,"final":"duplicate","confidence":1}')
+        c._transcribed(8, 'fallback', '')
+        self.assertEqual(['hello'], self.words)
+
+    def test_completed_fallback_cannot_be_overwritten(self):
+        c = self.fallback()
+        c._transcribed(8, 'fallback', '')
+        self.packet(b'{"id":7,"final":"late","confidence":1}')
+        self.assertEqual(['fallback'], self.words)
+
+    def test_late_stop_and_uncertain_text_must_wait_for_refinement(self):
+        c = self.fallback()
+        for word, conf in [('what is the chap', 1.), ('What is that chipper?', 1.),
+                           ('low', .83), ('', 1.), ('nan', float('nan'))]:
+            c.stream_late(7, word, conf)
+        c.stream_late(6, 'old turn', 1.)
+        self.s.cue_enabled = True
+        self.packet(b'{"id":7,"final":"stop zero","confidence":1}')
+        self.assertFalse(c.cancelled.is_set())
+        self.assertEqual([], self.words)
+
+    def test_hangup_cancels_both_results(self):
+        c = self.fallback()
+        c.stop()
+        self.packet(b'{"id":7,"final":"late","confidence":1}')
+        c._transcribed(8, 'fallback', '')
+        self.assertEqual([], self.words)
+        self.assertEqual(c.phase, 'idle')
+
+
 class CallLifecycle(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

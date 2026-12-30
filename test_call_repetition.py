@@ -19,6 +19,129 @@ ENDING = 'the bicycle by the station has a light and a bell on its handlebars.'
 
 
 class RepetitionTests(unittest.TestCase):
+    @staticmethod
+    def _looped_history(question):
+        history = []
+        for prompt in ('What do I need for pesto?', 'Is that a hard plant to grow?',
+                       'What about light?', 'And water?'):
+            history.extend([dict(role='user',content=prompt),
+                            dict(role='assistant',content='Fresh basil is the key ingredient.')])
+        return history + [dict(role='user',content=question)]
+
+    def test_latest_question_label_preserves_each_caller_turn_after_answer_deduplication(self):
+        from copy import deepcopy
+        question = 'One word please: Which city is the capital of Spain?'
+        history = self._looped_history(question)
+        original = deepcopy(history)
+        for typed in (False,True):
+            with patch('ai_person.installed_choice',return_value=(ZERO_MODEL,True,{})), \
+                    patch('agent_core.stream_chat',return_value=[
+                        dict(message={'content':'Madrid.'},done=True)]) as generate:
+                events = []
+                ai_person.reply('.',history,ZERO_MODEL,Event(),lambda *e:events.append(e),
+                                typed=typed,character=ZERO)
+            messages = generate.call_args.args[1]['messages']
+            self.assertEqual(messages[-1]['role'],'user')
+            self.assertEqual(messages[-1]['content'],'\n\n'.join(
+                [t['content'] for t in original[2:-1:2]]+['Current question:\n'+question]))
+            self.assertEqual(messages[1]['content'],original[0]['content'])
+            self.assertEqual(messages[2]['content'],original[1]['content'])
+            self.assertEqual(history,original)
+            self.assertEqual([v['content'] for k,v in events if k=='message'],['Madrid.'])
+
+    def test_latest_question_label_respects_prior_requests_topics_and_error_turns(self):
+        question = 'Answer in one word. Which country has the capital Tokyo?'
+        for position,changes in [
+            (0,dict(content='For the rest of the conversation, always answer in French.')),
+            (0,dict(content='What if we always answer in French?')),
+            (0,dict(content='¿Qué necesito para el pesto?')),
+            (0,dict(content='Was brauche ich für Pesto?')),
+            (0,dict(content='Which words should I repeat?')),
+            (0,dict(source='app')), (0,dict(failed=True)), (0,dict(superseded=True)),
+            (1,dict(source='chat_error')), (1,dict(interrupted=True)),
+            (2,dict(content='And water?')), (3,dict(content='A different answer.')),
+            (3,dict(tool_calls=[dict(name='inspect')])),
+            (-1,dict(content='Answer in one word. What herb is used in pesto?')),
+            (-1,dict(content='Answer in one word. What was its name?')),
+            (-1,dict(content='Answer in one word. What did you say earlier?')),
+            (-1,dict(content='Answer in one word. What does “Bonjour” mean?')),
+            (-1,dict(content='Answer in one word. Who said that?')),
+            (-1,dict(content='Wie heißt die Hauptstadt Frankreichs?')),
+            (-1,dict(content='One word, please. What name did I ask you to remember?'))]:
+            history = self._looped_history(question)
+            history[position].update(changes)
+            context = _call_context(history)
+            self.assertIs(ai_person._mark_current_question(history,context),context,changes)
+
+    def test_mixed_requests_and_intentional_repetition_do_not_get_a_topic_label(self):
+        for question in ('Answer in one word. What is the capital of France? Then explain why.',
+                         'One word please. Which herb did I mention? Repeat the phrase.',
+                         'One word please. Which city is the capital of France? Give examples.',
+                         'One word please. What is the capital? Quote the whole answer twice.'):
+            history = self._looped_history(question)
+            with patch('ai_person.installed_choice',return_value=(ZERO_MODEL,True,{})), \
+                    patch('agent_core.stream_chat',return_value=[
+                        dict(message={'content':'Paris.'},done=True)]) as generate:
+                ai_person.reply('.',history,ZERO_MODEL,Event(),lambda *_:None,typed=False,character=ZERO)
+            messages = generate.call_args.args[1]['messages']
+            self.assertNotIn('Current question:', messages[-1]['content'])
+            self.assertTrue(messages[-1]['content'].endswith(question))
+
+    def test_fresh_duration_question_after_basil_bypasses_model_and_preserves_transcript(self):
+        from zero_character import ORIGINAL
+        for character, model in ((ORIGINAL, 'qwen3.5:9b'), (ZERO, ZERO_MODEL)):
+            for typed, question in [(False, 'how many minutes or in two hours'),
+                                    (False, 'how many minutes are in two hours'),
+                                    (True, 'How many minutes are there in two hours?')]:
+                history = [dict(role='user', content='Give me one tip for growing basil'),
+                           dict(role='assistant', content='Give it plenty of sunlight.'),
+                           dict(role='user', content=question)]
+                events = []
+                with patch('ai_person.installed_choice', side_effect=AssertionError('model lookup')), \
+                        patch('ai_person._call_tools', side_effect=AssertionError('tool call')):
+                    ai_person.reply('.', history, model, Event(), lambda *e:events.append(e),
+                                    typed=typed, character=character)
+                self.assertEqual(events,[('message',dict(role='assistant',source='local',content='120 minutes.'))])
+                self.assertEqual(history[-1]['content'],question)
+
+    def test_fixed_duration_units_numbers_and_calculator_fallback(self):
+        convert = ai_person.zchip_math.duration_answer
+        per_day = dict(seconds=86400, minutes=1440, hours=24, days=1)
+        for source, quantity in per_day.items():
+            for target, expected in per_day.items():
+                actual = convert(f'Convert {quantity} {source} to {target}')
+                self.assertEqual(actual,f'{expected} {target if expected != 1 else "day"}.')
+        with patch('zchip_math.calculate',return_value=None) as core:
+            self.assertEqual(convert('How many minutes in two hours?'), '120 minutes.')
+            core.assert_called_once_with('2*3600/60')
+            for text, expected in [('How many seconds in an hour?', '3600 seconds.'),
+                                   ('Please convert ninety seconds to minutes', '1.5 minutes.'),
+                                   ('What is twenty-four hours in days?', '1 day.'),
+                                   ('How many hours in one hundred and twenty minutes?', '2 hours.'),
+                                   ('How many minutes in half an hour?', '30 minutes.'),
+                                   ('1.25 days in hours', '30 hours.'),
+                                   ('0 hours in seconds', '0 seconds.')]:
+                self.assertEqual(convert(text),expected,text)
+            self.assertTrue(convert('1 second in minutes').startswith('About 0.016'))
+
+    def test_duration_conversion_requires_a_complete_unambiguous_turn(self):
+        convert = ai_person.zchip_math.duration_answer
+        self.assertIsNone(convert('how many minutes or in two hours', spoken=False))
+        for text in ['How many minutes or in two hours of sunlight for basil?',
+                     'How many hours of light does basil need in two days?',
+                     'How many minutes in two hours and ten minutes?',
+                     'Repeat: how many minutes or in two hours', 'Quote two hours in minutes',
+                     '"How many minutes in two hours?"', 'Convert two minutes to seconds then send it',
+                     'Convert twenty twenty minutes to seconds', 'How many days are in a month?',
+                     'How many hours in -2 days?', 'Convert 1000000 days to hours', 'x' * 129]:
+            self.assertIsNone(convert(text,spoken=True),text)
+        stop=Event()
+        stop.set()
+        events=[]
+        ai_person.reply('.', [dict(role='user',content='Two hours in minutes')], ZERO_MODEL,
+                        stop, lambda *e:events.append(e), typed=False)
+        self.assertFalse(events)
+
     def test_portrait_limits_do_not_trigger_model_or_tools(self):
         with patch('ai_person.installed_choice') as model, patch('ai_person._call_tools') as tools:
             for typed in (False, True):
@@ -98,6 +221,40 @@ class RepetitionTests(unittest.TestCase):
                 self.assertEqual(events, [('delta',expected),
                                           ('message',{'role':'assistant','content':expected})])
 
+    def test_one_word_streams_on_all_model_routes(self):
+        question = 'Name one planet famous for its rings. Answer in one word.'
+        for short, compact in ((True, True), (False, True), (False, False)):
+            for answer, wanted in (('Saturn.\n\n\nSaturn.', 'Saturn.'), ('Saturn. That’s the one.', 'Saturn.'),
+                                   ('Titan. That’s it.', 'Titan.'), ("Titan. That's it!", 'Titan.'),
+                                   ('Saturn. Want more ring facts?\n', 'Saturn.'),
+                                   ('Titan. Shall I list others?\n', 'Titan.'),
+                                   ('Titan. Shall I open the file?', None),
+                                   ('Saturn. Want more or less?', None),
+                                   ('Titan. That’s its largest moon.', None), ('42\n42', None),
+                                   ('Saturn.\nJupiter.', None), ('“Saturn. That’s it.”', None)):
+                for step in (1, 3, len(answer)):
+                    with self.subTest(short=short, compact=compact, answer=answer, step=step):
+                        events = []
+                        guard = _EchoGuard(question, lambda *e:events.append(e), ['Saturn.'],
+                                           short_call=short, compact=compact, preview=True)
+                        for i in range(0, len(answer), step):
+                            guard('delta', answer[i:i+step])
+                        self.assertFalse([e for e in events if e[0] != 'voice_preview'])
+                        guard('message', {'content':answer})
+                        self.assertEqual([e for e in events if e[0] != 'voice_preview'],
+                                         [('delta', wanted or answer), ('message', {'content':wanted or answer})])
+
+    def test_general_stream_remains_immediate_and_bounded(self):
+        for question, answer in [('Tell me about Saturn', 'Saturn. That’s it.'),
+                                 ('Quote these lines in one word.', 'Titan. That’s it.'),
+                                 ('Answer in one word.', 'x' * 1601)]:
+            events = []
+            guard = _EchoGuard(question, lambda *e:events.append(e))
+            guard('delta', answer)
+            self.assertEqual(events,[('delta',answer)])
+            guard('message', {'content':answer})
+            self.assertEqual(events[-1],('message',{'content':answer}))
+
     def test_one_word_rule_preserves_intentional_repetition(self):
         answer = 'Go!\nGo!'
         for question in ('What should the crowd chant?', 'Repeat one word.',
@@ -109,6 +266,88 @@ class RepetitionTests(unittest.TestCase):
             guard('message',{'content':answer})
             self.assertEqual(''.join(text for kind,text in events if kind=='delta'),answer,question)
             self.assertEqual(events[-1],('message',{'content':answer}))
+
+    def test_leading_one_word_instruction_does_not_leak_a_signoff_or_a_second_answer(self):
+        for q in ('New topic. Answer in one word. Which planet has the most famous rings?',
+                  'one word please which planet has rings', 'Please respond with only one word: name a planet',
+                  'New question, answer in a single word where is the Eiffel Tower?',
+                  'Agent Zero, one-word answer: who wrote Hamlet?'):
+            for short in (False, True):
+                events = []
+                guard = _EchoGuard(q, lambda *e:events.append(e), short_call=short)
+                self.assertTrue(guard.one_word, q)
+                answer = 'Saturn. That’s it.'
+                for char in answer:
+                    guard('delta',char)
+                self.assertEqual(events,[])
+                guard('message',{'content':answer})
+                self.assertEqual(events,[('delta','Saturn.'),('message',{'content':'Saturn.'})])
+
+    def test_leading_one_word_request_reaches_the_model_without_dropping_history(self):
+        from copy import deepcopy
+        q = 'New topic. Answer in one word. What is the capital of Italy?'
+        history = [dict(role='user',content='Which herb is used for pesto?'),
+                   dict(role='assistant',content='Basil.'),
+                   dict(role='user',content=q)]
+        original = deepcopy(history)
+        for typed in (False,True):
+            for model in (ZERO_MODEL,'qwen3.5:9b'):
+                events = []
+                stream = [dict(message={'content':'Rome.'}, done=False),
+                          dict(message={'content':' That’s the one.'}, done=True)]
+                with patch('ai_person.installed_choice',return_value=(model,True,{})), \
+                        patch('agent_core.stream_chat',return_value=stream) as generate:
+                    ai_person.reply('.',history,model,Event(),lambda *e:events.append(e),
+                                    typed=typed, character=ZERO)
+                messages = generate.call_args.args[1]['messages']
+                self.assertIn('Answer with just one word.',messages[0]['content'])
+                self.assertEqual([m['content'] for m in messages[1:]], [m['content'] for m in original])
+                self.assertEqual(history,original)
+                self.assertEqual([v for k,v in events if k=='delta'],['Rome.'])
+                self.assertEqual([v['content'] for k,v in events if k=='message'],['Rome.'])
+
+    def test_same_turn_late_data_cannot_reopen_the_transcript_or_speech(self):
+        from unittest.mock import Mock
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as directory:
+            page = ai_person.PersonPage(directory, motion=False)
+            try:
+                page.auto_voice = False
+                page.voice.feed = Mock()
+                page.save = Mock()
+                for text in ('Ready.', 'Changed.'):
+                    page.serial += 1
+                    page.direction = ai_person.Direction()
+                    number = page.serial
+                    page._event(number,'message',{'content':text})
+                    page._event(number,'delta',' stale before finish')
+                    page._event(number,'message',{'content':'Replayed.'})
+                    page._event(number,'metrics',{'tokens_per_second':12.5})
+                    self.assertEqual(page.turn_metrics['tokens_per_second'],12.5)
+                    page._event(number,'finished',None)
+                    page._event(number,'delta','stale after finish')
+                    page._event(number,'message',{'content':'Replayed again.'})
+                    page._event(number,'finished',None)
+                    page._event(number,'metrics',{'tokens_per_second':-1})
+                    self.assertEqual(page.turn_metrics['tokens_per_second'],12.5)
+                    self.assertEqual(page.part,'')
+                    self.assertEqual(page.history[-1]['content'],text)
+                self.assertEqual([m['content'] for m in page.history],['Ready.','Changed.'])
+                self.assertEqual([c.args[0] for c in page.voice.feed.call_args_list],['Ready.','Changed.'])
+                self.assertEqual(page.save.call_count,2)
+            finally:
+                page.close()
+
+    def test_question_after_format_instruction_can_change_or_quote_the_format(self):
+        for q in ('One word per line, name two planets.', 'One word can change an entire sentence.',
+                  'One word can matter.', 'One word is missing.', 'One word does not suffice.',
+                  'New topic. Answer in one word. What did I say? Read it back verbatim.',
+                  'Answer in one word. What is the capital, then explain why?',
+                  'Answer in one word. Which double letter should I repeat?',
+                  'Answer in one word. What is it? Give examples.',
+                  'Please quote “answer in one word. What is its name?”',
+                  'One word. Write a poem.', 'One word. Who said this? Quote me.'):
+            self.assertFalse(_EchoGuard(q, lambda *_:None).one_word,q)
 
     def test_one_word_model_turn_for_both_call_characters(self):
         from zero_character import ORIGINAL, PERSON_MODEL

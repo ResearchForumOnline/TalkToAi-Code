@@ -8,7 +8,7 @@ import re
 import sys
 from threading import Lock
 
-__all__ = ('calculate', 'map_pixel', 'call_overlap', 'call_fragment', 'call_reset',
+__all__ = ('calculate', 'duration_answer', 'map_pixel', 'call_overlap', 'call_fragment', 'call_reset',
            'v14_command', 'zchip_auto_guide', 'VoiceEnvelope', 'control_coverage')
 _LIMIT = 10**18  # Reserved by the ZMath program as the refusal sentinel.
 _LOAD_LOCK = Lock()
@@ -84,6 +84,80 @@ def calculate(text: str) -> str | None:
     if type(result) is int and -_LIMIT < result < _LIMIT:
         return str(result)
     return None
+
+
+_DURATION_SECONDS = {'second': 1, 'minute': 60, 'hour': 3600, 'day': 86400}
+_UNIT = r'(?:seconds?|minutes?|hours?|days?)'
+_HOW_MANY = re.compile(
+    rf'how many (?P<target>{_UNIT}) (?P<link>are there in|are in|in|or in) '
+    rf'(?P<amount>[a-z0-9. -]{{1,48}}) (?P<source>{_UNIT})')
+_CONVERT = re.compile(
+    rf"(?:convert |what is |what's )?(?P<amount>[a-z0-9. -]{{1,48}}) "
+    rf'(?P<source>{_UNIT}) (?:to|in) (?P<target>{_UNIT})')
+_SMALL = ('zero one two three four five six seven eight nine ten eleven twelve '
+          'thirteen fourteen fifteen sixteen seventeen eighteen nineteen').split()
+_CARDINALS = {word: value for value, word in enumerate(_SMALL)}
+for _tens, _word in enumerate('twenty thirty forty fifty sixty seventy eighty ninety'.split(), 2):
+    _CARDINALS[_word] = _tens * 10
+    for _ones in range(1, 10):
+        _CARDINALS[_word + ' ' + _SMALL[_ones]] = _tens * 10 + _ones
+
+
+def _duration_amount(text):
+    """Return a nonnegative numerator and denominator, or decline ambiguous speech."""
+    if re.fullmatch(r'[0-9]{1,6}(?:\.[0-9]{1,3})?', text):
+        whole, _, part = text.partition('.')
+        return int(whole + part), 10 ** len(part)
+    if text in ('a', 'an'):
+        return 1, 1
+    if text in ('half a', 'half an'):
+        return 1, 2
+    if not re.fullmatch(r'[a-z]+(?:[ -][a-z]+)*', text):
+        return None
+    words = text.replace('-', ' ')
+    if words in _CARDINALS:
+        return _CARDINALS[words], 1
+    hundreds, sep, rest = words.partition(' hundred')
+    if sep and hundreds in _SMALL[1:10]:
+        base = _CARDINALS[hundreds] * 100
+        if not rest:
+            return base, 1
+        tail = rest.removeprefix(' ').removeprefix('and ')
+        if rest.startswith(' ') and _CARDINALS.get(tail, 0):
+            return base + _CARDINALS[tail], 1
+
+
+def duration_answer(text, *, spoken=False):
+    """Convert a complete fixed-duration question. Preserve quotes and compound tasks."""
+    if not isinstance(text, str) or not 1 <= len(text) <= 128 or not text.isascii():
+        return None
+    body = ' '.join(text.lower().split()).removeprefix('please ')
+    body = re.sub(r'[?!.]$', '', body).removesuffix(' please')
+    match = _HOW_MANY.fullmatch(body)
+    # A recognizer can hear "are in" as "or in". Never rewrite chat or history.
+    if match and match['link'] == 'or in' and not spoken:
+        return None
+    match = match or _CONVERT.fullmatch(body)
+    if not match or (amount := _duration_amount(match['amount'])) is None:
+        return None
+    source = match['source'].removesuffix('s')
+    target = match['target'].removesuffix('s')
+    numerator, denominator = amount
+    divisor = denominator * _DURATION_SECONDS[target]
+    # Only bounded integers derived from the grammar enter the exact arithmetic core.
+    result = calculate(f'{numerator}*{_DURATION_SECONDS[source]}/{divisor}')
+    if result is None:
+        # Source checkouts can lack a native library. The integer core also
+        # declines non-integral quotients. Mark rounded conversions explicitly.
+        total = numerator * _DURATION_SECONDS[source]
+        whole, remainder = divmod(total, divisor)
+        if not remainder:
+            result = str(whole)
+        else:
+            digits, extra = divmod(remainder * 10**9, divisor)
+            prefix = 'About ' if extra else ''
+            result = prefix + f'{whole}.{digits + int(2 * extra >= divisor):09d}'.rstrip('0')
+    return result + ' ' + target + ('.' if result == '1' else 's.')
 
 
 _MAX_DIMENSION = 2**31 - 1

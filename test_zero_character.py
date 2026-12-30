@@ -147,7 +147,10 @@ class CharacterTests(unittest.TestCase):
         stage.set_low_power(True)
         page.effects.setChecked(False)
         page._video_menu()
-        page.video_menu.actions()[0].trigger()
+        with patch('call_self_view.request_camera') as permission:
+            next(a for a in page.video_menu.actions() if a.text().startswith('Ultra motion')).trigger()
+            permission.assert_not_called()
+            self.assertFalse(page.self_view.requested)
         self.assertTrue(stage.motion and stage.responsive and stage.effects)
         self.assertEqual(stage.timer.interval(),33)
         page.wave_button.click()

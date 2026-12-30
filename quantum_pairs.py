@@ -1,4 +1,4 @@
-# Generated from native/zmath/quantum_pairs.zm with ZMath Code 0.1.14.
+# Generated from native/zmath/quantum_pairs.zm with ZMath Code 0.1.16.
 # Keys fix the operand bits. Each byte is a basis with those bits zero.
 BASES = {
     1: bytes.fromhex(

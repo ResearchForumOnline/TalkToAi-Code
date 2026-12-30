@@ -1,6 +1,6 @@
 # Native call kernels
 
-Five ZMath Code 0.1.14 programs compile into the native call library. ZMath handles audio analysis, projection, gesture geometry and the parts of the rasterizer that select which pixels to visit. C++ owns buffers, draws the selected pixels, samples textures and connects to the platform. Each call uses its own state. The same native interfaces work with both characters.
+Five ZMath Code 0.1.16 programs compile into the native call library. ZMath handles audio analysis, projection, gesture geometry and the parts of the rasterizer that select which pixels to visit. C++ owns buffers, draws the selected pixels, samples textures and connects to the platform. Each call uses its own state. The same native interfaces work with both characters.
 
 - [wav16.zm](wav16.zm) prepares integer PCM WAVs for local transcription. It reads interleaved channels and combines signed mixing, time weighting and peak measurement in one pass. Only quiet live input requires a second gain pass. The ordinary 16 kHz mono PCM16 path still bypasses conversion when gain is off.
 - [voice.zm](voice.zm) normalizes unsigned 8-bit, signed 16- and 32-bit and floating-point PCM. It carries a nonpositive-channel mask, energy and rising zero-crossing count across chunks, including a split inside a multichannel frame. The adapter loads native-endian samples and supplies zero for non-finite floats. The kernel returns RMS and crossings per second.
@@ -26,7 +26,7 @@ The kernel writes a private 153 by 3 float buffer containing screen X, screen Y 
 
 ## Reproduce the exports
 
-From this folder, create an empty generated directory and run these commands with ZMath Code 0.1.14. Review the generated headers before replacing the checked-in versions. No JIT, shell or runtime compiler runs inside the audio or drawing callbacks.
+From this folder, create an empty generated directory and run these commands with ZMath Code 0.1.16. Review the generated headers before replacing the checked-in versions. No JIT, shell or runtime compiler runs inside the audio or drawing callbacks.
 
 ~~~sh
 zmath emit-host wav16.zm -o generated/wav16.h --bind source:u8,original:i16,emit:i16

@@ -495,7 +495,10 @@ class LivePersonTests(unittest.TestCase):
             self.addCleanup(page.close)
             self.assertFalse(page.stage.procedural)
             page._video_menu()
-            page.video_menu.actions()[0].trigger()
+            with patch('call_self_view.request_camera') as permission:
+                next(a for a in page.video_menu.actions() if a.text() == 'Use 3D avatar').trigger()
+                permission.assert_not_called()
+                self.assertFalse(page.self_view.requested)
             self.assertTrue(page.stage.procedural)
             page.resize(1000, 680)
             page.show()
@@ -1244,6 +1247,31 @@ class HandInteractionTests(unittest.TestCase):
 
 
 class SpeechMotionTests(unittest.TestCase):
+    def test_last_speech_owner_releases_the_rig_and_its_surface_without_cyclic_gc(self):
+        import gc
+        import weakref
+        from live_portrait import LiveSpeech
+
+        class Surface:
+            pass
+
+        was_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            # No native renderer or allocated texture bank is required.
+            with patch('live_portrait.SpeechSurface', side_effect=OSError):
+                rig = LiveSpeech()
+            rig.surface = Surface()
+            self.assertIs(rig.camera,rig)
+            owner = weakref.ref(rig)
+            surface = weakref.ref(rig.surface)
+            del rig
+            self.assertIsNone(owner())
+            self.assertIsNone(surface())
+        finally:
+            if was_enabled:
+                gc.enable()
+
     def test_camera_carries_on_through_buffering_without_holding_a_vowel(self):
         film=RecordedSpeech(LIBRARY.parent/'zero-avatar')
         film.portrait=True

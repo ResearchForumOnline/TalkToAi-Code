@@ -93,6 +93,45 @@ class PortraitTests(unittest.TestCase):
             workflow.assert_not_called()
             render.assert_not_called()
 
+    def test_prompt_only_or_explicit_hold_cannot_render_or_resume_an_earlier_job(self):
+        from chat_intent import chat_requests_tools, recent_media_request
+        previous = {'role':'user','media_request':{'kind':'image','prompt':'an owl'}}
+        with patch.object(media, '_local_workflow') as workflow, patch.object(portrait,'generate_portrait') as render:
+            for text, kind in [
+                    ('Create an image of a forest but do not actually generate it','image'),
+                    ('Make an image of a waterfall, please do not generate anything yet','image'),
+                    ('Make a square video of the sea. I only want the prompt','video'),
+                    ('Draw yourself offline, prompt only','image'),
+                    ('Make a video of an owl, just give me the prompt','video'),
+                    ('Create a picture of an owl, don’t generate it yet','image')]:
+                self.assertIsNone(media_request(text,previous=('image','an owl')),text)
+                self.assertIsNone(recent_media_request([previous,{'role':'user','content':text}]),text)
+                self.assertIsNone(recent_media_request([previous,{'role':'user',
+                                  'media_request':{'kind':kind,'prompt':text}}]),text)
+                with self.assertRaises(ValueError):
+                    media.generate_media(kind,text,self.state,self.cancel,self.emit)
+            self.assertFalse(chat_requests_tools('Make a video of a bird. I only want the prompt'))
+            self.assertTrue(media_request('Create an image of a forest without windows'))
+            workflow.assert_not_called()
+            render.assert_not_called()
+
+    def test_video_minutes_never_silently_become_a_default_clip(self):
+        with patch.object(media,'_local_workflow') as workflow:
+            for text in ['Make a 2-minute video of an owl','Make a 2 minute video of an owl',
+                         'Make a video of an owl for 120 seconds','Make a video of an owl for 1 min and 5 sec']:
+                kind, prompt = media_request(text)
+                self.assertEqual(kind,'video')
+                with self.assertRaisesRegex(ValueError, '0.5 to 10 seconds'):
+                    media.generate_media(kind,prompt,self.state,self.cancel,self.emit)
+            previous = ('video','Make a video of an owl for 3 seconds')
+            _, prompt = media_request('Make it 2 minutes',previous=previous)
+            self.assertTrue(prompt.endswith('owl for 2 minutes'),prompt)
+            with self.assertRaisesRegex(ValueError,'0.5 to 10 seconds'):
+                media.video_seconds(prompt)
+            self.assertEqual(media.video_seconds('A 0.1 minute clip'),6)
+            self.assertEqual(media.video_seconds('5 seconds, actually 7 seconds'),7)
+            workflow.assert_not_called()
+
     def test_unsupported_renderer_exclusions_cannot_launch_a_workflow_or_replay(self):
         with (patch.object(media, '_local_workflow') as workflow,
               patch.object(portrait, 'generate_portrait') as render):

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = '1.18.10.0',
+    [string]$Version = '1.18.11.0',
     [string]$IdentityName = 'talktoai.TalkToAiCode-AICodingStudio',
     [string]$Publisher = 'CN=9B704446-6F62-4D52-954E-775436315422',
     [string]$PublisherDisplayName = 'talktoai',
@@ -67,6 +67,7 @@ $manifest = @"
   <Capabilities>
     <rescap:Capability Name="runFullTrust" />
     <DeviceCapability Name="microphone" />
+    <DeviceCapability Name="webcam" />
   </Capabilities>
   <Applications>
     <Application Id="TalkToAiCode" Executable="TalkToAiCode.exe" uap10:RuntimeBehavior="packagedClassicApp" uap10:TrustLevel="mediumIL" desktop4:SupportsMultipleInstances="true">

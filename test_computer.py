@@ -861,6 +861,50 @@ class ComputerTests(unittest.TestCase):
                     self.control.window_text.return_value = 'Submit'
                     self.control.invoke.assert_called_once_with()
 
+    def test_new_modal_is_a_pending_inspection_not_a_click_confirmation(self):
+        self.control.element_info.control_type = 'Button'
+        self.control.invoke.side_effect = lambda: setattr(self.window.is_enabled, 'return_value', False)
+        self.inspect()
+        with patch.object(self.engine, '_owned_windows', side_effect=[
+                {90:'Save'}, {}, {90:'Save', 97:'Save'}, {90:'Save',97:'Save'}]), \
+                patch.object(self.cancel,'wait',return_value=False):
+            receipt = json.loads(_observed_action(self.engine, 'click_and_wait', self.control_id, 'Save'))
+        self.assertTrue(receipt['input_delivered'])
+        self.assertFalse(receipt['observed'])
+        self.assertEqual(receipt['pending_dialog'], {'handle':'97','title':'Save'})
+        self.assertIn('Do not repeat', receipt['next'])
+        self.assertFalse(self.engine.observed or self.engine.controls)
+        self.control.invoke.assert_called_once_with()
+        self.window.type_keys.assert_not_called()
+
+    def test_dialog_probe_ignores_stale_unstable_and_ambiguous_windows(self):
+        for snapshots in [[{90:'Changed'}]*4, [{8:'A', 9:'A'}], [{8:'A'}, {9:'A'}, {}, {9:'A'}],
+                          [{9:'A'},None], [{8:''}]*4]:
+            with patch.object(self.engine,'_owned_windows',side_effect=snapshots), \
+                    patch.object(self.cancel,'wait',return_value=False):
+                self.assertIsNone(self.engine._pending_dialog(123,{90:''}))
+        with patch.object(self.engine,'_owned_windows',return_value={9:'Save'}), \
+                patch.object(self.cancel,'wait',return_value=True), self.assertRaises(InterruptedError):
+            self.engine._pending_dialog(123,{})
+
+    def test_native_owned_window_probe_checks_owner_process_and_modality(self):
+        gui = MagicMock()
+        gui.EnumWindows.side_effect = lambda visit, arg: [visit(handle, arg) for handle in (5,6,7,8)]
+        gui.GetWindow.side_effect = lambda handle, _: 456 if handle==6 else 123
+        gui.GetWindowText.return_value = 'Confirm'
+        gui.IsWindowEnabled.side_effect = lambda handle: handle != 123
+        gui.IsWindowVisible.side_effect = lambda handle: handle != 8
+        gui.IsIconic.return_value = False
+        with patch.dict(sys.modules, {'win32gui':gui, 'win32con':MagicMock(), 'pywintypes':MagicMock()}), \
+                patch.object(self.engine,'native',True), \
+                patch.object(self.engine,'_process',side_effect=lambda h:(1,2 if h != 7 else 3)):
+            self.engine.window_processes = {123:(1,2)}
+            self.assertEqual(self.engine._owned_windows(123,modal=True),{5:'Confirm'})
+            gui.IsWindowEnabled.side_effect = None
+            gui.IsWindowEnabled.return_value = True
+            self.assertIsNone(self.engine._owned_windows(123,modal=True))
+            self.assertEqual(self.engine._owned_windows(123),{5:''})
+
     def test_replacement_window_cannot_supply_a_successful_click_receipt(self):
         self.window.element_info.runtime_id = [1, 2, 3]
         self.control.element_info.control_type = 'Button'
@@ -908,6 +952,83 @@ class ComputerTests(unittest.TestCase):
         filtered=json.loads(_observed_action(self.engine,'click','Run again',''))
         self.assertNotIn('labels_changed',filtered)
         self.assertNotIn('appeared',filtered['window_after']['controls'][0])
+
+    def test_same_label_needs_two_complete_samples_from_the_same_control(self):
+        self.control.element_info.control_type = 'Button'
+        self.control.element_info.name = 'Submit'
+        self.inspect()
+        seen = []
+        def page():
+            seen.append(1)
+            info = self.control.element_info
+            info.name = 'Saved'
+            info.runtime_id = [1, min(len(seen), 2)]
+            info.control_type = 'Button' if len(seen) < 3 else 'Text'
+            info.automation_id = 'action' if len(seen) < 4 else 'status'
+            return [self.control]
+        def submit():
+            self.window.descendants.side_effect = page
+        self.control.invoke.side_effect = submit
+        with patch.object(self.cancel,'wait',return_value=False):
+            receipt = json.loads(_observed_action(self.engine,'click_and_wait',self.control_id,'Saved'))
+        self.assertTrue(receipt['stable'] and receipt['observed'])
+        self.assertEqual(len(seen),5)
+        self.control.invoke.assert_called_once_with()
+
+    def test_duplicate_or_incomplete_results_do_not_rearm_input(self):
+        for partial in (True,False):
+            self.control.element_info.control_type = 'Button'
+            self.control.element_info.name = 'Submit'
+            self.window.descendants.return_value = [self.control]
+            self.inspect()
+            now = [100.]
+            def submit():
+                self.control.element_info.name = 'Saved'
+                other = self.control
+                if partial:
+                    other = MagicMock()
+                    other.is_visible.side_effect = RuntimeError('disconnected')
+                    other.element_info.name = 'Saved'
+                    other.element_info.control_type = 'Text'
+                    other.element_info.element.CurrentIsPassword = False
+                self.window.descendants.return_value = [self.control,other]
+            def interval(_):
+                now[0] += 2
+                return False
+            self.control.invoke.reset_mock()
+            self.control.invoke.side_effect = submit
+            with patch('computer_tools.time.monotonic', side_effect=lambda:now[0]), \
+                    patch.object(self.cancel,'wait',side_effect=interval):
+                receipt = json.loads(_observed_action(self.engine,'click_and_wait',self.control_id,'Saved'))
+            self.assertTrue(receipt['input_delivered'])
+            self.assertFalse(receipt['observed'])
+            self.assertFalse(self.engine.controls or self.engine.observed)
+            self.control.invoke.assert_called_once_with()
+
+    def test_compact_dialog_receipt_keeps_delivery_flag_and_complete_handle(self):
+        raw = json.dumps(dict(input_delivered=True,observed=False,expected='Saved'*100,
+                              pending_dialog=dict(handle='234',title='private'*100)))
+        for size in (164,256,384):
+            packed = compact_observation(raw,size)
+            self.assertLessEqual(len(packed),size)
+            self.assertNotIn('private',packed)
+            receipt = json.loads(packed)
+            self.assertTrue(receipt['input_delivered'])
+            self.assertFalse(receipt['observed'])
+            self.assertEqual(receipt['pending_dialog'],dict(handle='234'))
+            self.assertIn('Do not repeat',receipt['next'])
+        for window in (None, dict(controls=[dict(id='long-id'*70)])):
+            nested = json.dumps(dict(json.loads(raw), window_after=window))
+            for size in (2,24,32,48,108,164):
+                packed = compact_observation(nested,size)
+                self.assertLessEqual(len(packed),size)
+                receipt = json.loads(packed)
+                if size >= 32:
+                    self.assertTrue(receipt['input_delivered'])
+                if size >= 48:
+                    self.assertFalse(receipt['observed'])
+                if size >= 108:
+                    self.assertEqual(receipt['pending_dialog'],dict(handle='234'))
 
     def test_scroll_invalid_count_or_direction_never_delivers_input(self):
         for value in ('down,line,0','down,line,6','down,line,500','diagonal,line,2','up,pixel,1','down,line,1.5','down,line'):

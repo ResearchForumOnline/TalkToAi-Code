@@ -161,6 +161,7 @@ def build_macos(destination, work, release):
                        ('CFBundleVersion', release), ('LSMinimumSystemVersion', '12.0'),
                        ('NSHumanReadableCopyright', 'Copyright 2026 TalkToAI contributors. https://talktoai.org'),
                        ('NSMicrophoneUsageDescription', 'Record a voice message for local transcription when you choose Record.'),
+                       ('NSCameraUsageDescription', 'Show a local preview when you choose Preview my camera during a call.'),
                        ('NSHighResolutionCapable', 'true')):
         kind = 'bool' if value == 'true' else 'string'
         subprocess.run(['/usr/libexec/PlistBuddy', '-c', f'Delete :{key}', plist], stderr=subprocess.DEVNULL)

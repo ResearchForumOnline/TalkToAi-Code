@@ -6,6 +6,13 @@ Input, window checks and permissions stay with the platform-specific tools.
 from pc_policy_zm import zmath_call
 
 
+def receipt_sample(previous, current, count, truncated):
+    """Keep accessibility identities private. ZMath sees numeric evidence only."""
+    valid = current is not None and truncated is False
+    same = valid and previous == current
+    return zmath_call('receipt_sample', int(valid), count, int(same))
+
+
 def stable_readback(probe, pause):
     """Poll one control. Never repeat an input to obtain a confirmation."""
     observations = []

@@ -29,7 +29,7 @@ GUIDANCE = (
     'the word then convert with pack5(unv14(word) - 16). Never infer encoding from bits. '
     'Integer vectors use vec, len(v), zeros(n) and v[i]. Use dot for equal-length integer '
     'vectors and zdot only for equal-length packed ZMath signed vectors. '
-    'The bundled CLI is 0.1.14. Native starters in Check or run .zm include device (PCM), '
+    'The bundled CLI is 0.1.16. Native starters in Check or run .zm include device (PCM), '
     'raster (graphics), inference (V14) and views (padded matrices). The CLI equivalent '
     'is zmath new inference MyBlock, substituting the desired starter and a fresh folder. '
     'The VM runs the standalone example. Native builds are separate. '
@@ -103,7 +103,7 @@ From a terminal with ZMath Code on your PATH, you can also use
     zmath check main.zm
     zmath run main.zm
 
-**Try a native starter.** With ZMath Code 0.1.14, choose **Native starters…**
+**Try a native starter.** With ZMath Code 0.1.16, choose **Native starters…**
 in **Check or run .zm**. Create a separate example folder and review the
 source. Run **main** without arguments for the small VM test. See the new
 folder's README.md for the separate native build and its requirements.

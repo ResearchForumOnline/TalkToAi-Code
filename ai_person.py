@@ -1,6 +1,6 @@
 """Zero's local AI Person workspace. Video, speech and the conversation run independently."""
 from collections import deque
-from functools import partial
+from functools import lru_cache, partial
 from html import escape
 import json
 from pathlib import Path
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFrame, QHBox
                                QPushButton, QSplitter, QTextBrowser, QVBoxLayout, QWidget, QFileDialog, QInputDialog, QMenu, QToolButton)
 from PySide6.QtWidgets import QListWidget, QListWidgetItem
 from live_voice import LiveVoice, Phrases
+from call_self_view import SelfView
 import live_gestures
 import task_checklist
 import connection_requests
@@ -532,17 +533,88 @@ _BRIEF_REPLY = re.compile(r"\b(?:(?:in|just|only|max(?:imum)?|exactly)\s+)?(?:on
 _ONE_WORD_REPLY = re.compile(
     r"(?:^|[.!?]\s*|\b(?:in|with|using|say|give me)\s+)(?:(?:just|exactly|only)\s+)?"
     r"(?:one|1|a single)[ -]word(?:\s+(?:only|answer|reply))?(?:,?\s+please)?[.?!\s]*$", re.I)
+_ONE_WORD_LEAD = re.compile(
+    r"^(?:new (?:topic|question)[.!,:]?\s+)?(?:please\s+)?"
+    r"(?:(?P<directive>answer|reply|respond) (?:in|with|using)\s+)?"
+    r"(?:(?:just|exactly|only)\s+)?(?:one|1|a single)[ -]word"
+    r"(?:\s+(?:only|answer|reply))?(?:,?\s+please)?(?P<pause>[.!,:])?\s+"
+    r"(?=(?P<task>what|which|where|when|who|is|does|do|can|name)\b)", re.I)
+_CONFLICTING_FORMAT = re.compile(
+    r"\b(?:then|instead|unless|except|but|explain\w*|describe\w*|explanation|give reasons?|"
+    r"per|each|examples?|list|write|sentence\w*|paragraph\w*|compare|why)\b", re.I)
 _KEEP_WORDS = re.compile(
     r"\b(?:repeat\w*|echo|again|twice|thrice|times|quote\w*|cop(?:y|ies)|verbatim|poem|lyrics|chant|"
     r"script|dialogue|song|chorus|refrain|loop|double|duplicat\w*|repetition\w*)\b", re.I)
 _WORD_LOOP = re.compile(r"([^\W\d_]+(?:[-’'][^\W\d_]+)*[.!?]?)(?:\s+\1)+")
+_WORD_SIGNOFF = re.compile(
+    r"([^\W\d_]+(?:[-’'][^\W\d_]+)*[.!?])\s+that(?:['’]s| is) (?:it|the one)[.!]?", re.I)
+_WORD_OFFER = re.compile(
+    r"([^\W\d_]+(?:[-’'][^\W\d_]+)*[.!?])\s+"
+    r"(?:(?:want|would you like) (?:more|another|some|a|an)|"
+    r"(?:(?:shall|should|can) i|want me to|would you like me to) "
+    r"(?:list|explain|elaborate|describe|clarify|expand|name|tell|show|give))"
+    r"(?:\s+[^\W\d_]+){0,9}\s*\?", re.I)
+_PROTECTED_OFFER = re.compile(
+    r"\b(?:or|not|save|send|publish|post|overwrite|replace|delete|install|run|file|email|"
+    r"pay|buy|book|order|open|call|upload|download|share|remove|submit)\b", re.I)
 _CREATIVE_OFFER = re.compile(
     r"^(?:shall i|want me to|would you like me to|do you want me to) "
     r"(?:write|build|draft|suggest|name|create|make up|come up with|brainstorm|sketch|pick|invent|choose|try another|give you)\b")
 
 
 def _one_word_reply(question):
-    return bool(_ONE_WORD_REPLY.search(question) and not _KEEP_WORDS.search(question))
+    if _KEEP_WORDS.search(question):
+        return False
+    if _ONE_WORD_REPLY.search(question):
+        return True
+    # Speech recognition can omit the stop between a length instruction
+    # and its question. Protect excerpts, deliberate repeats and mixed tasks.
+    body = _ZERO_ADDRESS.sub('', question).strip()
+    lead = _ONE_WORD_LEAD.match(body)
+    if not lead or _LITERAL_REQUEST.search(body) or _CONFLICTING_FORMAT.search(body):
+        return False
+    # “One word can matter” and “One word is missing” are statements.
+    return bool(lead['directive'] or lead['pause'] or
+                lead['task'].lower() in ('what', 'which', 'where', 'when', 'who'))
+
+
+def _mark_current_question(history, context):
+    """Separate the latest simple request after duplicate answers were omitted."""
+    # Models receive adjacent caller turns as one message. Only mark a fresh
+    # question when three identical responses to different prompts collapsed
+    # into a run of caller turns. Leave all text, including directions, intact.
+    if (not 7 <= len(history) <= 21 or len(history) % 2 != 1 or len(context) < 3
+            or context[-1] is not history[-1] or any(m.get('role') != 'user' for m in context[-3:])):
+        return context
+    if any(m.get('role') != ('assistant' if i % 2 else 'user')
+           or m.get('failed') or m.get('interrupted') or m.get('superseded')
+           or m.get('source') in ('app','chat_error') or m.get('tool_calls')
+           for i, m in enumerate(history)):
+        return context
+    turns = [m.get('content') for m in history]
+    if not all(isinstance(t, str) and 0 < len(t) <= 240 and t.isascii() and t.isprintable() for t in turns):
+        return context
+    prompts, answers = turns[::2], turns[1::2]
+    if len(set(answers[-3:])) != 1 or len({_words(t) for t in prompts[-4:]}) != 4:
+        return context
+    if any(not re.match(r'^(?:what|which|when|where|who|how|is|are|does|do|and)\b', t, re.I)
+           or re.search(r'\b(?:always|never|answer|reply|respond|ignore|remember|from now on|instructions?|'
+                        r'speak|instead|every|use only|pretend|translate|language)\b', t, re.I)
+           for t in prompts[:-1]):
+        return context
+    question = turns[-1]
+    lead = _ONE_WORD_LEAD.match(question)
+    if not lead or lead['task'].lower() not in ('what','which','where','when','who'):
+        return context
+    if (_RECALL_OR_PRIVACY.search(question) or _KEEP_WORDS.search(' '.join(prompts))
+            or re.search(r'\b(?:this|that|those|these|same|its?|them|they|their|there|she|he|his|hers?|'
+                         r'you|your|we|our|my|me|i|prior|above|earlier|last|more|next|other)\b',
+                         question[lead.end():],re.I)):
+        return context
+    shared = set(_words(question[lead.end():]).split()) & set(_words(' '.join(turns[:-1])).split())
+    if shared - set('what which where when who a an the is in on at of for to was are does do and from has'.split()):
+        return context
+    return [*context[:-1], dict(context[-1], content='Current question:\n' + question)]
 
 
 def _detail_offer(sentence):
@@ -610,15 +682,24 @@ def _zero_context(history, *, retain_identity=False):
     return clean
 
 
+@lru_cache(maxsize=12)
+def _reply_phase(phase, event):
+    # The finite transition table contains no conversation or user data.
+    return speech_decision('reply_phase', phase, event)
+
+
 class _EchoGuard:
     """Keep potential exact and near-repeats out of both audio and captions."""
     def __init__(self, question, emit, previous=(), *, short_call=False, compact=False, preview=False):
         repeat = bool(_ASK_TO_REPEAT.match(question))
         self.short_call = short_call and not repeat
-        self.preview = preview and self.short_call
         self.brief = bool(compact and _BRIEF_REPLY.search(question))
         self.literal = bool(_LITERAL_REQUEST.search(question))
-        self.one_word = self.short_call and not self.literal and _one_word_reply(question)
+        # A one-word request has a tiny answer even on the generalist and
+        # native models. Validate before emitting any audio or caption there
+        # too, without applying the personality models' broader rewriting.
+        self.one_word = not (repeat or self.literal) and _one_word_reply(question)
+        self.preview = preview and self.short_call
         self.requested_question = bool(_REQUESTS_QUESTION.search(
             re.sub(r"\bno (?:follow[ -]?up(?: questions?)?|questions?)\b", "", question, flags=re.I)))
         self.trim_offer = bool(self.short_call and compact and previous and not self.requested_question
@@ -658,7 +739,7 @@ class _EchoGuard:
     def __call__(self, kind, value):
         # Local personality models can recycle individual sentences. Inspect
         # bounded casual replies before speaking. Other models retain streaming.
-        if self.short_call and kind == 'delta':
+        if (self.short_call or self.one_word) and kind == 'delta':
             self.buffer += value
             if len(self.buffer) <= 1600:
                 # Begin local synthesis while tokens are arriving. At most one
@@ -671,7 +752,7 @@ class _EchoGuard:
                         self.preview = False
                         self.emit('voice_preview', first[0])
                 return
-            self.short_call = self.checking = False
+            self.short_call = self.one_word = self.checking = False
             self.emit('delta', self._fresh_text(self.buffer))
             self.buffer = ''
             return
@@ -687,14 +768,19 @@ class _EchoGuard:
             elif self.short_call and not self.literal:
                 # Keep quoted, structured or requested introductions intact.
                 self.short_call = False
-        if self.short_call and kind == 'message':
+        if (self.short_call or self.one_word) and kind == 'message':
             content = value.get('content', '')
             # The local call models can emit the same answer on separate
             # lines. Only collapse a complete, verbatim loop when explicitly
             # asked for one word. Keep all corrections, quotes and numbers.
-            if self.one_word and len(content) <= 1600 and (loop := _WORD_LOOP.fullmatch(content.strip())):
-                content = loop[1]
-            cleaned = content if self.literal else _clean_call_answer(
+            if self.one_word and len(content) <= 1600:
+                clean = content.strip()
+                suffix = _WORD_LOOP.fullmatch(clean) or _WORD_SIGNOFF.fullmatch(clean)
+                if not suffix and not self.requested_question and not _PROTECTED_OFFER.search(clean):
+                    suffix = _WORD_OFFER.fullmatch(clean)
+                if suffix:
+                    content = suffix[1]
+            cleaned = content if self.literal or not self.short_call else _clean_call_answer(
                 content, self.fragments, trim_offer=self.trim_offer,
                 requested_question=self.requested_question, brief=self.brief)
             if not cleaned:
@@ -782,6 +868,10 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
         else:
             emit('message', {'role':'assistant', 'content':'Which question should I take another pass at?'})
             return
+    if duration := zchip_math.duration_answer(body, spoken=not typed):
+        if not stop.is_set():
+            emit('message', {'role':'assistant', 'source':'local', 'content':duration})
+        return
     agent = AGENTS[agent_key(call_agent)]
     faceless = character == ZERO
     if faceless and (intro := introduction(body)):
@@ -1011,6 +1101,8 @@ def reply(state, history, choice, stop, emit, *, typed=True, native_profile=None
     context = _call_context(history, omit_intros=guard.omit_intros)
     if faceless:
         context = _zero_context(context, retain_identity=guard.retain_identity)
+        if one_word and model in CALL_MODELS and not recovering:
+            context = _mark_current_question(history, context)
     conversational_reply(url, model, context, stop, guard, performance, stream,
                          focus=focus, system_prompt=prompt)
     if guard.echo and not stop.is_set():
@@ -1068,8 +1160,14 @@ class PersonPage(QWidget):
         self.todo=task_checklist.restore_call(self.state)
         self.history = []
         self.serial = 0
+        self._reply_serial = None
+        self._reply_state = 0
         self.stop_event = None
         self.preload_stop = self.preload_done = None
+        self._prepared_model = None
+        self._prepared_at = None
+        self._preparing_voice = False
+        self.auto_voice = True
         self.part = ''
         self.spoken_override = None
         self.first_text_seconds = None
@@ -1105,6 +1203,10 @@ class PersonPage(QWidget):
         self.wait_clock=QTimer(self)
         self.wait_clock.setInterval(500)
         self.wait_clock.timeout.connect(self._wait_status)
+        self.voice_timer = QTimer(self)
+        self.voice_timer.setSingleShot(True)
+        self.voice_timer.setInterval(550)
+        self.voice_timer.timeout.connect(self._prepare_local_voice)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(24, 16, 24, 16)
@@ -1200,6 +1302,8 @@ class PersonPage(QWidget):
         video = QVBoxLayout(left)
         video.setContentsMargins(0,0,9,0)
         self.stage = PersonStage(state,motion=motion)
+        self.self_view = SelfView(self.stage)
+        self.self_view.warning.connect(self.warn)
         self.stage.handPresented.connect(self._hand_presented,Qt.QueuedConnection)
         self.agent_buttons['zero'].setChecked(True)
         video.addWidget(self.stage, 1)
@@ -1357,6 +1461,7 @@ class PersonPage(QWidget):
         self.choice.currentIndexChanged.connect(self._model_changed)
         self.controls.headset.toggled.connect(self.save)
         self.controls.voices.triggered.connect(self.save)
+        self.controls.voices.triggered.connect(self._voice_changed)
         self.motion.toggled.connect(self.save)
         self.draw_transcript()
 
@@ -1436,6 +1541,8 @@ class PersonPage(QWidget):
                 self.voice.output.warm()
             self.warm_model()
             self.voice.listen()
+        else:
+            self._voice_changed()
         self.input.setFocus()
 
     def _list_title(self):
@@ -1473,6 +1580,9 @@ class PersonPage(QWidget):
         elif self.voice_turn==self.serial and self.voice.responding and self.first_voice_seconds is None:
             elapsed=now-self.turn_started
             label='Rendering the first spoken phrase'
+        elif self._preparing_voice and not self.stop_event:
+            self._show_preparation()
+            return
         else:
             self.wait_clock.stop()
             return
@@ -1565,6 +1675,10 @@ class PersonPage(QWidget):
         prepare=self.tools_menu.addAction('Warm up model and voice before calling',self._prepare_call)
         prepare.setEnabled(not self.voice.active and not self.stop_event and
                            (not self.preload_done or self.preload_done.is_set()))
+        auto = self.tools_menu.addAction('Prepare local voice when Calls opens')
+        auto.setCheckable(True)
+        auto.setChecked(self.auto_voice)
+        auto.toggled.connect(self._auto_voice_changed)
         self.tools_menu.addSeparator()
         def draft(prompt):
             self.input.setText(prompt)
@@ -1649,6 +1763,9 @@ class PersonPage(QWidget):
         economy.setChecked(self.stage.low_power)
         economy.toggled.connect(self.stage.set_low_power)
         economy.toggled.connect(self.save)
+        title = 'Stop my camera' if self.self_view.requested else 'Preview my camera · local only'
+        preview = self.video_menu.addAction(title, self.self_view.toggle)
+        preview.setToolTip('Optional self view. The character cannot see these images. Stops when you leave.')
         self.video_menu.addSeparator()
         menu=self.video_menu if self.stage.faceless else self.video_menu.addMenu('Gestures')
         for key,title in live_gestures.LABELS.items():
@@ -1700,6 +1817,7 @@ class PersonPage(QWidget):
             self.motion.setChecked(data['motion'] if isinstance(data.get('motion'), bool) else self._initial_motion)
             self.stage.set_low_power(data.get('low_power') is True)
             self.stage.set_responsive(data.get('responsive', True) is not False)
+            self.auto_voice = data.get('auto_voice', True) is not False
             self.stage.set_lip_offset(data.get('lip_offset_ms'))
             self.stage.set_procedural(data.get('procedural') is True)
         except FileNotFoundError:
@@ -1714,7 +1832,7 @@ class PersonPage(QWidget):
             return
         data = dict(messages=self.history,model=self.choice.currentData(),call_style=self.style_choice.currentData(),
                     captions=self.captions.isChecked(),headphones=self.controls.headset.isChecked(),
-                    voice=self.voice.output.preference,motion=self.motion.isChecked(),
+                    voice=self.voice.output.preference,motion=self.motion.isChecked(),auto_voice=self.auto_voice,
                     procedural=self.stage.procedural,low_power=self.stage.low_power,
                     call_agent=self.stage.call_agent,effects=self.effects.isChecked(),
                     responsive=self.stage.responsive,lip_offset_ms=self.stage.film.offset_ms,
@@ -1761,6 +1879,52 @@ class PersonPage(QWidget):
     def select_expression(self):
         self.stage.expression(self.mood.currentData() if self.mood.currentData()!='auto' else self.explicit or 'neutral')
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.auto_voice:
+            self.voice_timer.start()
+
+    def _auto_voice_changed(self, enabled):
+        self.auto_voice = enabled
+        self.save()
+        self._voice_changed()
+
+    def _voice_changed(self, *_):
+        if self.voice.active:
+            return
+        self.voice_timer.stop()
+        self._preparing_voice = False
+        self.voice.output.stop(close=True)
+        self.info.setText('On this device')
+        if self.auto_voice and self.isVisible():
+            self.voice_timer.start()
+
+    def _prepare_local_voice(self):
+        # No recognizer, playback, model load, remote request or user content.
+        # Deferring avoids starting a worker when the user just crosses the page.
+        if (not self.auto_voice or not self.isVisible() or self.stop_event
+                or self.voice.active or self.voice.output.backend):
+            return
+        self.voice.output.warm(local_voice_only=True)
+        if self.voice.output.runner:
+            self._prepare_greeting()
+            self._show_preparation()
+
+    def _show_preparation(self):
+        voice, pending = self.voice.output.preparation_status()
+        if not self.preload_done:
+            model = 'Model on demand'
+        elif not self.preload_done.is_set():
+            model = 'Model loading'
+        elif self._prepared_model:
+            model = 'Model ready · ' + self._prepared_model
+        else:
+            model = 'Model unavailable · Check Models'
+        self.info.setText(model + '  ·  ' + voice)
+        self._preparing_voice = pending
+        if pending:
+            self.wait_clock.start()
+
     def _prepare_call(self):
         # Explicit warm-up prepares the selected greeting in silence. An
         # unrelated opening discards it without waking the audio player.
@@ -1768,6 +1932,9 @@ class PersonPage(QWidget):
             return
         self.voice.output.warm()
         self.warm_model()
+        PersonPage._prepare_greeting(self)
+
+    def _prepare_greeting(self):
         agent = AGENTS[agent_key(self.stage.call_agent)]
         greeting = agent.greeting if agent.prompt else neutral_greeting('hello')
         phrases = Phrases(quick_start=True).feed(greeting, final=True)
@@ -1775,8 +1942,13 @@ class PersonPage(QWidget):
             self.voice.output.prepare_opening(phrases[0])
 
     def warm_model(self):
-        if self.preload_done and not self.preload_done.is_set():
-            return
+        if self.preload_done:
+            if not self.preload_done.is_set():
+                return
+            if self._prepared_model and self._prepared_at is not None and time.monotonic() - self._prepared_at < 60:
+                self._show_preparation()
+                return
+        self._prepared_model = self._prepared_at = None
         self.preload_stop = threading.Event()
         done = self.preload_done = threading.Event()
         self.loading_started=time.monotonic()
@@ -1800,8 +1972,11 @@ class PersonPage(QWidget):
 
     @Slot(object,object)
     def _warmed(self,done,model):
-        if done is self.preload_done and not self.stop_event:
-            self.info.setText('Ready to talk  ·  '+model if model else 'Warm-up unavailable. Check the selected model in Models.')
+        if done is self.preload_done:
+            self._prepared_model = model
+            self._prepared_at = time.monotonic()
+            if not self.stop_event and not self.voice.responding:
+                self._show_preparation()
 
     def _typed_call(self):
         """Start hands-free output without requesting microphone access."""
@@ -2070,6 +2245,7 @@ class PersonPage(QWidget):
         return True
 
     def submit(self, text, *, typed=True):
+        self._preparing_voice = False
         section=connection_requests.pasted_secret(text)
         setup=(section,'token' if section=='github' else '') if section else connection_requests.request(
             _ZERO_ADDRESS.sub('',text),call=True)
@@ -2282,6 +2458,14 @@ class PersonPage(QWidget):
     def _event(self, serial, kind, data):
         if serial!=self.serial:
             return
+        # Completion closes this turn to late or repeated provider events.
+        # Keep the serial for the independent playback and face callbacks.
+        event = (3 if kind == 'finished' else 1 if kind == 'message' else
+                 0 if kind in ('delta','voice_preview') else 2)
+        phase = _reply_phase(self._reply_state if serial == self._reply_serial else 0, event)
+        if phase < 0:
+            return
+        self._reply_serial, self._reply_state = serial, phase
         if kind=='voice_preview':
             if self.voice.active and self.voice.responding and not self.part:
                 self.voice.output.prepare_opening(data)
@@ -2389,6 +2573,9 @@ class PersonPage(QWidget):
         self.draw_transcript()
 
     def leave(self):
+        self.self_view.stop()
+        self.voice_timer.stop()
+        self._preparing_voice = False
         self.hand_entry=None
         self.shown_hands=None
         self.last_hands=None
@@ -2404,6 +2591,8 @@ class PersonPage(QWidget):
         self._release_call_model()
 
     def hideEvent(self, event):
+        self.self_view.stop()
+        self.voice_timer.stop()
         if self.voice.active or self.stop_event or self.voice.output.runner or self.preload_done:
             self.leave()
         else:

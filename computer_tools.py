@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 
-from pc_policy import checkbox_change, scroll_sample, stable_readback
+from pc_policy import checkbox_change, receipt_sample, scroll_sample, stable_readback
 
 
 _MAX_CONTROLS = 250
@@ -36,6 +36,32 @@ def preview_size(width, height):
     return max(1, round(width * 720 / height)), 720
 
 
+def _compact_receipt(report, limit):
+    """Keep delivery and verification separate even if no control rows fit."""
+    receipt = {k:report[k] for k in ('input_delivered','observed','stable','text_verified',
+               'selection_verified','focus_verified','scrolled','at_edge') if type(report.get(k)) is bool}
+    if type(report.get('steps_sent')) is int:
+        receipt['steps_sent'] = report['steps_sent']
+    dialog = report.get('pending_dialog')
+    handle = dialog.get('handle') if isinstance(dialog, dict) else None
+    if isinstance(handle, str) and handle.isascii() and handle.isdecimal() and len(handle)<=20:
+        receipt['pending_dialog'] = {'handle':handle}
+    if receipt.get('input_delivered') and receipt.get('observed') is not True:
+        receipt['next'] = ('Inspect the dialog. Do not repeat input.' if 'pending_dialog' in receipt
+                           else 'Inspect the result. Do not repeat input.')
+    elif not receipt:
+        receipt['next'] = 'Inspect with a specific filter.'
+    # Never cut a JSON token or a handle in half. Drop optional evidence in
+    # order of priority and keep the delivery flag for the smallest budgets.
+    for field in ('next','steps_sent','at_edge','scrolled','focus_verified','selection_verified',
+                  'text_verified','stable','pending_dialog','observed','input_delivered'):
+        packed = json.dumps(receipt, ensure_ascii=False, separators=(',', ':'))
+        if len(packed) <= limit:
+            return packed
+        receipt.pop(field, None)
+    return '{}' if limit >= 2 else ''
+
+
 def compact_observation(raw, limit):
     """Fit whole, actionable control IDs and verification results in a small context."""
     if len(raw) <= limit:
@@ -50,10 +76,10 @@ def compact_observation(raw, limit):
         return raw[:limit]
     view = report.get('window_after', report)
     if not isinstance(view, dict):
-        return raw[:limit]
+        return _compact_receipt(report, limit) if 'input_delivered' in report else raw[:limit]
     field = next((key for key in ('controls', 'windows', 'matches') if isinstance(view.get(key), list)), None)
     if not field:
-        return raw[:limit]
+        return _compact_receipt(report, limit) if 'input_delivered' in report else raw[:limit]
     rows = view.pop(field)
     if (not all(isinstance(row, dict) and isinstance(row.get('type', ''), str) for row in rows)
             or not isinstance(view.get('omitted', 0), int) or not isinstance(view.get('title', ''), str)):
@@ -74,10 +100,7 @@ def compact_observation(raw, limit):
         return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
     space = limit - len(encode(report))
     if space < 0:
-        summary = {k:report[k] for k in ('input_delivered','observed','text_verified','selection_verified',
-                                         'focus_verified','scrolled','at_edge','steps_sent') if k in report}
-        summary['next'] = 'Inspect with a specific filter. Do not repeat a delivered input.'
-        return encode(summary)
+        return _compact_receipt(report, limit)
     for row in rows:
         width = len(encode(row)) + 1
         if width <= space:
@@ -196,6 +219,63 @@ class ComputerTools:
     def _process(self, handle):
         import win32process
         return win32process.GetWindowThreadProcessId(handle)
+
+    def _owned_windows(self, owner, *, modal=False):
+        """Read direct, same-process owned windows without changing the inspection."""
+        if not self.native or owner not in self.window_processes:
+            return None
+        import pywintypes
+        import win32con
+        import win32gui
+        identity = self.window_processes[owner]
+        found = {}
+
+        def collect(handle, _):
+            if self.cancel.is_set() or handle == owner:
+                return
+            try:
+                if (win32gui.IsWindowVisible(handle)
+                        and win32gui.GetWindow(handle, win32con.GW_OWNER) == owner
+                        and self._process(handle)[1] == identity[1]):
+                    # Include even untitled or disabled windows in the baseline
+                    # so a title or enablement change cannot invent a new modal.
+                    if not modal:
+                        found[handle] = ''
+                    elif win32gui.IsWindowEnabled(handle) and not win32gui.IsIconic(handle):
+                        found[handle] = win32gui.GetWindowText(handle)[:200]
+            except pywintypes.error:
+                pass  # A popup can close while enumerating.
+
+        try:
+            if self._process(owner) != identity or (modal and win32gui.IsWindowEnabled(owner)):
+                return None
+            win32gui.EnumWindows(collect, None)
+            if self._process(owner) != identity or (modal and win32gui.IsWindowEnabled(owner)):
+                return None
+            return found
+        except pywintypes.error:
+            return None
+
+    def _pending_dialog(self, owner, baseline):
+        """A stable new dialog is a request for inspection, never proof of success."""
+        if baseline is None:
+            return
+        previous = None
+        for attempt in range(4):
+            if self.cancel.is_set() or (attempt and self.cancel.wait(.075)):
+                raise InterruptedError('Computer control stopped.')
+            current = self._owned_windows(owner, modal=True)
+            if self.cancel.is_set():
+                raise InterruptedError('Computer control stopped.')
+            if current is None:
+                return
+            new = [(handle, title) for handle, title in current.items() if handle not in baseline]
+            if len(new) > 1:
+                return
+            candidate = new[0] if new and new[0][1].strip() else None
+            if candidate and candidate == previous:
+                return {'handle':str(candidate[0]), 'title':candidate[1]}
+            previous = candidate
 
     def _windows(self):
         if not self.native:
@@ -589,13 +669,30 @@ class ComputerTools:
                 if remaining <= 0:
                     break
                 matches = snapshot['controls']
-                if matches and (not stable or previous == (handle, self.window_identity)):
+                accept = bool(matches)
+                if stable:
+                    # Distinct controls can briefly expose the same text during
+                    # a page change. Compare the element, not a snapshot ID.
+                    control = self.controls.get(matches[0]['id']) if len(matches)==1 else None
+                    current = None
+                    if control:
+                        current = (handle, self.window_identity, control.role,
+                                   control.runtime_id, control.automation_id,
+                                   None if control.runtime_id else control.bounds)
+                    outcome = receipt_sample(previous, current, len(matches), truncated)
+                    previous = current if outcome == 1 else None
+                    accept = outcome == 2
+                    if self.cancel.is_set():
+                        raise InterruptedError('Computer control stopped.')
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                if accept:
                     result = json.dumps({'observed':True,'handle':handle,'expected':expected,'controls':matches,
                                          **({'stable':True} if stable else {}),
                                          **({'scan_truncated':True} if truncated else {})})
                     confirmed = True
                     return result
-                previous = (handle, self.window_identity) if matches else None
                 if self.cancel.wait(min(.2, remaining)):
                     raise InterruptedError('Computer control stopped.')
             return json.dumps({'observed':False,'handle':handle,'expected':expected,
@@ -935,6 +1032,9 @@ def _observed_action(engine, action, target, value):
         if next(engine._visible_matches(expected), None) is not None:
             raise ValueError('The expected result was already visible. No click sent. Choose a distinct result.')
         handle=str(engine.window_handle)
+        # Other adapters may support UIA result waits without a Win32 owner graph.
+        probe = getattr(engine, '_owned_windows', None)
+        baseline = probe(int(handle)) if probe else None
         engine.execute('click',target,'')
         report={**_input_receipt(engine),'observed':False,'expected':expected,'handle':handle}
         try:
@@ -945,6 +1045,13 @@ def _observed_action(engine, action, target, value):
             report['observation_error']=str(exc)[:240]
         if not report['observed']:
             report['next']='Click already sent. Inspect the window or list windows for a new dialog. Do not repeat the click.'
+            dialog = engine._pending_dialog(int(handle), baseline) if baseline is not None else None
+            if dialog:
+                engine._forget_snapshot()
+                report.pop('observation_error', None)
+                report['pending_dialog'] = dialog
+                report['next'] = ('Click already sent. List windows and inspect the new dialog before deciding '
+                                  'what to do. Do not repeat the click or assume success.')
         return json.dumps(report)
     # Match the same UI Automation element across snapshots, never a similar name.
     verdict = {'fill':'text_verified', 'select':'selection_verified', 'focus':'focus_verified'}.get(action)

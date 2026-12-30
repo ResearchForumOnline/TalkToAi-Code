@@ -220,6 +220,10 @@ def _create_speaker(parent):
     raise RuntimeError('A local text-to-speech engine is unavailable. ' + SPEECH_HELP)
 
 
+def _chip_ambiguity(text):
+    return text.casefold().strip(' ?!.') in ('what is the chap', 'what is that chipper')
+
+
 class VoiceController(QObject):
     """Runs one voice action at a time; stale callbacks cannot modify a new draft."""
     changed = Signal(str, str)
@@ -237,6 +241,7 @@ class VoiceController(QObject):
         self.stream_fallback = ''
         self.verify_chip_name = False
         self.stream = self.pending_stream = None
+        self._late_for = None
         self.sequence = 0
         self.microphone = self.speaker = self.cancelled = None
         self.started = 0.
@@ -318,14 +323,26 @@ class VoiceController(QObject):
             finally:
                 mic.deleteLater()
 
+    @Slot(int, str, float)
+    def stream_late(self, sequence, text, confidence):
+        # Only the delayed high-confidence final for the same hands-free
+        # utterance can displace an unfinished local fallback. Do not change
+        # the stricter path for stop cues or ambiguous product names.
+        if (self._late_for != (sequence, self.sequence) or not self.hands_free
+                or self.phase != 'transcribing' or self.cancelled is None
+                or not self.refine_calls or not self.stream or self.stream.cue_enabled
+                or not .90 <= confidence <= 1 or not text.strip() or _chip_ambiguity(text)):
+            return
+        self.sequence += 1  # Invalidate any already queued fallback events.
+        self._transcribed(self.sequence, text, '')
+
     def stream_finished(self, sequence, text, confidence=0.):
         if sequence!=self.sequence or self.pending_stream is None:
             return
         capture, self.pending_stream = self.pending_stream, None
         # Vosk can return these ordinary phrases with high confidence for
         # "What is Z Chip?". Never treat either phrase alone as a product.
-        verify_chip = self.refine_calls and text and confidence >= .90 and text.casefold().strip(' ?!.') in (
-            'what is the chap', 'what is that chipper')
+        verify_chip = self.refine_calls and text and confidence >= .90 and _chip_ambiguity(text)
         if (self.refine_calls and text and (confidence < .90 or verify_chip)
                 and not (self.stream and self.stream.cue_enabled)):
             # All other confident finals can begin a reply immediately.
@@ -342,6 +359,8 @@ class VoiceController(QObject):
         if text:
             self._transcribed(sequence,text,'')
         else:
+            if self.hands_free and self.refine_calls:
+                self._late_for = (sequence, self.sequence + 1)
             self._start_job(capture=capture)
 
     def transcribe_file(self, path):
@@ -422,6 +441,7 @@ class VoiceController(QObject):
         self._set('idle', message)
 
     def _end_job(self):
+        self._late_for = None
         if self.cancelled is not None:
             self.cancelled.set()
             self.destroyed.disconnect(self._cancel_on_destroy)

@@ -18,16 +18,16 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '0.1.14'
+VERSION = '0.1.16'
 RELEASE = 'https://github.com/ResearchForumOnline/ZMath-Code/releases/download/v' + VERSION + '/'
 ARCHIVES = {
     # Checksums of the official archives on GitHub, independent of the build environment.
-    'zmath-0.1.14-darwin-amd64.tar.gz': 'c8d2f892814c1325d026d1e14caaf6ae43e1b57a5296670debd1c147f65ce83f',
-    'zmath-0.1.14-darwin-arm64.tar.gz': 'a465acdcc34d3706fa3c2b1f5bc898005c7c7c690c4ad2e30528c59daa417f09',
-    'zmath-0.1.14-linux-amd64.tar.gz': '2c8aa7151f1618e16fc2492b8185c8e54f15ddfbef63a79a0d13a54f46ba9182',
-    'zmath-0.1.14-linux-arm64.tar.gz': 'e8185a84b123c14eaeebec92a0102a20c6778280ba193daf36f77300ca2afd99',
-    'zmath-0.1.14-windows-amd64.zip': 'f95836a6adfa5256ba61627229405e545a941461ecbcaa312915a63c7e63a214',
-    'zmath-0.1.14-windows-arm64.zip': '1d82bd8e39c523211438c336a4b00ad012e371e364ccd8e01b26a92fd201900c',
+    'zmath-0.1.16-darwin-amd64.tar.gz': 'c772b5914a28973ed282115b7b2324bb88b35707bed0efa25296f20ee7438300',
+    'zmath-0.1.16-darwin-arm64.tar.gz': '9a667b666da5848d01c913be5d35227721395e8ee8099710df2f900cd4b4dc83',
+    'zmath-0.1.16-linux-amd64.tar.gz': 'b0ecde002226e5ed015bd45091637d6689020dee1bd75eca39a520402d9121a7',
+    'zmath-0.1.16-linux-arm64.tar.gz': '55ea7633118e62f7feff3ecad3d33b1934cc2f412f3003b75fdccb22dd8a7297',
+    'zmath-0.1.16-windows-amd64.zip': '3932aa5a94ae576281ac7739e5063277ea793ff63e9e4bc9da8a8021fcd83c58',
+    'zmath-0.1.16-windows-arm64.zip': '09422a95bb6d4b0334781d2dc2b685c9e163475b0e2b9cf32411912940d1234c',
 }
 NOTICES = ('LICENSE', 'NOTICE', 'LICENSE-GO', 'LICENSE-SYS', 'LICENSE-TERM')
 LIMIT = 16 * 1024 * 1024

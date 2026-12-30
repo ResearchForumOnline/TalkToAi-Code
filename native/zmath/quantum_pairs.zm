@@ -1,5 +1,5 @@
 # Compile active basis pairs for TalkToAi's 1 to 8 qubit CPU simulator.
-# Regenerate in a fresh directory with ZMath Code 0.1.14, then compare:
+# Regenerate in a fresh directory with ZMath Code 0.1.16, then compare:
 # zmath run native/zmath/quantum_pairs.zm > quantum_pairs.py
 #
 # Fixing the target and zero, one or two controls leaves 7, 6 or 5 free
@@ -25,7 +25,7 @@ fn nibble(x: i64):
         print!("f")
 
 fn main():
-    print("# Generated from native/zmath/quantum_pairs.zm with ZMath Code 0.1.14.")
+    print("# Generated from native/zmath/quantum_pairs.zm with ZMath Code 0.1.16.")
     print("# Keys fix the operand bits. Each byte is a basis with those bits zero.")
     print("BASES = {")
     let rows = 0

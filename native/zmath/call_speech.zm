@@ -3,7 +3,23 @@
 # kind: 0 ordinary, 1 avatar identity, 2 offer, 3 detail offer, 4 stock sign-off.
 # kept counts earlier sentences still present. remaining counts later candidates.
 # Explicit repeats, quotations and structured answers bypass this filter.
-# Regenerate with ZMath Code 0.1.14: zmath emit-host native/zmath/call_speech.zm -o NEW_DIRECTORY/call_speech.py
+# Regenerate with ZMath Code 0.1.16: zmath emit-host native/zmath/call_speech.zm -o NEW_DIRECTORY/call_speech.py
+# Serial checks happen in the host. A current answer can receive many
+# fragments, one final message, then one completion. The model may also
+# send usage or a length warning after the message but before completion.
+# phase: 0 receiving, 1 message accepted, 2 closed.
+# event: 0 text/preview, 1 message, 2 metadata, 3 completion.
+fn reply_phase(phase: i64, event: i64) -> i64:
+    if phase < 0 or phase >= 2 or event < 0 or event > 3:
+        return -1
+    if event == 3:
+        return 2
+    if event == 2:
+        return phase
+    if phase == 1:
+        return -1
+    return event
+
 fn keep_sentence(words: i64, kept: i64, remaining: i64, kind: i64, duplicate: i64, recent: i64, requested: i64, prior_offer: i64) -> i64:
     if words < 0 or words > 1600 or kept < 0 or kept > 1600 or remaining < 0 or remaining > 1600:
         return -1

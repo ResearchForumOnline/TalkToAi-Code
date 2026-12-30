@@ -24,7 +24,6 @@ class LiveSpeech:
     """Only material references and the current utterance's articulation."""
     def __init__(self):
         self.art=Path(__file__).resolve().parent/'assets/zero-avatar'
-        self.camera=self
         self.motion=self.jaw=()
         self.offset_ms=0
         self.started=0.
@@ -33,6 +32,12 @@ class LiveSpeech:
             self.surface=SpeechSurface(self.art)
         except (OSError, ValueError, TypeError, KeyError):
             self.surface=None
+
+    @property
+    def camera(self):
+        # Portrait and speech share one rig. Avoid a self-reference that
+        # keeps the native speech textures alive after the last owner goes.
+        return self
 
     def read(self,index,unused=None):
         if index not in (1,3):
