@@ -160,7 +160,10 @@ class HardwareProbeTests(unittest.TestCase):
         import qwen4_runtime
         import inkling_runtime
         import run_control
+        # A simulated Windows platform must not send a POSIX host's shutil.which
+        # into its Win32-only PATH search. Keep the real report and engine checks.
         with tempfile.TemporaryDirectory() as folder, \
+                patch.object(run_control.shutil, 'which', return_value=None), \
                 patch.object(hardware_probe.sys, 'platform', 'win32'), \
                 patch.object(hardware_probe.sys, 'getwindowsversion', create=True, return_value=SimpleNamespace(build=26000)), \
                 patch('platform.uname', side_effect=AssertionError('unexpected system query')), \
