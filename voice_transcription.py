@@ -199,7 +199,7 @@ def _native_wav(data, channels, width, rate, stop_event, boost_quiet):
 
 
 def normalize_wav(wav_path, output_path, stop_event, *, boost_quiet=False):
-    """Write a verified 16 kHz mono PCM16 WAV from an ordinary integer PCM WAV."""
+    """Write a verified 16 kHz mono PCM16 WAV and return its sample count."""
     _check_stop(stop_event)
     data, channels, width, rate = _wave_data(Path(wav_path))
     conversion = (channels, width, rate) != (1, 2, SAMPLE_RATE)
@@ -225,6 +225,7 @@ def normalize_wav(wav_path, output_path, stop_event, *, boost_quiet=False):
     with wave.open(str(output_path), 'wb') as output:
         output.setparams((1, 2, SAMPLE_RATE, 0, 'NONE', 'not compressed'))
         output.writeframes(data)
+    return len(data) // 2
 
 
 def _explicit_path(variable):
@@ -364,6 +365,52 @@ def _setup_message(state, windows=False):
             f'Whisper setup: {WHISPER_SETUP_URL}')
 
 
+def _call_context(binary, model, samples):
+    """Keep the full window for other models, custom launchers and longer turns."""
+    if (binary.name.lower() not in ('whisper-cli', 'whisper-cli.exe')
+            or model.name.lower() != 'ggml-base.en-q5_1.bin'
+            or os.environ.get('TALKTOAI_WHISPER_FULL_CONTEXT') == '1'):
+        return 0
+    from call_speech import zmath_call
+    return zmath_call('whisper_context', samples)
+
+
+def _quiet_ending(normalized):
+    """Use the pause at the end of a hands-free turn as a local noise estimate."""
+    from call_speech import zmath_call
+    with wave.open(str(normalized), 'rb') as source:
+        samples = array('h')
+        samples.frombytes(source.readframes(source.getnframes()))
+    if sys.byteorder == 'big':
+        samples.byteswap()
+    tail = samples[-(SAMPLE_RATE * 160 // 1000):]
+    if not tail:
+        return False
+    mean = sum(v * v for v in samples) // len(samples)
+    end = sum(v * v for v in tail) // len(tail)
+    return zmath_call('whisper_clean', mean, end) == 1
+
+
+def _short_turn(command, transcript, stop_event, context):
+    # Some older CLI builds accept unknown flags but create no transcript.
+    # Keep the retry on a separate output stem so stale text cannot win.
+    quick = transcript.with_name('short.txt')
+    args = command.copy()
+    args[args.index('-of') + 1] = str(quick.with_suffix(''))
+    code = _run_recognizer(args + ['-ac', str(context)], quick, stop_event)
+    _check_stop(stop_event)
+    if not code and quick.is_file():
+        try:
+            text = _read_transcript(quick)
+        except ValueError:
+            if quick.stat().st_size > _MAX_TRANSCRIPT_BYTES:
+                raise
+        else:
+            _check_stop(stop_event)
+            return text
+    return None
+
+
 def transcribe_audio(wav_path, state, stop_event, status=lambda _message: None, *, live=False):
     """Transcribe a private, prerecorded PCM WAV and return text for review."""
     _check_stop(stop_event)
@@ -374,7 +421,7 @@ def transcribe_audio(wav_path, state, stop_event, status=lambda _message: None, 
     with tempfile.TemporaryDirectory(prefix='talktoai-voice-', ignore_cleanup_errors=True) as directory:
         root = Path(directory)
         normalized, transcript = root / 'input.wav', root / 'transcript.txt'
-        normalize_wav(wav_path, normalized, stop_event, boost_quiet=live)
+        samples = normalize_wav(wav_path, normalized, stop_event, boost_quiet=live)
         if whisper:
             binary, model = whisper
             from voice_engines import settings
@@ -385,16 +432,24 @@ def transcribe_audio(wav_path, state, stop_event, status=lambda _message: None, 
             language = 'en' if re.search(r'\.en(?:-|\.bin\Z)', model.name, re.I) else 'auto'
             status('Transcribing with local Whisper…')
             worker_python = config.get('whisper_python')
+            context = 0
             if worker_python and Path(worker_python) == binary:
                 worker = Path(__file__).resolve().parent / 'scripts' / 'media-voice-worker.py'
                 command = [str(binary), str(worker), 'transcribe', str(model), str(normalized), str(transcript), language]
             else:
+                if live:
+                    context = _call_context(binary, model, samples)
                 command = [
                     str(binary), '-m', str(model), '-f', str(normalized), '-otxt', '-of',
                     str(transcript.with_suffix('')), '-l', language, '-t', str(min(6, os.cpu_count() or 1)),
                     '-ng', '-np', '-nt', *(['-bs','1','-bo','1'] if live else []),
                 ]
             try:
+                if context and _quiet_ending(normalized):
+                    text = _short_turn(command, transcript, stop_event, context)
+                    if text is not None:
+                        return text
+                    _check_stop(stop_event)
                 code = _run_recognizer(command, transcript, stop_event)
             except OSError as exc:
                 if isinstance(exc, (InterruptedError, TimeoutError)):

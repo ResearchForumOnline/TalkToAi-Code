@@ -32,7 +32,7 @@ class StreamingDeadline(unittest.TestCase):
         s.process = Mock()
         s.process.state.return_value = QProcess.Running
         s.process.bytesAvailable.return_value = s.process.bytesToWrite.return_value = 0
-        s.process.write.return_value = 1
+        s.process.write.side_effect = len
         self.results = []
         s.complete.connect(lambda *a: self.results.append(a))
         s.sequence = 7
@@ -106,11 +106,43 @@ class StreamingDeadline(unittest.TestCase):
         self.assertEqual([(7, '', 0.)], self.results)
 
     def test_write_failure_leaves_fallback_to_caller(self):
-        self.s.process.write.return_value = -1
+        self.s.process.write.side_effect = lambda _: -1
         self.assertFalse(self.s.finish(7))
         self.assertFalse(self.s.deadline.isActive())
         self.s._failed()
         self.assertEqual([], self.results)
+
+    def test_overflow_discards_whole_turn_then_recovers(self):
+        s = self.s
+        block = (b'\0\0',16000,1,'Int16')
+        for turn in (8,9):
+            if turn == 9:
+                s.audio(turn,*block)
+            s.process.bytesToWrite.return_value = 2*1024*1024+1
+            s.audio(turn,*block)
+            s.process.bytesToWrite.return_value = 0
+            s.audio(turn,*block)
+            self.assertFalse(s.finish(turn))
+            self.packet(b'{"id":%d,"final":"wrong tail","confidence":1}' % turn)
+            self.assertFalse(s.deadline.isActive())
+            self.assertEqual([], self.results)
+        s.audio(10,*block)
+        self.assertTrue(s.finish(10))
+        self.packet(b'{"id":10,"final":"complete","confidence":1}')
+        self.assertEqual([(10,'complete',1)], self.results)
+
+    def test_missing_or_truncated_packet_cannot_finalize(self):
+        s = self.s
+        for turn,failed in enumerate((-1,0,1),8):
+            s.process.write.side_effect = lambda line: failed if b'"pcm"' in line else len(line)
+            s.audio(turn,b'\0\0',16000,1,'Int16')
+            self.assertFalse(s.finish(turn))
+            self.packet(b'{"id":%d,"final":"wrong","confidence":1}' % turn)
+            self.assertEqual([],self.results)
+        count = s.process.write.call_count
+        s.audio(11,b'\0\0',16000,1,'Int16')
+        self.assertFalse(s.finish(11))
+        self.assertEqual(count,s.process.write.call_count)
 
     def fallback(self):
         from voice_dialog import VoiceController

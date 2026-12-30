@@ -3,7 +3,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import platform
 import shutil
 import subprocess
 import sys
@@ -104,7 +103,8 @@ def _uv(root, cancel):
     tools.mkdir(parents=True, exist_ok=True)
     name = 'uv.exe' if os.name == 'nt' else 'uv'
     target = tools / name
-    architecture = platform.machine().lower()
+    from hardware_probe import machine_name
+    architecture = machine_name().lower()
     architecture = {'amd64':'x86_64', 'aarch64':'arm64'}.get(architecture, architecture)
     wheel = _UV.get((sys.platform, architecture))
     if not wheel:

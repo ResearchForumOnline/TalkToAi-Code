@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -122,6 +123,56 @@ class AutoTuneTests(unittest.TestCase):
 
 
 class HardwareProbeTests(unittest.TestCase):
+    def test_cold_windows_worker_probe_avoids_wmi(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(hardware_probe.sys, 'platform', 'win32'), \
+                patch.dict(os.environ, PROCESSOR_ARCHITEW6432='ARM64', PROCESSOR_ARCHITECTURE='AMD64'), \
+                patch('platform.machine', side_effect=AssertionError('unexpected Windows architecture query')), \
+                patch('platform.uname', side_effect=AssertionError('unexpected Windows system query')), \
+                patch.object(hardware_probe, 'ram_bytes', return_value=8 * GIB), \
+                patch.object(hardware_probe, 'physical_cores', return_value=4), \
+                patch.object(hardware_probe, 'graphics', return_value=[]), \
+                ThreadPoolExecutor(max_workers=1) as worker:
+            facts = worker.submit(hardware_probe.cached, folder).result(timeout=5)
+            self.assertEqual(facts['machine'], 'ARM64')
+            self.assertEqual(facts['ram_bytes'], 8 * GIB)
+            self.assertEqual(json.loads(Path(folder, 'hardware.json').read_text()), facts)
+
+    def test_windows_machine_fallbacks_and_unknown_architecture(self):
+        with patch.object(hardware_probe.sys, 'platform', 'win32'), \
+                patch('platform.machine', side_effect=AssertionError('unexpected architecture query')):
+            for native, process, interpreter, result in (
+                    ('AMD64', 'x86', '', 'AMD64'), ('', 'x86_64', '', 'AMD64'),
+                    ('', 'x86', 'win-amd64', 'x86'), ('', 'aarch64', '', 'ARM64'),
+                    ('', '', 'win-amd64', 'AMD64'), ('', '', 'win-arm64', 'ARM64'),
+                    ('', 'unknown', '', '')):
+                with self.subTest(native=native, process=process, interpreter=interpreter), \
+                        patch.dict(os.environ, PROCESSOR_ARCHITEW6432=native, PROCESSOR_ARCHITECTURE=process), \
+                        patch.object(hardware_probe.sys.implementation, '_multiarch', interpreter, create=True):
+                    self.assertEqual(hardware_probe.machine_name(), result)
+
+    def test_non_windows_machine_name_still_uses_the_platform(self):
+        with patch.object(hardware_probe.sys, 'platform', 'darwin'), patch('platform.machine', return_value='arm64'):
+            self.assertEqual(hardware_probe.machine_name(), 'arm64')
+
+    def test_windows_engine_selection_and_pc_report_do_not_query_wmi(self):
+        from types import SimpleNamespace
+        import qwen4_runtime
+        import inkling_runtime
+        import run_control
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(hardware_probe.sys, 'platform', 'win32'), \
+                patch.object(hardware_probe.sys, 'getwindowsversion', create=True, return_value=SimpleNamespace(build=26000)), \
+                patch('platform.uname', side_effect=AssertionError('unexpected system query')), \
+                patch('platform.machine', side_effect=AssertionError('unexpected architecture query')), \
+                patch.dict(os.environ, PROCESSOR_ARCHITEW6432='', PROCESSOR_ARCHITECTURE='AMD64'):
+            self.assertEqual(qwen4_runtime._platform_engine(cpu=True), 'win-cpu-x64')
+            self.assertTrue(inkling_runtime.supported())
+            self.assertIn('Windows (build 26000)', run_control.pc_report(folder))
+            with patch.dict(os.environ, PROCESSOR_ARCHITEW6432='ARM64'):
+                self.assertEqual(qwen4_runtime._platform_engine(cpu=True), 'win-cpu-arm64')
+                self.assertFalse(inkling_runtime.supported())
+
     def test_readers_parse_the_systems_answers(self):
         cards = hardware_probe.parse_nvidia('NVIDIA GeForce RTX 3060, 6144\nbroken line\nNVIDIA RTX 4090, 24564\n')
         self.assertEqual([(card['name'], card['vram_bytes']) for card in cards],

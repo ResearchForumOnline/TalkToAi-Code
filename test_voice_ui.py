@@ -1,5 +1,6 @@
 """Exercise the native Chat controls with a simulated microphone and local recognizer."""
 import array
+import os
 import sys
 import tempfile
 import threading
@@ -9,7 +10,7 @@ import wave
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QBuffer, QIODevice, QObject, Signal, Qt
 from PySide6.QtMultimedia import QAudioFormat
@@ -515,3 +516,149 @@ class VoiceUITests(unittest.TestCase):
             self.assertEqual(w.voice.phase,'idle')
             self.assertIn('Install a system voice',w.voice_status.text())
         self.permissions.assert_not_called()
+
+
+class CheckTurn(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.qt = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        with patch.dict(os.environ, {'TALKTOAI_CALL_RECHECK':'1'}):
+            self.c = c = voice.VoiceController(Path('.'))
+        self.addCleanup(c.stop)
+        c.hands_free = c.refine_calls = True
+        c.sequence = 70
+        c.phase = 'transcribing'
+        c.stream = Mock(cue_enabled=False)
+        c.pending_stream = (b'x'*64,16000,1,'Int16')
+        self.words = []
+        c.dictated.connect(self.words.append)
+        self.locate = self.enterContext(patch('voice_transcription.find_whisper',return_value=('binary','model')))
+        self.thread = self.enterContext(patch('voice_dialog.threading.Thread'))
+
+    def send(self, text='turn one', score=1.0):
+        self.c.stream_finished(70,text,score)
+
+    def test_opt_in(self):
+        self.send()
+        self.assertEqual(self.words, [])
+        self.thread.return_value.start.assert_called_once()
+        self.c._transcribed(71,'refined','')
+        self.assertEqual(self.words,['refined'])
+
+    def test_default_fast(self):
+        self.c.review_finals=False
+        self.send()
+        self.assertEqual(self.words,['turn one'])
+        self.thread.assert_not_called()
+
+    def test_plain_dictation(self):
+        self.c.hands_free=False
+        self.send()
+        self.assertEqual(self.words,['turn one'])
+        self.thread.assert_not_called()
+
+    def test_missing_whisper(self):
+        self.locate.return_value=None
+        self.send()
+        self.assertEqual(self.words,['turn one'])
+        self.thread.assert_not_called()
+
+    def test_broken_local_path(self):
+        self.locate.side_effect=OSError('missing')
+        self.send()
+        self.assertEqual(self.words,['turn one'])
+        self.thread.assert_not_called()
+
+    def test_fallback_after_error(self):
+        self.send()
+        self.c._transcribed(71,'','failure')
+        self.assertEqual(self.words,['turn one'])
+
+    def test_only_one_turn_when_result_repeats(self):
+        self.send()
+        self.send()
+        self.c._transcribed(71,'corrected','')
+        self.c._transcribed(71,'duplicate','')
+        self.assertEqual(self.words,['corrected'])
+
+    def test_stop_cue(self):
+        self.send('Please STOP ZERO.')
+        self.assertEqual(self.words,['Please STOP ZERO.'])
+        self.thread.assert_not_called()
+
+    def test_overlapping_output(self):
+        self.c.stream.cue_enabled=True
+        self.send()
+        self.assertEqual(self.words,['turn one'])
+        self.thread.assert_not_called()
+
+    def test_hangup_cancels_pending(self):
+        self.send()
+        flag=self.c.cancelled
+        self.c.stop()
+        self.c._transcribed(71,'delayed','')
+        self.assertTrue(flag.is_set())
+        self.assertEqual(self.words,[])
+
+    def test_delayed_final_is_backup_only(self):
+        self.send('',0.)
+        self.c.stream_late(70,'first',.98)
+        self.c.stream_late(70,'second',.97)
+        self.assertEqual(self.words,[])
+        self.c._transcribed(71,'','failure')
+        self.assertEqual(self.words,['first'])
+
+    def test_stale_delayed_final_ignored(self):
+        self.send('',0.)
+        self.c.stream_late(69,'old',1.0)
+        self.assertEqual(self.c.stream_fallback,'')
+        self.c._transcribed(71,'current','')
+        self.assertEqual(self.words,['current'])
+
+    def test_no_undelivered_audio_accepted(self):
+        self.c.pending_stream=None
+        self.send()
+        self.assertEqual(self.words,[])
+        self.thread.assert_not_called()
+
+    def test_other_voice_controller(self):
+        self.c.refine_calls=False
+        self.send()
+        self.assertEqual(self.words,['turn one'])
+        self.thread.assert_not_called()
+
+    def test_late_stop_is_immediate(self):
+        self.send('',0.)
+        self.c.stream_late(70,'stop zero',1.)
+        self.assertEqual(self.words, ['stop zero'])
+        self.c._transcribed(71,'old answer','')
+        self.assertEqual(self.words, ['stop zero'])
+
+
+class CallPreferences(unittest.TestCase):
+    def test_menu_saves_and_restores_only_when_idle(self):
+        from ai_person import PersonPage
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'TALKTOAI_CALL_RECHECK':'0'}):
+            page = PersonPage(folder, motion=False)
+            try:
+                page._tools_menu()
+                action, = [a for a in page.tools_menu.actions() if 'Recheck clear' in a.text()]
+                self.assertFalse(action.isChecked())
+                action.trigger()
+                self.assertTrue(page.voice.capture.review_finals)
+                page.voice.capture.review_finals = False
+                page.load()
+                self.assertTrue(page.voice.capture.review_finals)
+                page.voice.capture.phase = 'transcribing'
+                page._tools_menu()
+                action, = [a for a in page.tools_menu.actions() if 'Recheck clear' in a.text()]
+                self.assertFalse(action.isEnabled())
+                page._review_speech_changed(False)
+                self.assertTrue(page.voice.capture.review_finals)
+            finally:
+                page.voice.capture.phase = 'idle'
+                page.close()
+                app.processEvents()

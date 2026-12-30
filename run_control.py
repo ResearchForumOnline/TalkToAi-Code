@@ -6,6 +6,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import sys
 
 
 def _words(text):
@@ -58,7 +59,11 @@ def pc_check_request(text):
 
 def pc_report(folder):
     """Fast local checks. No command execution, network, file inventory or rescan."""
-    facts = [platform.system() + ' ' + platform.release()]
+    if sys.platform == 'win32':
+        # platform.system() and release() can issue a native WMI query.
+        facts = [f'Windows (build {sys.getwindowsversion().build})']
+    else:
+        facts = [platform.system() + ' ' + platform.release()]
     if threads := os.cpu_count():
         facts.append(f'{threads} CPU threads')
     try:

@@ -200,19 +200,38 @@ def graphics():
     return sorted(gpus, key=lambda gpu: -gpu['vram_bytes'])
 
 
+def machine_name():
+    """Read native architecture without invoking WMI on a Windows worker."""
+    if sys.platform != 'win32':
+        return platform.machine()
+    # platform.machine() calls uname(), which can query WMI twice. On Windows
+    # a cold probe during call startup has faulted inside the native _wmi module.
+    # WOW64 reports the host separately from the emulated process architecture.
+    aliases = {'amd64': 'AMD64', 'x86_64': 'AMD64', 'arm64': 'ARM64', 'aarch64': 'ARM64',
+               'x86': 'x86', 'i386': 'x86', 'i686': 'x86', 'arm': 'ARM', 'ia64': 'IA64'}
+    for value in (os.environ.get('PROCESSOR_ARCHITEW6432'), os.environ.get('PROCESSOR_ARCHITECTURE'),
+                  getattr(sys.implementation, '_multiarch', '')):
+        if value:
+            name = aliases.get(value.strip().lower().removeprefix('win-'))
+            if name:
+                return name
+    return ''
+
+
 def probe():
     """One snapshot of this computer. Takes a second or two when nvidia-smi is present."""
     total = ram_bytes()
     logical = os.cpu_count() or 0
     cores = physical_cores()
-    apple = sys.platform == 'darwin' and platform.machine().lower() in ('arm64', 'aarch64')
+    machine = machine_name()
+    apple = sys.platform == 'darwin' and machine.lower() in ('arm64', 'aarch64')
     gpus = [] if apple else graphics()
     dedicated = max((gpu['vram_bytes'] for gpu in gpus if gpu['vendor'] != 'intel'), default=0)
     if apple:
         # Apple silicon shares one memory pool; Metal lets a process use roughly two thirds of it.
         gpus = [{'name': 'Apple silicon', 'vram_bytes': int(total * 0.66), 'vendor': 'apple'}]
         dedicated = gpus[0]['vram_bytes']
-    return {'platform': sys.platform, 'machine': platform.machine(), 'cpu_logical': logical,
+    return {'platform': sys.platform, 'machine': machine, 'cpu_logical': logical,
             'cpu_physical': cores if 0 < cores <= max(logical, cores) else 0, 'ram_bytes': total, 'gpus': gpus[:4],
             'vram_bytes': dedicated, 'unified_memory': apple,
             'probed_at': datetime.now(timezone.utc).isoformat(timespec='seconds')}

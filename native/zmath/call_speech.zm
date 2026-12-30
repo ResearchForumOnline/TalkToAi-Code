@@ -220,3 +220,23 @@ fn replay_prefix(parts: vec) -> i64:
     if first == n:
         return -1
     return first
+
+# Hands-free English Base Q5_1 only. Samples are the complete normalized
+# turn at 16 kHz, including any leading and trailing silence. Select the
+# full decoder default (0) outside the tested short-turn range.
+fn whisper_context(samples: i64) -> i64:
+    if samples < 16000 or samples > 56000:
+        return 0
+    return 384
+
+# PCM16 mean square over the entire turn and over the last 160 ms.
+# Keep the full window when the end is noisy or speech is still active.
+# 256 to 1 in power is about 24 dB. This is a routing heuristic.
+fn whisper_clean(mean_power: i64, tail_power: i64) -> i64:
+    if mean_power < 16384 or mean_power > 1073741824:
+        return 0
+    if tail_power < 0 or tail_power > 1073741824:
+        return 0
+    if mean_power < 256 * tail_power:
+        return 0
+    return 1

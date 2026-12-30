@@ -8,7 +8,6 @@ import http.client
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import secrets
 import shutil
@@ -73,7 +72,8 @@ _PHYSICAL_BLOCKS = re.compile(rb'\binkling2_loop\.block_count[ \t]+u32[ \t]*=[ \
 
 
 def supported():
-    return sys.platform == 'win32' and platform.machine().lower() in ('amd64', 'x86_64')
+    from hardware_probe import machine_name
+    return sys.platform == 'win32' and machine_name().lower() in ('amd64', 'x86_64')
 
 
 def _cancelled(cancel):

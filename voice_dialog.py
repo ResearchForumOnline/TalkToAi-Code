@@ -1,5 +1,7 @@
 """On-demand Chat dictation and read-aloud using the user's local devices."""
 import array
+import os
+import re
 import sys
 import tempfile
 import threading
@@ -237,6 +239,9 @@ class VoiceController(QObject):
         self.phase = 'idle'
         self.hands_free = False
         self.refine_calls = False
+        # Character preferences can override this when Calls opens.
+        self.default_review_finals = os.environ.get('TALKTOAI_CALL_RECHECK') == '1'
+        self.review_finals = self.default_review_finals
         self.turn_pause = .72
         self.stream_fallback = ''
         self.verify_chip_name = False
@@ -333,6 +338,12 @@ class VoiceController(QObject):
                 or not self.refine_calls or not self.stream or self.stream.cue_enabled
                 or not .90 <= confidence <= 1 or not text.strip() or _chip_ambiguity(text)):
             return
+        if getattr(self, 'review_finals', False) and not re.search(r'\bstop zero\b', text, re.I):
+            # Keep a valid late transcript as a backup. The second pass already
+            # has the audio. A stale completion must not create another turn.
+            self.stream_fallback = text
+            self._late_for = None
+            return
         self.sequence += 1  # Invalidate any already queued fallback events.
         self._transcribed(self.sequence, text, '')
 
@@ -343,9 +354,11 @@ class VoiceController(QObject):
         # Vosk can return these ordinary phrases with high confidence for
         # "What is Z Chip?". Never treat either phrase alone as a product.
         verify_chip = self.refine_calls and text and confidence >= .90 and _chip_ambiguity(text)
-        if (self.refine_calls and text and (confidence < .90 or verify_chip)
+        check_turn = (getattr(self, 'review_finals', False) and self.hands_free and text
+                      and not re.search(r'\bstop zero\b', text, re.I))
+        if (self.refine_calls and text and (confidence < .90 or verify_chip or check_turn)
                 and not (self.stream and self.stream.cue_enabled)):
-            # All other confident finals can begin a reply immediately.
+            # The default route still passes confident speech through immediately.
             from voice_transcription import find_whisper
             try:
                 refine = find_whisper(self.state_dir) is not None

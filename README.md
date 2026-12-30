@@ -4,9 +4,14 @@
 
 **Private AI for everyday work and projects.** Chat or dictate a message, compare sources, write code, and work on games or creative projects. No TalkToAi account is required. Local Ollama chat works without a subscription or API key; cloud providers are optional and use credentials you choose.
 
-[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [9.9.11 release notes](store/RELEASE_NOTES_1.18.11.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
+[**Download the latest published release**](https://github.com/ResearchForumOnline/TalkToAi-Code/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9PPGFB30SHD9) · [9.9.12 release notes](store/RELEASE_NOTES_1.18.12.0.md) · [Get help](https://github.com/ResearchForumOnline/TalkToAi-Code/issues)
 
-## New in 9.9.11
+## New in 9.9.12
+
+* **Less waiting on short questions.** Agent Zero and AI Person can use a smaller Whisper window on short English turns that end quietly. ZMath checks both the length and the sound level at the end of the recording. Longer speech and ordinary dictation keep the full window.
+* **A second listen when you need it.** If a clear-sounding phrase keeps coming through incorrectly, enable **Call tools → Recheck clear speech with local Whisper (slower)** before calling. Each character remembers the choice. This uses your installed voice engine and can add a delay. Leave it off for the fastest replies.
+
+## Earlier in 9.9.11
 
 * **Calls can prepare your installed Kokoro voice silently.** Opening Calls starts the local voice worker after a short pause. The microphone stays off. Turn this off in **Call tools → Prepare local voice when Calls opens**. The separate warm-up command prepares the model too. Look for the individual model and voice status before joining.
 * **Optional local camera mirror.** In a call, choose **Video options → Preview my camera**. Only you see the preview. Frames stay out of the chat and model. Select **Stop my camera** or leave Calls to turn it off. The setting is never remembered. The avatar works without a webcam.
@@ -116,7 +121,7 @@ The desktop call renderer computes the current pose from timing, audio levels an
 
 **Video options → Ultra motion** targets 30 frames per second. Low power targets 15. Turn off **Motion** for a still picture. To build from source, run `python scripts/build-person-signal.py native` with a C++ compiler before launching the app. Without that library the portraits and hand controls use simplified fallbacks.
 
-Run `python studio.py --agent-zero` to launch the separate Agent Zero edition. For a Windows build, run `./store/build-payload.ps1 -BuildName 9.9.11-zero -AgentZero` in the normal Windows build environment. Its settings and call histories live under `TalkToAiCode-AgentZero` in the local application data directory. It reads installed voice engine locations on first use. The standard edition keeps its own profile.
+Run `python studio.py --agent-zero` to launch the separate Agent Zero edition. For a Windows build, run `./store/build-payload.ps1 -BuildName 9.9.12-zero -AgentZero` in the normal Windows build environment. Its settings and call histories live under `TalkToAiCode-AgentZero` in the local application data directory. It reads installed voice engine locations on first use. The standard edition keeps its own profile.
 
 The separate edition starts with [Agent Zero](https://huggingface.co/shafire/Agent-Zero-GGUF) for the hooded character and Studio, and [AI Person Agent Zero](https://huggingface.co/shafire/AI-Person-Agent-Zero-GGUF) for the original character. The local Ollama tags are `agent-zero:iq4-xs` and `ai-person-agent-zero:iq4-xs`. Weights are separate. If a tag is unavailable, open **Models** or pick **Auto**. Studio starts at **Max** effort in this profile. In calls, **Deep dive** requests more detail and **Quick chat** skips extra review.
 

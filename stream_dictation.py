@@ -23,6 +23,8 @@ class StreamDictation(QObject):
         self.process.errorOccurred.connect(self._failed)
         self.process.finished.connect(self._failed)
         self.sequence = None
+        self._dropped = None
+        self._broken_pipe = False
         self._late_sequence = None
         self.cue_enabled = False
         self.buffer = bytearray()
@@ -47,18 +49,35 @@ class StreamDictation(QObject):
         return controller
 
     def write(self, packet):
-        return self.process.write((json.dumps(packet,separators=(',',':'))+'\n').encode()) >= 0
+        if self._broken_pipe:
+            return False
+        line = (json.dumps(packet,separators=(',',':'))+'\n').encode()
+        count = self.process.write(line)
+        if 0 < count < len(line):
+            # A new JSON object would be appended to an incomplete line.
+            # Use full recordings until the next worker starts.
+            self._broken_pipe = True
+        return count == len(line)
+
+    def _drop(self, sequence):
+        # Never let the tail of a damaged turn restart as a new question.
+        self.reset()
+        self._dropped = sequence
 
     def audio(self, sequence, block, rate, channels, fmt):
-        if self.process.state()==QProcess.NotRunning or self.process.bytesToWrite()>2*1024*1024:
+        if sequence is None or sequence == self._dropped or self._broken_pipe:
             return
+        if sequence == self.sequence and self._submitted is not None:
+            return
+        if self.process.state()==QProcess.NotRunning or self.process.bytesToWrite()>2*1024*1024:
+            return self._drop(sequence)
         if sequence!=self.sequence:
             self.reset()
             self.sequence = sequence
-            self.write(dict(start=sequence,rate=rate,channels=channels,format=fmt,cue=self.cue_enabled))
-        elif self._submitted is not None:
-            return
-        self.write(dict(id=sequence,pcm=base64.b64encode(block).decode('ascii')))
+            if not self.write(dict(start=sequence,rate=rate,channels=channels,format=fmt,cue=self.cue_enabled)):
+                return self._drop(sequence)
+        if not self.write(dict(id=sequence,pcm=base64.b64encode(block).decode('ascii'))):
+            self._drop(sequence)
 
     def finish(self, sequence):
         if sequence is None or sequence!=self.sequence or self.process.state()==QProcess.NotRunning:

@@ -7,7 +7,6 @@ from http.client import HTTPException
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import secrets
 import shutil
@@ -126,7 +125,8 @@ def download_qwen4(root, cancel, notify, model=QWEN4_MODEL):
 
 
 def _platform_engine(cpu=False):
-    machine = platform.machine().lower()
+    from hardware_probe import machine_name
+    machine = machine_name().lower()
     arch = {'aarch64': 'arm64', 'arm64': 'arm64', 'x86_64': 'x64', 'amd64': 'x64'}.get(machine)
     if sys.platform == 'win32':
         vulkan = not cpu and arch == 'x64' and (Path(os.environ.get('SystemRoot', 'C:/Windows')) /

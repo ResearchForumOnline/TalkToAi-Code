@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$BuildName = '9.9.11', [string]$OutputDirectory = '', [string]$AssetCollection = '', [switch]$AgentZero)
+param([string]$BuildName = '9.9.12', [string]$OutputDirectory = '', [string]$AssetCollection = '', [switch]$AgentZero)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($BuildName -notmatch '^\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+)?$') { throw 'BuildName must identify the source release.' }

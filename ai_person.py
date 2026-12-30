@@ -1679,6 +1679,11 @@ class PersonPage(QWidget):
         auto.setCheckable(True)
         auto.setChecked(self.auto_voice)
         auto.toggled.connect(self._auto_voice_changed)
+        review = self.tools_menu.addAction('Recheck clear speech with local Whisper (slower)')
+        review.setCheckable(True)
+        review.setChecked(self.voice.capture.review_finals)
+        review.setEnabled(self.voice.capture.phase == 'idle')
+        review.toggled.connect(self._review_speech_changed)
         self.tools_menu.addSeparator()
         def draft(prompt):
             self.input.setText(prompt)
@@ -1795,6 +1800,7 @@ class PersonPage(QWidget):
             action.triggered.connect(lambda _,value=ms:self._speech_timing(value))
 
     def load(self):
+        self.voice.capture.review_finals = self.voice.capture.default_review_finals
         try:
             data = json.loads(self.file.read_text(encoding='utf-8')) if self.file.exists() else {'messages':[]}
             if not isinstance(data,dict) or not isinstance(data.get('messages'),list):
@@ -1818,6 +1824,8 @@ class PersonPage(QWidget):
             self.stage.set_low_power(data.get('low_power') is True)
             self.stage.set_responsive(data.get('responsive', True) is not False)
             self.auto_voice = data.get('auto_voice', True) is not False
+            if isinstance(data.get('review_speech'), bool):
+                self.voice.capture.review_finals = data['review_speech']
             self.stage.set_lip_offset(data.get('lip_offset_ms'))
             self.stage.set_procedural(data.get('procedural') is True)
         except FileNotFoundError:
@@ -1833,6 +1841,7 @@ class PersonPage(QWidget):
         data = dict(messages=self.history,model=self.choice.currentData(),call_style=self.style_choice.currentData(),
                     captions=self.captions.isChecked(),headphones=self.controls.headset.isChecked(),
                     voice=self.voice.output.preference,motion=self.motion.isChecked(),auto_voice=self.auto_voice,
+                    review_speech=self.voice.capture.review_finals,
                     procedural=self.stage.procedural,low_power=self.stage.low_power,
                     call_agent=self.stage.call_agent,effects=self.effects.isChecked(),
                     responsive=self.stage.responsive,lip_offset_ms=self.stage.film.offset_ms,
@@ -1888,6 +1897,12 @@ class PersonPage(QWidget):
         self.auto_voice = enabled
         self.save()
         self._voice_changed()
+
+    def _review_speech_changed(self, enabled):
+        # Never change the routing of a turn already being recorded.
+        if self.voice.capture.phase == 'idle':
+            self.voice.capture.review_finals = enabled
+            self.save()
 
     def _voice_changed(self, *_):
         if self.voice.active:

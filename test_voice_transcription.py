@@ -78,6 +78,96 @@ class VoiceTranscriptionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Whisper GGML'):
                 voice.find_whisper(state)
 
+    def test_short_call_window_has_hard_limits_and_an_override(self):
+        cli = Path('whisper-cli.exe')
+        model = Path('ggml-base.en-q5_1.bin')
+        with patch.dict(os.environ, {'TALKTOAI_WHISPER_FULL_CONTEXT': '0'}):
+            for n in (-1, 0, 15999, 56001, 1440000):
+                self.assertEqual(voice._call_context(cli, model, n), 0)
+            for n in (16000, 24000, 56000):
+                self.assertEqual(voice._call_context(cli, model, n), 384)
+            for name in ('ggml-small.en.bin', 'ggml-base-q5_1.bin', 'ggml-base.en.bin'):
+                self.assertFalse(voice._call_context(cli, Path(name), 32000))
+            self.assertFalse(voice._call_context(Path('custom'), model, 32000))
+        with patch.dict(os.environ, {'TALKTOAI_WHISPER_FULL_CONTEXT': '1'}):
+            self.assertFalse(voice._call_context(cli, model, 32000))
+
+    def test_short_turn_requires_a_clear_ending(self):
+        from call_speech import zmath_call
+        for mean, tail, expected in ((0, 0, 0), (16383, 0, 0), (16384, 0, 1),
+                                     (65535, 256, 0), (65536, 256, 1), (65536, -1, 0),
+                                     (1073741824, 0, 1), (1073741825, 0, 0)):
+            self.assertEqual(zmath_call('whisper_clean', mean, tail), expected)
+        for end in (1000, 7000):
+            calls = []
+            def run(command, dest, cancel):
+                calls.append(command)
+                self.assertNotIn('-ac', command)
+                dest.write_bytes(b'Original window')
+                return 0
+            self.assertEqual(self._short_call(run, end=end), 'Original window')
+            self.assertEqual(len(calls), 1)
+
+    def _short_call(self, run, live=True, worker=False, end=0):
+        binary = self.root / ('python' if worker else 'whisper-cli')
+        model = self.root / 'ggml-base.en-q5_1.bin'
+        write_wav(self.wav, struct.pack('<h', 7000) * 28800 + struct.pack('<h', end) * 3200)
+        config = {'whisper_python': str(binary)} if worker else {}
+        with patch('voice_transcription.find_whisper', return_value=(binary, model)), \
+             patch('voice_engines.settings', return_value=config), \
+             patch.dict(os.environ, {'TALKTOAI_WHISPER_FULL_CONTEXT': '0'}), \
+             patch('voice_transcription._run_recognizer', side_effect=run):
+            return voice.transcribe_audio(self.wav, self.root, self.cancel, live=live)
+
+    def test_live_cli_short_turn_only(self):
+        for live, worker in ((True, False), (False, False), (True, True)):
+            calls = []
+            def run(command, dest, cancel):
+                calls.append(command)
+                self.assertEqual('-ac' in command, live and not worker)
+                if '-ac' in command:
+                    self.assertEqual(command[command.index('-ac')+1], '384')
+                    self.assertEqual(command[command.index('-of')+1], str(dest.with_suffix('')))
+                dest.write_text('One answer.', encoding='utf-8')
+                return 0
+            self.assertEqual(self._short_call(run, live, worker), 'One answer.')
+            self.assertEqual(len(calls), 1)
+
+    def test_older_cli_and_unusable_output_retry_once_without_stale_text(self):
+        for outcome in ('unsupported', 'empty', 'missing', 'invalid'):
+            paths = []
+            def run(command, dest, cancel):
+                self.assertNotIn(dest, paths)
+                paths.append(dest)
+                if len(paths) == 1:
+                    self.assertIn('-ac', command)
+                    if outcome == 'unsupported':
+                        dest.write_bytes(b'must be ignored')
+                        return 2
+                    if outcome != 'missing':
+                        dest.write_bytes(b'  ' if outcome == 'empty' else b'\xff')
+                else:
+                    self.assertNotIn('-ac', command)
+                    dest.write_bytes(b'Full result')
+                return 0
+            self.assertEqual(self._short_call(run), 'Full result')
+            self.assertEqual(len(paths), 2)
+            self.assertFalse(any(dest.exists() for dest in paths))
+
+    def test_cancel_and_timeout_never_restart_a_turn(self):
+        for failure in (TimeoutError, InterruptedError):
+            self.cancel.clear()
+            calls = []
+            def run(command, dest, cancel):
+                calls.append(command)
+                if failure is TimeoutError:
+                    raise TimeoutError()
+                cancel.set()
+                return 2
+            with self.assertRaises(failure):
+                self._short_call(run)
+            self.assertEqual(len(calls), 1)
+
     def test_transcribe_uses_scoped_temp_files_and_keeps_source(self):
         temporary = []
         original = self.wav.read_bytes()

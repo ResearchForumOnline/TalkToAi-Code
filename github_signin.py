@@ -2,7 +2,6 @@
 import hashlib
 import os
 from pathlib import Path
-import platform
 from queue import Empty, Queue
 import re
 import shutil
@@ -44,7 +43,8 @@ def official_cli(state, cancel, status):
     if installed:
         return installed
     system = {'win32': 'windows', 'darwin': 'macOS', 'linux': 'linux'}.get(sys.platform)
-    arch = {'x86_64': 'amd64', 'amd64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64'}.get(platform.machine().lower())
+    from hardware_probe import machine_name
+    arch = {'x86_64': 'amd64', 'amd64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64'}.get(machine_name().lower())
     archive = f'{system}_{arch}' + ('.tar.gz' if system == 'linux' else '.zip')
     if archive not in ARCHIVES:
         raise ValueError('Install GitHub CLI for this computer or use the fine-grained token option in Connections.')
